@@ -53,9 +53,12 @@ import io.debezium.jdbc.JdbcConnection;
 import io.debezium.pipeline.spi.OffsetContext;
 import io.debezium.pipeline.spi.Partition;
 import io.debezium.relational.Column;
+import io.debezium.relational.ColumnEditor;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 import io.debezium.snapshot.SnapshotterService;
+
+import microsoft.sql.Vector;
 
 /**
  * {@link JdbcConnection} extension to be used with Microsoft SQL Server
@@ -797,6 +800,10 @@ public class SqlServerConnection extends JdbcConnection {
         else if (columnType == Types.TIMESTAMP) {
             return rs.getObject(columnIndex, LocalDateTime.class);
         }
+        else if (columnType == microsoft.sql.Types.VECTOR) {
+            // getObject() without a target type returns the raw bytes of the vector
+            return rs.getObject(columnIndex, Vector.class);
+        }
         else {
             return super.getColumnValue(rs, columnIndex, column, table);
         }
@@ -862,6 +869,15 @@ public class SqlServerConnection extends JdbcConnection {
             // not set, fall back on default implementation.
             super.setQueryColumnValue(statement, column, pos, value);
         }
+    }
+
+    @Override
+    protected ColumnEditor overrideColumn(ColumnEditor column) {
+        // Column metadata reports the VECTOR type as SQL_VARIANT, the real type is identified by its name
+        if ("vector".equalsIgnoreCase(column.typeName())) {
+            column.jdbcType(microsoft.sql.Types.VECTOR);
+        }
+        return column;
     }
 
     @Override

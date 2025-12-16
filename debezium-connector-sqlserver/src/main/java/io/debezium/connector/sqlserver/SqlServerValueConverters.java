@@ -9,6 +9,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Collections;
 
 import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.SchemaBuilder;
@@ -16,6 +17,7 @@ import org.apache.kafka.connect.data.SchemaBuilder;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.CommonConnectorConfig.BinaryHandlingMode;
 import io.debezium.data.SpecialValueDecimal;
+import io.debezium.data.vector.FloatVector;
 import io.debezium.jdbc.JdbcValueConverters;
 import io.debezium.jdbc.TemporalPrecisionMode;
 import io.debezium.relational.Column;
@@ -24,6 +26,7 @@ import io.debezium.time.StructuredZonedTimestamp;
 import io.debezium.time.ZonedTimestamp;
 
 import microsoft.sql.DateTimeOffset;
+import microsoft.sql.Vector;
 
 /**
  * Conversion of SQL Server specific datatypes.
@@ -116,6 +119,8 @@ public class SqlServerValueConverters extends JdbcValueConverters {
                     return StructuredZonedTimestamp.builder();
                 }
                 return ZonedTimestamp.builder();
+            case microsoft.sql.Types.VECTOR:
+                return FloatVector.builder();
             default:
                 return super.schemaBuilder(column);
         }
@@ -135,6 +140,8 @@ public class SqlServerValueConverters extends JdbcValueConverters {
                 return (data) -> convertDecimal(column, fieldDefn, data);
             case microsoft.sql.Types.DATETIMEOFFSET:
                 return (data) -> convertTimestampWithZone(column, fieldDefn, data);
+            case microsoft.sql.Types.VECTOR:
+                return (data) -> convertVector(column, fieldDefn, data);
 
             // TODO Geometry and geography supported since 6.5.0
             default:
@@ -176,6 +183,22 @@ public class SqlServerValueConverters extends JdbcValueConverters {
         final Timestamp utc = dto.getTimestamp();
         final ZoneOffset offset = ZoneOffset.ofTotalSeconds(dto.getMinutesOffset() * 60);
         return super.convertTimestampWithZone(column, fieldDefn, LocalDateTime.ofEpochSecond(utc.getTime() / 1000, utc.getNanos(), offset).atOffset(offset));
+    }
+
+    protected Object convertVector(Column column, Field fieldDefn, Object data) {
+        return convertValue(column, fieldDefn, data, Collections.emptyList(), (r) -> {
+            if (data instanceof Vector vector) {
+                final Object[] elements = vector.getData();
+                final float[] values = new float[elements.length];
+                for (int i = 0; i < elements.length; i++) {
+                    values[i] = ((Number) elements[i]).floatValue();
+                }
+                r.deliver(FloatVector.fromLogical(fieldDefn.schema(), values));
+            }
+            else if (data instanceof String value) {
+                r.deliver(FloatVector.fromLogical(fieldDefn.schema(), value));
+            }
+        });
     }
 
 }
