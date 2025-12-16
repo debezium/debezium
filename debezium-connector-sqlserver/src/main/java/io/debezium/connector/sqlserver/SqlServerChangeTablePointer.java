@@ -25,6 +25,8 @@ import io.debezium.relational.Column;
 import io.debezium.relational.Table;
 import io.debezium.util.ColumnUtils;
 
+import microsoft.sql.Vector;
+
 /**
  * The logical representation of a position for the change in the transaction log.
  * During each sourcing cycle it is necessary to query all change tables and then
@@ -83,6 +85,10 @@ public class SqlServerChangeTablePointer extends ChangeTableResultSet<SqlServerC
         }
         else if (columnType == Types.TIMESTAMP) {
             return resultSet.getObject(columnIndex, LocalDateTime.class);
+        }
+        else if (columnType == microsoft.sql.Types.VECTOR) {
+            // getObject() without a target type returns the raw bytes of the vector
+            return resultSet.getObject(columnIndex, Vector.class);
         }
         return super.getColumnData(resultSet, columnIndex);
     }

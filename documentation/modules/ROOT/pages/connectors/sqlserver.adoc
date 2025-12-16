@@ -1776,6 +1776,15 @@ Contains the string representation of an XML document
 
 A string representation of a timestamp with timezone information, where the timezone is GMT
 
+|`VECTOR(N)` +
+`VECTOR(N, float16)`
+|`ARRAY` of `FLOAT32`
+|`io.debezium.data.FloatVector`
+
+Contains a fixed-length array of the vector elements.
+SQL Server stores the elements with the `float32` (default) or the `float16` base type.
+The connector always emits the elements as 32-bit float values.
+
 |===
 
 Other data type mappings are described in the following sections.
