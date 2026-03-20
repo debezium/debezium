@@ -156,6 +156,7 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
     private final boolean isBinlogRowImageNoblob;
     private final AtomicLong totalRecordCounter = new AtomicLong();
     private final Map<String, Thread> binaryLogClientThreads = new ConcurrentHashMap<>(4);
+    private final Map<TableId, Integer> syntheticColumnCountCache = new ConcurrentHashMap<>();
     private final EnumMap<EventType, BlockingConsumer<Event>> eventHandlers = new EnumMap<>(EventType.class);
     private final float heartbeatIntervalFactor = 0.8f;
     private final OffsetActivityMonitorService offsetActivityMonitorService;
@@ -1002,6 +1003,7 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
         String databaseName = metadata.getDatabase();
         String tableName = metadata.getTable();
         TableId tableId = new TableId(databaseName, null, tableName);
+        syntheticColumnCountCache.remove(tableId);
         if (schema.assignTableNumber(tableNumber, tableId)) {
             LOGGER.debug("Received update table metadata event: {}", event);
         }
@@ -1329,24 +1331,48 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
         return aligned;
     }
 
-    private void validateChangeEventWithTable(Table table, Object[] before, Object[] after) {
+    private boolean validateChangeEventWithTable(Table table, Serializable[] before, Serializable[] after) {
         if (table != null) {
             int columnSize = table.columns().size();
-            String message = "Error processing {} of row in {} because it's different column size with internal schema size {}, but {} size {}, " +
-                    "restart connector with schema recovery mode.";
-            if (before != null && columnSize != before.length) {
-                LOGGER.error(message, "before", table.id().table(), columnSize, "before", before.length);
-                throw new DebeziumException(
-                        "Error processing row in " + table.id().table() + ", internal schema size " + columnSize + ", but row size " + before.length + " , " +
-                                "restart connector with schema recovery mode.");
+            int expectedSize = columnSize;
+            if ((before != null && before.length > columnSize) || (after != null && after.length > columnSize)) {
+                int syntheticColumnCount = syntheticColumnCountCache.computeIfAbsent(
+                        table.id(), connection::getTrailingSyntheticColumnCount);
+                expectedSize = columnSize + syntheticColumnCount;
             }
-            if (after != null && columnSize != after.length) {
-                LOGGER.error(message, "after", table.id().table(), columnSize, "after", after.length);
-                throw new DebeziumException(
-                        "Error processing row in " + table.id().table() + ", internal schema size " + columnSize + ", but row size " + after.length + " , " +
-                                "restart connector with schema recovery mode.");
+
+            String message = "Error processing {} of row in {} because it's different column size with " +
+                    "internal schema size {}, but {} size {}, restart connector with schema recovery mode.";
+            if (before != null && expectedSize != before.length) {
+                if (inconsistentSchemaHandlingMode == EventProcessingFailureHandlingMode.FAIL) {
+                    LOGGER.error(message, "before", table.id().table(), columnSize, "before", before.length);
+                    throw new DebeziumException(
+                            "Error processing row in " + table.id().table() + ", internal schema size " + columnSize
+                                    + ", but row size " + before.length
+                                    + ", restart connector with schema recovery mode.");
+                }
+
+                LOGGER.warn(message, "before", table.id().table(), columnSize, "before", before.length);
+                LOGGER.warn("Skipping before row for table {} due to schema/row length mismatch "
+                        + "to avoid potential column misalignment.", table.id().table());
+                return false;
+            }
+            if (after != null && expectedSize != after.length) {
+                if (inconsistentSchemaHandlingMode == EventProcessingFailureHandlingMode.FAIL) {
+                    LOGGER.error(message, "after", table.id().table(), columnSize, "after", after.length);
+                    throw new DebeziumException(
+                            "Error processing row in " + table.id().table() + ", internal schema size " + columnSize
+                                    + ", but row size " + after.length
+                                    + ", restart connector with schema recovery mode.");
+                }
+
+                LOGGER.warn(message, "after", table.id().table(), columnSize, "after", after.length);
+                LOGGER.warn("Skipping after row for table {} due to schema/row length mismatch "
+                        + "to avoid potential column misalignment.", table.id().table());
+                return false;
             }
         }
+        return true;
     }
 
     private <T extends EventData, U> void handleChange(P partition,
@@ -1379,7 +1405,10 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
             if (startingRowNumber < numRows) {
                 for (int rowIndex = startingRowNumber; rowIndex != numRows; ++rowIndex) {
                     U row = rows.get(rowIndex);
-                    changeEventValidator.validate(tableId, row);
+                    // Skip this row if validation fails (e.g., schema/row column count mismatch)
+                    if (!changeEventValidator.validate(tableId, row)) {
+                        continue;
+                    }
                     offsetContext.setRowNumber(rowIndex, numRows);
                     offsetContext.event(tableId, eventTimestamp);
                     changeEmitter.emit(tableId, row);
@@ -1650,7 +1679,7 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
 
     @FunctionalInterface
     private interface ChangeEventValidator<U> {
-        void validate(TableId tableId, U row);
+        boolean validate(TableId tableId, U row);
     }
 
     /**

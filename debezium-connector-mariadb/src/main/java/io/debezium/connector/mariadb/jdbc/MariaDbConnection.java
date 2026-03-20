@@ -18,6 +18,7 @@ import io.debezium.connector.binlog.jdbc.BinlogFieldReader;
 import io.debezium.connector.binlog.jdbc.ConnectionConfiguration;
 import io.debezium.connector.mariadb.gtid.MariaDbGtidSet;
 import io.debezium.connector.mariadb.gtid.MariaDbGtidSet.MariaDbGtid;
+import io.debezium.relational.TableId;
 
 /**
  * A concrete implementation of {@link BinlogConnectorConnection} for MariaDB.
@@ -103,4 +104,25 @@ public class MariaDbConnection extends BinlogConnectorConnection {
         LOGGER.info("Final merged GTID set to use when connecting to MariaDB: {}", mergedGtidSet);
         return mergedGtidSet;
     }
+
+    @Override
+    public int getTrailingSyntheticColumnCount(TableId tableId) {
+        String sql = "SELECT COUNT(DISTINCT S.INDEX_NAME) "
+                + "FROM INFORMATION_SCHEMA.STATISTICS S "
+                + "JOIN INFORMATION_SCHEMA.TABLES T "
+                + "ON S.TABLE_SCHEMA = T.TABLE_SCHEMA AND S.TABLE_NAME = T.TABLE_NAME "
+                + "WHERE S.TABLE_SCHEMA = ? AND S.TABLE_NAME = ? "
+                + "AND T.ENGINE = 'InnoDB' AND S.NON_UNIQUE = 0 AND S.INDEX_TYPE = 'HASH'";
+        try {
+            return prepareQueryAndMap(sql, ps -> {
+                ps.setString(1, tableId.catalog());
+                ps.setString(2, tableId.table());
+            }, rs -> rs.next() ? rs.getInt(1) : 0);
+        }
+        catch (SQLException e) {
+            LOGGER.warn("Failed to query HASH unique index metadata for {}: {}", tableId, e.getMessage());
+            return 0;
+        }
+    }
+
 }

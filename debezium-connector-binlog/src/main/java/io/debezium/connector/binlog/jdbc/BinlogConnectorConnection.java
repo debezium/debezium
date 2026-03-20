@@ -666,6 +666,18 @@ public abstract class BinlogConnectorConnection extends JdbcConnection {
         return variables;
     }
 
+    /**
+     * Returns the number of trailing synthetic columns (e.g., MariaDB {@code DB_ROW_HASH_*} columns
+     * for InnoDB {@code HASH} unique indexes) that appear at the end of binlog row events for the
+     * given table but are not part of the DDL / relational {@link io.debezium.relational.Table} schema.
+     *
+     * @param tableId the table identifier; may not be null
+     * @return the number of trailing synthetic columns; 0 by default
+     */
+    public int getTrailingSyntheticColumnCount(TableId tableId) {
+        return 0;
+    }
+
     public static class DatabaseLocales {
         private final String charset;
         private final String collation;
