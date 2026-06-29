@@ -16,6 +16,7 @@ import java.util.function.IntFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
@@ -74,6 +75,11 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
     @Override
     public void resetTransactionToStart(T transaction) {
         transaction.start();
+    }
+
+    @Override
+    public void resetTransactionEventsToStart(T transaction) {
+        resetTransactionEventsFromScn(transaction, Scn.ONE);
     }
 
     @Override

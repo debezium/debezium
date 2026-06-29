@@ -776,8 +776,24 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withDescription("Controls whether transaction start events are deferred when using buffered LogMiner. " +
                     "When enabled, transaction start events are stored in a lightweight metadata map. " +
                     "Transactions are only promoted to the transaction cache when a DML event is observed. " +
-                    "The mining window is not pinned by transactions, allowing a block-by-block sliding window.")
+                    "By default, the mining window is not pinned by transactions when re-reading is disabled, allowing a block-by-block sliding window.")
             .withDeprecatedAliases("log.mining.buffer.memory.legacy.transaction.start");
+
+    public static final Field LOG_MINING_BUFFER_DEFERRED_TRANSACTION_CACHE_PIN = Field.create("log.mining.buffer.deferred.transaction.cache.pin")
+            .withDisplayName("Pin deferred mining window to cached transactions")
+            .withType(Type.BOOLEAN)
+            .withWidth(Width.SHORT)
+            .withImportance(Importance.LOW)
+            .withDefault(false)
+            .withValidation(OracleConnectorConfig::validateDeferredTransactionCachePin)
+            .withDescription("Controls whether the mining window is pinned only to the oldest promoted (DML-bearing) " +
+                    "transaction in the cache when using deferred transaction start behavior. " +
+                    "When set to true, unpromoted deferred transactions do not pin or re-read the mining window, and " +
+                    "only transactions promoted into the cache pin the window (and are re-read when " +
+                    "log.mining.buffer.reread.transactions is enabled), similar to the non-deferred path. " +
+                    "When set to false (the default), deferred transaction start behavior does not pin the session " +
+                    "solely to promoted transactions. This option has no effect when " +
+                    "log.mining.buffer.deferred.transaction.start is not enabled.");
 
     public static final Field LOG_MINING_BUFFER_DEFERRED_TRANSACTION_RETENTION_MS = Field.create("log.mining.buffer.deferred.transaction.retention.ms")
             .withDisplayName("Deferred transaction retention")
@@ -878,7 +894,8 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                     LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG, LOG_MINING_BUFFER_EHCACHE_TRANSACTIONS_CONFIG, LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG,
                     LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG, LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG,
                     LOG_MINING_SQL_RELAXED_QUOTE_DETECTION, LOG_MINING_CLIENTID_INCLUDE_LIST, LOG_MINING_CLIENTID_EXCLUDE_LIST, LOG_MINING_RESUME_POSITION_INTERVAL_MS,
-                    LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, LOG_MINING_BUFFER_DEFERRED_TRANSACTION_RETENTION_MS, LOG_MINING_BUFFER_REREAD_TRANSACTIONS,
+                    LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, LOG_MINING_BUFFER_DEFERRED_TRANSACTION_CACHE_PIN,
+                    LOG_MINING_BUFFER_DEFERRED_TRANSACTION_RETENTION_MS, LOG_MINING_BUFFER_REREAD_TRANSACTIONS,
                     LOG_MINING_PATH_DICTIONARY,
                     LOG_MINING_USE_CTE_QUERY,
                     LOG_MINING_REDO_THREAD_SCN_ADJUSTMENT, LOG_MINING_HASH_AREA_SIZE, LOG_MINING_SORT_AREA_SIZE, LOG_MINING_LOG_COUNT_MIN,
@@ -965,6 +982,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     private final boolean logMiningBufferTrackCommitTimestamp;
     private final boolean logMiningBufferTrackStartTimestamp;
     private final boolean logMiningDeferredTransactionStart;
+    private final boolean logMiningDeferredTransactionCachePin;
     private final Duration logMiningDeferredTransactionRetention;
     private final boolean logMiningBufferRereadTransactions;
     private final Integer logMiningMinimumLogCount;
@@ -1050,6 +1068,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
         this.logMiningBufferTrackCommitTimestamp = config.getBoolean(LOG_MINING_BUFFER_TRACK_COMMIT_TIMESTAMP);
         this.logMiningBufferTrackStartTimestamp = config.getBoolean(LOG_MINING_BUFFER_TRACK_START_TIMESTAMP);
         this.logMiningDeferredTransactionStart = config.getBoolean(LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START);
+        this.logMiningDeferredTransactionCachePin = config.getBoolean(LOG_MINING_BUFFER_DEFERRED_TRANSACTION_CACHE_PIN);
         this.logMiningDeferredTransactionRetention = Duration.ofMillis(config.getLong(LOG_MINING_BUFFER_DEFERRED_TRANSACTION_RETENTION_MS));
         this.logMiningBufferRereadTransactions = config.getBoolean(LOG_MINING_BUFFER_REREAD_TRANSACTIONS);
         this.logMiningMinimumLogCount = config.getInteger(LOG_MINING_LOG_COUNT_MIN);
@@ -2216,6 +2235,15 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     }
 
     /**
+     * Whether the mining window is pinned to the oldest promoted (DML-bearing) transaction in the cache
+     * when using deferred transaction start behavior. Has no effect when deferred transaction start is
+     * not enabled.
+     */
+    public boolean isDeferredLogMinerTransactionCachePinEnabled() {
+        return isDeferredLogMinerTransactionStartBehaviorEnabled() && logMiningDeferredTransactionCachePin;
+    }
+
+    /**
      * Adjustment to be subtracted from the {@code LAST_REDO_SCN} in {@code V$THREAD}.
      */
     public Integer getLogMiningRedoThreadScnAdjustment() {
@@ -2567,6 +2595,16 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                         field.name(), LOB_ENABLED.name()));
                 return 1;
             }
+        }
+        return 0;
+    }
+
+    public static int validateDeferredTransactionCachePin(Configuration config, Field field, ValidationOutput problems) {
+        if (config.getBoolean(LOG_MINING_BUFFER_DEFERRED_TRANSACTION_CACHE_PIN)
+                && !config.getBoolean(LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START)) {
+            LOGGER.warn("'{}' only applies when '{}' is enabled, setting will be ignored.",
+                    LOG_MINING_BUFFER_DEFERRED_TRANSACTION_CACHE_PIN.name(),
+                    LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START.name());
         }
         return 0;
     }

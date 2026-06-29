@@ -362,6 +362,79 @@ public class UsernameFilterIT extends AbstractAsyncEngineConnectorTest {
         }
     }
 
+    @Test
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.LOGMINER_BUFFERED, reason = "Deferred transaction cache pin only applies to buffered mode")
+    public void shouldCaptureDeferredPromotedTransactionAndOverlappedCommitWithCachePinEnabled() throws Exception {
+        final LogInterceptor processorLogging = TestHelper.getAbstractEventProcessorLogInterceptor();
+        processorLogging.setLoggerLevel(AbstractLogMinerStreamingChangeEventSource.class, Level.DEBUG);
+
+        TestHelper.dropTable(connection, "dbz9998");
+        TestHelper.dropTable(connection, "dbz9999");
+        try {
+            connection.execute("CREATE TABLE dbz9998 (id number(9,0), data varchar2(50), primary key(id))");
+            connection.execute("CREATE TABLE dbz9999 (id number(9,0), data varchar2(50), primary key(id))");
+            TestHelper.streamTable(connection, "dbz9998");
+            TestHelper.streamTable(connection, "dbz9999");
+
+            Configuration config = TestHelper.defaultConfig()
+                    .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.DBZ9999")
+                    .with(OracleConnectorConfig.LOG_MINING_USERNAME_INCLUDE_LIST, "DEBEZIUM")
+                    .with(OracleConnectorConfig.LOB_ENABLED, false)
+                    .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, true)
+                    .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_CACHE_PIN, true)
+                    .with(OracleConnectorConfig.LOG_MINING_QUERY_FILTER_MODE, "none")
+                    .build();
+
+            start(OracleConnector.class, config);
+            assertConnectorIsRunning();
+
+            waitForStreamingRunning(TestHelper.CONNECTOR_NAME, TestHelper.SERVER_NAME);
+
+            final int batchesBeforeTransactionStart = processorLogging.getLogEntriesThatContainsMessage("Processed in ").size();
+
+            // Start the deferred transaction on a non-captured table and wait for the sliding window to advance past START
+            connection.executeWithoutCommitting("INSERT INTO dbz9998 (id,data) values (0,'seed')");
+
+            Awaitility.await()
+                    .atMost(Duration.ofSeconds(TestHelper.defaultMessageConsumerPollTimeout()))
+                    .until(() -> processorLogging.getLogEntriesThatContainsMessage("Processed in ").size() > batchesBeforeTransactionStart + 1);
+
+            // Commit an independent transaction on a separate connection so the healing pass overlaps a committed transaction
+            try (OracleConnection secondConnection = TestHelper.testConnection()) {
+                secondConnection.execute("INSERT INTO dbz9999 (id,data) values (100,'Overlapped')");
+            }
+
+            SourceRecords initialRecords = consumeRecordsByTopic(1);
+            List<SourceRecord> overlapped = initialRecords.recordsForTopic(topicName("DEBEZIUM", "DBZ9999"));
+            assertThat(overlapped).hasSize(1);
+            assertThat(getAfter(overlapped.get(0)).get("ID")).isEqualTo(100);
+
+            // Now emit captured DML on the older deferred transaction, triggering promotion and healing
+            for (int i = 1; i <= 5; i++) {
+                connection.executeWithoutCommitting(String.format(
+                        "INSERT INTO dbz9999 (id,data) values (%d,'Pinned%d')", i, i));
+            }
+            connection.execute("COMMIT");
+
+            SourceRecords healedRecords = consumeRecordsByTopic(5);
+            List<SourceRecord> records = healedRecords.recordsForTopic(topicName("DEBEZIUM", "DBZ9999"));
+            assertThat(records).hasSize(5);
+
+            for (int i = 1; i <= 5; i++) {
+                SourceRecord record = records.get(i - 1);
+                assertThat(getAfter(record).get("ID")).isEqualTo(i);
+                assertThat(getAfter(record).get("DATA")).isEqualTo(String.format("Pinned%d", i));
+                assertThat(getSource(record).get("user_name")).isEqualTo("DEBEZIUM");
+            }
+
+            assertNoRecordsToConsume();
+        }
+        finally {
+            TestHelper.dropTable(connection, "dbz9998");
+            TestHelper.dropTable(connection, "dbz9999");
+        }
+    }
+
     private static String topicName(String schemaName, String tableName) {
         return String.format("%s.%s.%s", TestHelper.SERVER_NAME, schemaName, tableName);
     }
