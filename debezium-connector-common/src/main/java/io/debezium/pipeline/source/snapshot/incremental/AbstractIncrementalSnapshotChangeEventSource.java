@@ -418,6 +418,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             if (e instanceof SQLNonTransientConnectionException) {
                 closeJdbcConnection();
             }
+            rollbackWindowTransaction();
             warnAndSkip(partition, offsetContext,
                     SQL_EXCEPTION,
                     "SQL error while executing incremental snapshot for table '%s', skipping and continuing streaming"
@@ -430,6 +431,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             // Rolling back on a connector that streams changes through this same connection (DB2) would
             // close its result set and stop the connector.
             window.clear();
+            rollbackWindowTransaction();
             warnAndSkip(partition, offsetContext,
                     SQL_EXCEPTION,
                     "Error while executing incremental snapshot for table '%s', skipping and continuing streaming".formatted(currentDataCollectionIdOrUnknown()),
@@ -508,6 +510,20 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         }
         catch (SQLException e) {
             LOGGER.debug("Rollback failed (may be expected if autocommit is on or not connected)", e);
+        }
+    }
+
+    /**
+     * The window transaction is normally committed by the watermark writes; an exception that
+     * skips {@code emitWindowClose} would leave it open, and the transaction keeps the table's
+     * metadata lock, blocking any subsequent DDL on it until the connection is closed.
+     */
+    private void rollbackWindowTransaction() {
+        try {
+            jdbcConnection.rollback();
+        }
+        catch (SQLException e) {
+            LOGGER.warn("Failed to roll back the incremental snapshot window transaction", e);
         }
     }
 
