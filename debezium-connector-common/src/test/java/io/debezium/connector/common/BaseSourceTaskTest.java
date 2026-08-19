@@ -10,9 +10,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -28,6 +31,7 @@ import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.errors.RetriableException;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.source.SourceTaskContext;
+import org.apache.kafka.connect.storage.OffsetStorageReader;
 import org.apache.kafka.connect.util.ConnectorTaskId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -292,6 +296,47 @@ class BaseSourceTaskTest {
             assertThat(baseSourceTask.startRootLoggingContext).isEqualTo(expectedStartRootLogging);
             assertThat(baseSourceTask.pollRootLoggingContext).isEqualTo(expectedRootLogging);
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2460")
+    void verifyCommitAcknowledgesOnlyPersistedOffsets() throws InterruptedException {
+        final OffsetStorageReader offsetStorageReader = mock(OffsetStorageReader.class);
+        final SourceTaskContext context = mock(SourceTaskContext.class);
+        when(context.offsetStorageReader()).thenReturn(offsetStorageReader);
+        baseSourceTask.initialize(context);
+        baseSourceTask.start(new HashMap<>());
+        baseSourceTask.poll();
+
+        Map<String, String> partition = Map.of("server", "test");
+        Map<String, Object> offset1 = Map.of("lsn", 100L);
+        Map<String, Object> offset2 = Map.of("lsn", 200L);
+
+        // offset 1 delivered but not persisted yet: nothing may be acknowledged
+        when(offsetStorageReader.offset(partition)).thenReturn(null);
+        baseSourceTask.commitRecord(sourceRecordWith(partition, offset1), null);
+        baseSourceTask.performCommit();
+        verify(baseSourceTask.coordinator, never()).commitOffset(anyMap(), anyMap());
+
+        // offset 1 persisted, offset 2 only delivered: the persisted one is acknowledged
+        when(offsetStorageReader.offset(partition)).thenReturn(offset1);
+        baseSourceTask.commitRecord(sourceRecordWith(partition, offset2), null);
+        baseSourceTask.performCommit();
+        verify(baseSourceTask.coordinator).commitOffset(partition, offset1);
+        verify(baseSourceTask.coordinator, never()).commitOffset(partition, offset2);
+
+        // offset 2 persisted and no new records: acknowledged without waiting for further records
+        when(offsetStorageReader.offset(partition)).thenReturn(offset2);
+        baseSourceTask.performCommit();
+        verify(baseSourceTask.coordinator).commitOffset(partition, offset2);
+    }
+
+    private static SourceRecord sourceRecordWith(Map<String, ?> partition, Map<String, ?> offset) {
+        Schema valueSchema = SchemaBuilder.struct()
+                .name("io.debezium.connector.common.Value")
+                .field("name", Schema.STRING_SCHEMA)
+                .build();
+        return new SourceRecord(partition, offset, "dummy", valueSchema, new Struct(valueSchema).put("name", "test"));
     }
 
     private static void sleep(long millis) {
