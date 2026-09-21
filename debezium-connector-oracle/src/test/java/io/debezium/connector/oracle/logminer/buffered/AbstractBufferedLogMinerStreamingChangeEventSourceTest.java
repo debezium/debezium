@@ -111,6 +111,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     private static final byte[] XID_1 = new byte[]{ 1, 2, 3, 4, 5, 6, 7, 8 };
     private static final byte[] XID_2 = new byte[]{ 8, 7, 6, 5, 4, 3, 2, 1 };
     private static final String ORA_00310 = "ORA-00310: archived log contains sequence 10; sequence 11 required";
+    private static final String ZERO_TXN_ID = "0000000000000000";
 
     protected ChangeEventSourceContext context;
     protected EventDispatcher<OraclePartition, TableId> dispatcher;
@@ -169,6 +170,16 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             source.processEvent(getInsertLogMinerEventRow(1, TRANSACTION_ID_1));
 
             assertThat(source.getTransactionCache().isEmpty()).isFalse();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2683")
+    public void testCacheIsEmptyWhenStartEventHasAllZeroTransactionId() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(1, ZERO_TXN_ID));
+
+            assertThat(source.getTransactionCache().isEmpty()).isTrue();
         }
     }
 
