@@ -590,6 +590,8 @@
                         <skipLongRunningTests>${skipLongRunningTests}</skipLongRunningTests>
                         <database.ssl.mode>disable</database.ssl.mode>
                         <use.binlog.metadata.based.schema>${use.binlog.metadata.based.schema}</use.binlog.metadata.based.schema>
+                        <!-- Image for tests that start their own server container -->
+                        <mariadb.server.image>${mariadb.server.image.source}:${version.mariadb.server}</mariadb.server.image>
                     </systemPropertyVariables>
                     <argLine>@{argLine} -javaagent:"${settings.localRepository}/@{opentelemetry.agent.for.testing.artifact.relative.path}" -Dio.opentelemetry.javaagent.slf4j.simpleLogger.defaultLogLevel=off</argLine>
                     <runOrder>${runOrder}</runOrder>
