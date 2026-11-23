@@ -314,6 +314,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             logPendingTransactions();
 
             final ProcessResult result = calculateNewStartScn(startScn, endScn, getOffsetContext().getCommitScn().getMaxCheckpointScn());
+            getOffsetContext().removeSnapshotPendingTransactionsIfSnapshotScnReached();
 
             // Only a transaction that ended at or after the next read position can be mined again
             if (!result.readStartScn().isNull()) {
