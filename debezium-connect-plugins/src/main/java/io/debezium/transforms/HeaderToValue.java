@@ -105,7 +105,7 @@ public class HeaderToValue<R extends ConnectRecord<R>> implements Transformation
 
     private Operation operation;
 
-    private final BoundedConcurrentHashMap<Schema, Schema> schemaUpdateCache = new BoundedConcurrentHashMap<>(CACHE_SIZE);
+    private final BoundedConcurrentHashMap<SchemaUpdateKey, Schema> schemaUpdateCache = new BoundedConcurrentHashMap<>(CACHE_SIZE);
     private final BoundedConcurrentHashMap<Headers, Headers> headersUpdateCache = new BoundedConcurrentHashMap<>(CACHE_SIZE);
 
     @Override
@@ -165,7 +165,10 @@ public class HeaderToValue<R extends ConnectRecord<R>> implements Transformation
             return record;
         }
 
-        Schema updatedSchema = schemaUpdateCache.computeIfAbsent(value.schema(), valueSchema -> ConnectRecordUtil.makeNewSchema(valueSchema, newEntries));
+        // The added fields depend on which headers this record carries, so they are part of the cache key
+        final SchemaUpdateKey schemaUpdateKey = new SchemaUpdateKey(value.schema(),
+                newEntries.stream().map(entry -> new AddedField(entry.name(), entry.schema())).collect(Collectors.toList()));
+        Schema updatedSchema = schemaUpdateCache.computeIfAbsent(schemaUpdateKey, key -> ConnectRecordUtil.makeNewSchema(key.valueSchema(), newEntries));
         LOGGER.trace("Updated schema fields: {}", updatedSchema.fields());
         Struct updatedValue = ConnectRecordUtil.makeUpdatedValue(value, newEntries, updatedSchema);
         LOGGER.trace("Updated value: {}", maybeRedactSensitiveData(updatedValue));
@@ -212,5 +215,11 @@ public class HeaderToValue<R extends ConnectRecord<R>> implements Transformation
     @Override
     public Field.Set getConfigFields() {
         return Field.setOf(HEADERS_FIELD, FIELDS_FIELD, OPERATION_FIELD);
+    }
+
+    private record AddedField(String name, Schema schema) {
+    }
+
+    private record SchemaUpdateKey(Schema valueSchema, List<AddedField> addedFields) {
     }
 }
