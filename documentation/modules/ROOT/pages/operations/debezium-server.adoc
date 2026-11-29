@@ -954,8 +954,8 @@ ifdef::community[]
 [id="debezium-server-amazon-sns-sink-configuration"]
 ==== Amazon SNS
 
-https://aws.amazon.com/sns/[Amazon SNS] is a managed pub/sub messaging system with support for standard and FIFO topics, fan-out delivery to multiple subscribers, and message filtering.
-SNS exposes a set of REST APIs and provides a Java SDK that it uses to implement sink connections.
+https://aws.amazon.com/sns/[Amazon Simple Notification Service (SNS)] is a managed pub/sub messaging system with support for standard and FIFO topics, fan-out delivery to multiple subscribers, and message filtering.
+The sink uses the AWS SDK for Java to publish change events to SNS topics.
 
 Set the following properties to configure the sink:
 
@@ -971,7 +971,8 @@ Set the following properties to configure the sink:
 
 |[[sns-region]]<<sns-region, `debezium.sink.sns.region`>>
 |No default value.
-|The AWS region in which the SNS topics are provisioned (for example, `us-east-1`, `eu-central-1`).
+|The AWS region in which the SNS topics are provisioned (for example, `us-east-1`).
+Required unless you provide a custom `SnsClient` through the xref:debezium-server-amazon-sns-injection-points[injection points].
 
 |[[sns-endpoint]]<<sns-endpoint, `debezium.sink.sns.endpoint`>>
 |_endpoint determined by AWS SDK_
@@ -982,81 +983,103 @@ Useful for local development with tools such as https://localstack.cloud/[LocalS
 |No default value.
 |(Optional) A credentials profile name used to communicate with the AWS API through the https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/credentials-profiles.html[default credential profiles file].
 If you do not set this property, the https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/credentials-chain.html[default credentials provider chain] is used.
-The chain looks for credentials in the following order: environment variables, Java system properties, web identity token credentials, default credential profiles file, Amazon ECS container credentials, and instance profile credentials.
 
 |[[sns-topic-arn]]<<sns-topic-arn, `debezium.sink.sns.topic.arn`>>
 |No default value.
-|(Optional) The default SNS topic Amazon Resource Name (ARN) to which all messages are published when the resolved destination is neither a full ARN nor combined with a prefix.
-If this property is set and no prefix is configured, all events are sent to this single topic.
+|(Optional) The Amazon Resource Name (ARN) of the SNS topic to which all messages are published, unless the destination name is already a full ARN or `debezium.sink.sns.topic.arn.prefix` is set.
+For more information, see xref:debezium-server-amazon-sns-topic-arn-resolution[Topic ARN resolution].
 
 |[[sns-topic-arn-prefix]]<<sns-topic-arn-prefix, `debezium.sink.sns.topic.arn.prefix`>>
 |No default value.
-|(Optional) A prefix prepended to the mapped destination name to compose a full topic ARN.
-For example, if the prefix is `arn:aws:sns:us-east-1:123456789012:` and the destination is `my-topic`, the resulting ARN is `arn:aws:sns:us-east-1:123456789012:my-topic`.
-This is useful to route change events to different SNS topics based on the event's destination name.
+|(Optional) A prefix that is prepended to the destination name to compose a full topic ARN.
+For example, if the prefix is `arn:aws:sns:us-east-1:123456789012:` and the destination name is `my-topic`, the resulting ARN is `arn:aws:sns:us-east-1:123456789012:my-topic`.
+When this property is set, `debezium.sink.sns.topic.arn` is ignored.
 
 |[[sns-default-retries]]<<sns-default-retries, `debezium.sink.sns.default.retries`>>
 |`5`
-|The maximum number of retry attempts when publishing a batch of messages fails (either partially or completely).
-Failed entries within a batch are retried individually until all entries succeed or the retry limit is reached.
+|The maximum number of attempts to publish a batch of messages.
+If SNS rejects some entries of a batch, only the failed entries are sent again, after a one-second pause.
+If the batch is still not fully published after the last attempt, the sink fails.
 
-|[[sns-fifo-message-group-id-header]]<<sns-fifo-message-group-id-header, `debezium.sink.sns.fifo.message.group.id.header`>>
+|[[sns-message-group-id-header]]<<sns-message-group-id-header, `debezium.sink.sns.message.group.id.header`>>
 |`aggregateId`
-|(Optional) The name of the Kafka Connect record header from which the `MessageGroupId` is extracted for FIFO topics.
-If the header is not present in the record, the event key is used.
-If the event key is also `null`, the value of `debezium.sink.sns.fifo.default.group.id` is used.
-This property is only relevant for FIFO topics (topic ARN ending in `.fifo`).
+|The name of the record header from which the `MessageGroupId` is read.
+Applies to FIFO topics, and to standard topics when `debezium.sink.sns.message.group.id.enabled` is `true`.
+For more information, see xref:debezium-server-amazon-sns-message-group-id[Message group ID].
+The deprecated property name `debezium.sink.sns.fifo.message.group.id.header` is still accepted.
+
+|[[sns-message-group-id-default]]<<sns-message-group-id-default, `debezium.sink.sns.message.group.id.default`>>
+|`default`
+|The `MessageGroupId` that is used when neither the configured header nor the record key provides a value.
+The deprecated property name `debezium.sink.sns.fifo.default.group.id` is still accepted.
+
+|[[sns-message-group-id-enabled]]<<sns-message-group-id-enabled, `debezium.sink.sns.message.group.id.enabled`>>
+|`false`
+|Specifies whether the sink also sets the `MessageGroupId` on messages that it publishes to standard (non-FIFO) topics.
+Enable this option to use https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fair-queues.html[Amazon SQS fair queues] with standard queues that subscribe to the topic.
+On standard topics, the `MessageGroupId` identifies a tenant for fairness purposes and does not enforce ordering.
+This option has no effect on FIFO topics, which always receive a `MessageGroupId`.
 
 |[[sns-fifo-message-dedup-id-header]]<<sns-fifo-message-dedup-id-header, `debezium.sink.sns.fifo.message.dedup.id.header`>>
 |No default value.
-|(Optional) The name of the Kafka Connect record header from which the `MessageDeduplicationId` is extracted for FIFO topics.
-If this property is not set, or if the header is absent, no deduplication ID is set and SNS relies on content-based deduplication (if enabled on the topic).
-This property is only relevant for FIFO topics.
-
-|[[sns-fifo-default-group-id]]<<sns-fifo-default-group-id, `debezium.sink.sns.fifo.default.group.id`>>
-|`default`
-|(Optional) The fallback `MessageGroupId` used for FIFO topics when neither the configured header nor the event key provides a value.
+|(Optional) The name of the record header from which the `MessageDeduplicationId` is read for FIFO topics.
+If this property is not set, or if the header is absent, the sink does not set a deduplication ID, and SNS relies on content-based deduplication.
 
 |===
 
+[id="debezium-server-amazon-sns-topic-arn-resolution"]
 ===== Topic ARN resolution
 
-The SNS sink uses the following strategy to resolve the target topic ARN for each event:
+The sink resolves the ARN of the target topic for each event in two steps.
 
-First, the destination name is determined.
-By default, the destination name is derived from the source topic (for example, `myapp-inventory-products`).
-When using the {link-prefix}:{link-outbox-event-router}#outbox-event-router[Outbox Event Router], the destination name is the value of the `aggregatetype` column (for example, `user`, `notification`).
+First, the sink determines the destination name.
+By default, the destination name is the name of the topic that the connector assigns to the event (for example, `myapp.inventory.products`).
+If you use the {link-prefix}:{link-outbox-event-router}#outbox-event-router[Outbox Event Router], the destination name is the value of the `aggregatetype` column (for example, `user`).
+If you need more advanced topic name mapping, you can provide a custom `StreamNameMapper`, as described in xref:debezium-server-amazon-sns-injection-points[Injection points], and the sink uses the name that the mapper returns.
 
-Then, the ARN is resolved from the destination name by using the first matching rule in the following list:
+Then, the sink resolves the ARN by applying the first matching rule in the following list:
 
-1. If the destination name starts with `arn:`, it is treated as a full ARN and used directly.
-2. If `debezium.sink.sns.topic.arn.prefix` is configured, the ARN is composed as `prefix + destination name`.
-3. If a `debezium.sink.sns.topic.arn` default is configured, that ARN is used.
-4. Otherwise, the destination name is used as-is.
+1. If the destination name starts with `arn:`, the sink uses it as the ARN.
+2. If `debezium.sink.sns.topic.arn.prefix` is set, the ARN is the prefix followed by the destination name.
+3. If `debezium.sink.sns.topic.arn` is set, the sink uses that ARN.
+4. Otherwise, the sink uses the destination name as is, and publishing fails unless the name is a valid topic ARN.
 
-The preceding options provide a flexible routing strategy, ranging from publishing all events to a single topic, to dynamically routing events to specific destinations, based on the configured prefix.
-If you need more advanced topic name mapping, you can implement custom mappings via the injection points described in the following sections.
+NOTE: SNS topic names cannot contain dots (`.`).
+When you use `debezium.sink.sns.topic.arn.prefix`, apply the {link-prefix}:{link-topic-routing}#topic-routing[Topic Routing] transformation to replace the dots in the destination name with hyphens or another valid character.
 
-===== FIFO topics
+[id="debezium-server-amazon-sns-message-format"]
+===== Message format
 
-SNS https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html[FIFO topics] guarantee strict message ordering and exactly-once delivery.
-The SNS sink automatically routes FIFO topics when it detects the suffix `.fifo` in a resolved topic ARN.
-It populates the required `MessageGroupId` field in each message.
+If the value of the change event record is a string, as is the case when the Outbox Event Router emits a string payload, the sink publishes that string as the message body without further conversion.
+For any other value type, the sink publishes the value as serialized by the format that is configured in `debezium.format.value`.
+To publish JSON without the schema envelope, set `debezium.format.value.schemas.enable=false`.
 
-When {prodname} sends FIFO event records to an SNS sink, messages with the same `MessageGroupId` are delivered in order. The value is resolved based on the following rules of precedence:
+The sink publishes each record header that has a non-null value as an SNS message attribute of type `String`.
+SNS subscribers can use these attributes in https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html[subscription filter policies].
 
-1. The value of the header specified by xref:sns-fifo-message-group-id-header[`debezium.sink.sns.fifo.message.group.id.header`] (defaults to `aggregateId`).
-2. The event key.
-3. The value of `debezium.sink.sns.fifo.default.group.id` (defaults to `default`).
+[id="debezium-server-amazon-sns-message-group-id"]
+===== Message group ID
 
-For deduplication purposes, if xref:sns-fifo-message-dedup-id-header[`debezium.sink.sns.fifo.message.dedup.id.header`] is configured, and the corresponding header is present, the specified value is used as the `MessageDeduplicationId`.
-Otherwise, SNS relies on https://docs.aws.amazon.com/sns/latest/dg/fifo-message-dedup.html[content-based deduplication] (which must be enabled on the topic).
+SNS https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html[FIFO topics] provide strict message ordering and message deduplication.
+The sink treats a topic as a FIFO topic when its ARN ends with `.fifo`, and sets the `MessageGroupId` that SNS requires on every message that it publishes to the topic.
+Messages with the same `MessageGroupId` are delivered in order.
 
+The sink resolves the `MessageGroupId` from the first available value in the following list:
+
+1. The value of the header that is specified by xref:sns-message-group-id-header[`debezium.sink.sns.message.group.id.header`].
+2. The record key.
+3. The value of xref:sns-message-group-id-default[`debezium.sink.sns.message.group.id.default`].
+
+If xref:sns-fifo-message-dedup-id-header[`debezium.sink.sns.fifo.message.dedup.id.header`] is set, and the corresponding header is present, the sink uses the value of the header as the `MessageDeduplicationId`.
+Otherwise, SNS relies on https://docs.aws.amazon.com/sns/latest/dg/fifo-message-dedup.html[content-based deduplication], which must be enabled on the topic.
+
+[id="debezium-server-amazon-sns-batching"]
 ===== Batching
 
-The SNS sink groups events by destination topic ARN and uses the https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html[SNS PublishBatch API] to publish them in batches of up to 10 messages (the SNS API limit).
-The total batch payload size must not exceed 256 KB; the sink validates the payload size before publishing and raises an error if the limit is exceeded.
+The sink groups events by topic ARN and uses the https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html[SNS PublishBatch API] to publish them in batches of up to 10 messages, which is the SNS limit.
+Before it publishes a message, the sink verifies that the message body does not exceed 256 KB, and fails if it does.
 
+[id="debezium-server-amazon-sns-injection-points"]
 ===== Injection points
 
 To apply custom logic to modify specific SNS sink behavior, you can use one of the following alternative implementations.
@@ -1069,18 +1092,17 @@ To apply custom logic to modify specific SNS sink behavior, you can use one of t
 
 |[[sns-ext-client]]<<sns-ext-client, `software.amazon.awssdk.services.sns.SnsClient`>>
 |`@CustomConsumerBuilder`
-|Custom configured instance of a `SnsClient` that is used to publish messages to target topics.
+|Custom configured instance of an `SnsClient` that is used to publish messages to target topics.
 
 |[[sns-ext-stream-name-mapper]]<<sns-ext-stream-name-mapper, `io.debezium.server.StreamNameMapper`>>
-|No default value.
-|Custom implementation that maps the planned destination (topic) name to a physical SNS topic name or ARN.
-By default, the destination name is used directly as the SNS topic name.
+|No classifier.
+|Custom implementation that maps the planned destination topic name to a physical SNS topic name or ARN.
+By default, the destination name is used unchanged, which is the name of the topic that the connector assigns to the event (for example, `myapp.inventory.products`), not the name of the source table.
 
 |===
 
+[id="debezium-server-amazon-sns-configuration-examples"]
 ===== Configuration examples
-
-====== Standard topic with a fixed ARN
 
 The following example shows a possible configuration for publishing all change events to a single standard SNS topic:
 
@@ -1091,38 +1113,33 @@ debezium.sink.sns.region=us-east-1
 debezium.sink.sns.topic.arn=arn:aws:sns:us-east-1:123456789012:my-cdc-events
 ----
 
-====== Per-table topics using a prefix
-
 The following example shows a possible configuration for publishing each source table to its own SNS topic.
+The Topic Routing transformation replaces the dots in the destination name, so that a change event from the `inventory.products` table, with the topic prefix `myapp`, is published to `arn:aws:sns:eu-central-1:123456789012:myapp-inventory-products`:
 
 [source,properties]
 ----
 debezium.sink.type=sns
 debezium.sink.sns.region=eu-central-1
 debezium.sink.sns.topic.arn.prefix=arn:aws:sns:eu-central-1:123456789012:
+debezium.transforms=route
+debezium.transforms.route.type=io.debezium.transforms.ByLogicalTableRouter
+debezium.transforms.route.topic.regex=([^.]+)\\.([^.]+)\\.([^.]+)
+debezium.transforms.route.topic.replacement=$1-$2-$3
 ----
 
-NOTE: SNS topic names do not support dots (`.`).
-Use the {link-prefix}:{link-topic-routing}#topic-routing[Topic Routing] transformation to replace dots with hyphens (or another valid character) before the destination name is resolved to an ARN.
-For example, with a transformation that replaces `.` with `-`, a change event from the table `inventory.products` (with topic prefix `myapp`) is published to `arn:aws:sns:eu-central-1:123456789012:myapp-inventory-products`.
-
-====== FIFO topic
-
-The following example shows a possible configuration for publishing source tables to FIFO topics.
+The following example shows a possible configuration for publishing source tables to FIFO topics:
 
 [source,properties]
 ----
 debezium.sink.type=sns
 debezium.sink.sns.region=us-east-1
 debezium.sink.sns.topic.arn=arn:aws:sns:us-east-1:123456789012:my-topic.fifo
-debezium.sink.sns.fifo.message.group.id.header=aggregateId
+debezium.sink.sns.message.group.id.header=aggregateId
+debezium.sink.sns.message.group.id.default=default-group
 debezium.sink.sns.fifo.message.dedup.id.header=eventId
-debezium.sink.sns.fifo.default.group.id=default-group
 ----
 
-====== Local development with LocalStack
-
-The following example shows a possible configuration for local development with LocalStack.
+The following example shows a possible configuration for local development with LocalStack:
 
 [source,properties]
 ----
@@ -1132,20 +1149,16 @@ debezium.sink.sns.endpoint=http://localhost:4566
 debezium.sink.sns.topic.arn=arn:aws:sns:us-east-1:000000000000:my-topic
 ----
 
-====== Full example with MySQL source and Outbox Event Router
-
 The following example shows how you might configure {prodname} Server to capture changes from a MySQL outbox table and publish them to SNS.
-The Outbox Event Router transforms the outbox records and routes each event to the appropriate topic based on the `aggregatetype` column value.
+The Outbox Event Router routes each event to the topic that matches the value of its `aggregatetype` column.
+The transformation places the `id`, `type`, and `aggregateid` columns in headers, which the sink publishes as message attributes:
 
 [source,properties]
 ----
-# Sink
 debezium.sink.type=sns
 debezium.sink.sns.region=us-east-1
 debezium.sink.sns.topic.arn.prefix=arn:aws:sns:us-east-1:123456789012:
-debezium.sink.sns.default.retries=3
 
-# Source connector - MySQL
 debezium.source.connector.class=io.debezium.connector.mysql.MySqlConnector
 debezium.source.topic.prefix=myapp
 debezium.source.database.hostname=localhost
@@ -1153,31 +1166,19 @@ debezium.source.database.port=3306
 debezium.source.database.user=debezium
 debezium.source.database.password=dbz
 debezium.source.database.server.id=12345
-debezium.source.database.include.list=mydb
 debezium.source.table.include.list=mydb.outbox
 debezium.source.tombstones.on.delete=false
-debezium.source.snapshot.mode=initial
+debezium.source.offset.storage.file.filename=data/offsets.dat
+debezium.source.schema.history.internal=io.debezium.storage.file.history.FileSchemaHistory
+debezium.source.schema.history.internal.file.filename=data/schema-history.dat
 
-# Outbox Event Router
 debezium.transforms=outbox
 debezium.transforms.outbox.type=io.debezium.transforms.outbox.EventRouter
 debezium.transforms.outbox.route.topic.replacement=$${routedByValue}
 debezium.transforms.outbox.table.fields.additional.placement=type:header:eventType,id:header:eventId,aggregateid:header:aggregateId
-
-# Serialization
-key.converter.schemas.enable=false
-value.converter.schemas.enable=false
-headers.converter.schemas.enable=false
-
-# Offset & Schema History - File-based storage
-debezium.source.offset.storage=org.apache.kafka.connect.storage.FileOffsetBackingStore
-debezium.source.offset.storage.file.filename=data/offsets.dat
-debezium.source.schema.history.internal=io.debezium.storage.file.history.FileSchemaHistory
-debezium.source.schema.history.internal.file.filename=data/schema-history.dat
 ----
 
 endif::community[]
-
 
 ifdef::community[]
 [id="debezium-server-google-cloud-pubsub-sink-configuration"]
