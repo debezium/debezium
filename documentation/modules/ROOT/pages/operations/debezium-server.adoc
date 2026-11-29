@@ -950,6 +950,8 @@ By default the same name is used.
 
 endif::community[]
 
+ifdef::community[]
+[id="debezium-server-amazon-sns-sink-configuration"]
 ==== Amazon SNS
 
 https://aws.amazon.com/sns/[Amazon SNS] is a managed pub/sub messaging system with support for standard and FIFO topics, fan-out delivery to multiple subscribers, and message filtering.
@@ -1023,7 +1025,7 @@ The SNS sink uses the following strategy to resolve the target topic ARN for eac
 
 First, the destination name is determined.
 By default, the destination name is derived from the source topic (for example, `myapp-inventory-products`).
-When using the {link-prefix}:{link-transformations}#outbox-event-router[Outbox Event Router], the destination name is the value of the `aggregatetype` column (for example, `user`, `notification`).
+When using the {link-prefix}:{link-outbox-event-router}#outbox-event-router[Outbox Event Router], the destination name is the value of the `aggregatetype` column (for example, `user`, `notification`).
 
 Then, the ARN is resolved from the destination name by using the first matching rule in the following list:
 
@@ -1101,7 +1103,7 @@ debezium.sink.sns.topic.arn.prefix=arn:aws:sns:eu-central-1:123456789012:
 ----
 
 NOTE: SNS topic names do not support dots (`.`).
-Use the {link-prefix}:{link-transformations}#topic-routing[Topic Routing] transformation to replace dots with hyphens (or another valid character) before the destination name is resolved to an ARN.
+Use the {link-prefix}:{link-topic-routing}#topic-routing[Topic Routing] transformation to replace dots with hyphens (or another valid character) before the destination name is resolved to an ARN.
 For example, with a transformation that replaces `.` with `-`, a change event from the table `inventory.products` (with topic prefix `myapp`) is published to `arn:aws:sns:eu-central-1:123456789012:myapp-inventory-products`.
 
 ====== FIFO topic
@@ -1173,6 +1175,8 @@ debezium.source.offset.storage.file.filename=data/offsets.dat
 debezium.source.schema.history.internal=io.debezium.storage.file.history.FileSchemaHistory
 debezium.source.schema.history.internal.file.filename=data/schema-history.dat
 ----
+
+endif::community[]
 
 
 ifdef::community[]
