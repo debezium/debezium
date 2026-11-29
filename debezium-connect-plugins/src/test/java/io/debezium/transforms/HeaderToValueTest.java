@@ -498,4 +498,94 @@ public class HeaderToValueTest {
         assertThat(newParent.get("newField")).isEqualTo("header value");
 
     }
+
+    @Test
+    @FixFor("debezium/dbz#3203")
+    public void whenARecordContainsMoreHeadersThanAPreviousRecordAllOfThemAreAdded() {
+
+        headerToValue.configure(Map.of(
+                "headers", "h1,h2",
+                "fields", "f1,f2",
+                "operation", "copy"));
+
+        SourceRecord firstRecord = createRecordWithHeaders();
+        firstRecord.headers().add("h1", "a", Schema.STRING_SCHEMA);
+
+        Struct firstValue = Requirements.requireStruct(headerToValue.apply(firstRecord).value(), "");
+        assertThat(firstValue.schema().field("f1")).isNotNull();
+        assertThat(firstValue.schema().field("f2")).isNull();
+        assertThat(firstValue.get("f1")).isEqualTo("a");
+
+        SourceRecord secondRecord = createRecordWithHeaders();
+        secondRecord.headers().add("h1", "a", Schema.STRING_SCHEMA);
+        secondRecord.headers().add("h2", "b", Schema.STRING_SCHEMA);
+
+        Struct secondValue = Requirements.requireStruct(headerToValue.apply(secondRecord).value(), "");
+        assertThat(secondValue.get("f1")).isEqualTo("a");
+        assertThat(secondValue.get("f2")).isEqualTo("b");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3203")
+    public void whenARecordContainsFewerHeadersThanAPreviousRecordOnlyTheseAreAdded() {
+
+        headerToValue.configure(Map.of(
+                "headers", "h1,h2",
+                "fields", "f1,f2",
+                "operation", "copy"));
+
+        SourceRecord firstRecord = createRecordWithHeaders();
+        firstRecord.headers().add("h1", "a", Schema.STRING_SCHEMA);
+        firstRecord.headers().add("h2", "b", Schema.STRING_SCHEMA);
+
+        Struct firstValue = Requirements.requireStruct(headerToValue.apply(firstRecord).value(), "");
+        assertThat(firstValue.get("f2")).isEqualTo("b");
+
+        SourceRecord secondRecord = createRecordWithHeaders();
+        secondRecord.headers().add("h1", "a", Schema.STRING_SCHEMA);
+
+        Struct secondValue = Requirements.requireStruct(headerToValue.apply(secondRecord).value(), "");
+        assertThat(secondValue.schema().field("f2")).isNull();
+        assertThat(secondValue.get("f1")).isEqualTo("a");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3203")
+    public void whenAHeaderSchemaChangesTheFieldUsesTheNewSchema() {
+
+        headerToValue.configure(Map.of(
+                "headers", "h1",
+                "fields", "f1",
+                "operation", "copy"));
+
+        SourceRecord firstRecord = createRecordWithHeaders();
+        firstRecord.headers().add("h1", "a", Schema.STRING_SCHEMA);
+
+        Struct firstValue = Requirements.requireStruct(headerToValue.apply(firstRecord).value(), "");
+        assertThat(firstValue.get("f1")).isEqualTo("a");
+
+        SourceRecord secondRecord = createRecordWithHeaders();
+        secondRecord.headers().add("h1", 5, Schema.INT32_SCHEMA);
+
+        Struct secondValue = Requirements.requireStruct(headerToValue.apply(secondRecord).value(), "");
+        assertThat(secondValue.schema().field("f1").schema()).isEqualTo(Schema.INT32_SCHEMA);
+        assertThat(secondValue.get("f1")).isEqualTo(5);
+    }
+
+    private SourceRecord createRecordWithHeaders() {
+
+        Struct row = new Struct(VALUE_SCHEMA)
+                .put("id", 101L)
+                .put("price", 20.0F)
+                .put("product", "a product");
+
+        Envelope createEnvelope = Envelope.defineSchema()
+                .withName("mysql-server-1.inventory.product.Envelope")
+                .withRecord(VALUE_SCHEMA)
+                .withSource(Schema.STRING_SCHEMA)
+                .build();
+
+        Struct payload = createEnvelope.create(row, null, Instant.now());
+        return new SourceRecord(new HashMap<>(), new HashMap<>(), "topic", createEnvelope.schema(), payload);
+    }
 }
