@@ -3956,7 +3956,7 @@ If the publication exists, the connector updates the publication for tables that
 
 `ALTER PUBLICATION <publication_name> SET TABLE <tbl1, tbl2, tbl3>`.
 
-In both cases, if the xref:postgresql-property-skipped-operations[`skipped.operations`] property is configured, the connector appends a `WITH (publish = '...')` clause to restrict the publication to non-skipped operation types.
+In both cases, if the xref:postgresql-property-skipped-operations[`skipped.operations`] property is configured, the connector sets a publish clause to restrict the publication to non-skipped operation types.
 
 `no_tables`::
 If a publication exists, the connector uses it.
