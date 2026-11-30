@@ -327,7 +327,7 @@ The delay is doubled for every further retry.
 
 Kev support is included in the `debezium-ai-jev` plug-in.
 Start a link:https://github.com/jaredpalmer/kev[Kev server] that the Kafka Connect worker can reach.
-The following connector configuration sends the product description to Kev and writes Kev’s estimated probability that a recall is needed to the `__debezium.ai.decision.recall` header.
+The following connector configuration sends the product description to Kev and writes Kev's estimated probability that a recall is needed to the `__debezium.ai.decision.recall` header.
 
 [source,properties]
 ----
@@ -405,10 +405,19 @@ KEV_BASE_URL=http://127.0.0.1:8009 ./mvnw \
 
 Every event that contains at least one configured field triggers one HTTP call to the decision service.
 All questions share this call, so adding a question increases the number of consumed tokens but not the number of calls.
+The transformation does not cache answers.
+It evaluates repeated state values again, including during snapshots and when an update changes only columns that are absent from `state.fields`.
 
 The call is synchronous and the connector task waits for the answer, so the latency of the decision service directly limits the throughput of the connector.
-Tune the selected provider’s request timeout and maximum retry attempts according to the latency of the service and the tolerated delay.
+Tune the selected provider's request timeout and maximum retry attempts according to the latency of the service and the tolerated delay.
 Select only the fields needed for the decision to keep the requests small.
+
+== Model selection
+
+An alias such as `jev-latest` or `kev-latest` can point to a different model over time.
+When routing or other decisions depend on consistent model behavior, pin the model to a specific version supported by the endpoint using `jev.model` or `kev.model`.
+For a self-hosted Kev server, keep the served model checkpoint fixed as well.
+Evaluate the new model against representative records before upgrading.
 
 == Example use cases
 
