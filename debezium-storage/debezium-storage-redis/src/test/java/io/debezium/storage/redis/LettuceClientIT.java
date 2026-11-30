@@ -7,7 +7,9 @@ package io.debezium.storage.redis;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -202,11 +204,77 @@ class LettuceClientIT {
         }
     }
 
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(RedisClientLibrary.class)
+    @DisplayName("any server error keeps its place in a pipelined batch, so the entries written around it are not written again")
+    public void serverErrorsShouldKeepTheirPlaceInABatch(RedisClientLibrary library) {
+        final String stream = "test:stream:mixed";
+        final String hash = "test:hash:not-a-stream";
+        client.hset(hash.getBytes(StandardCharsets.UTF_8), "field".getBytes(StandardCharsets.UTF_8), "value".getBytes(StandardCharsets.UTF_8));
+        final List<SimpleEntry<String, Map<String, String>>> batch = List.of(
+                new SimpleEntry<>(stream, Map.of("n", "1")),
+                new SimpleEntry<>(hash, Map.of("n", "2")),
+                new SimpleEntry<>(stream, Map.of("n", "3")));
+
+        final RedisClient batchClient = library == RedisClientLibrary.LETTUCE ? client : newClient(library);
+        try {
+            final List<String> responses = batchClient.xadd(batch);
+
+            assertEquals(3, responses.size(), "expected one response per entry but got " + responses);
+            assertTrue(responses.get(0).matches("\\d+-\\d+"), "the first entry should be written: " + responses.get(0));
+            assertTrue(responses.get(1).contains("WRONGTYPE"), "the second entry should carry the server error: " + responses.get(1));
+            assertTrue(responses.get(2).matches("\\d+-\\d+"), "the entry after the error should be written: " + responses.get(2));
+            assertEquals(2L, client.xlen(stream));
+        }
+        finally {
+            if (batchClient != client) {
+                batchClient.close();
+            }
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(RedisClientLibrary.class)
+    @DisplayName("a rejected password is reported as such, not as a connection failure that would be retried")
+    public void rejectedPasswordShouldNotBeReportedAsAConnectionFailure(RedisClientLibrary library) throws Exception {
+        redis.execInContainer("redis-cli", "config", "set", "requirepass", "secret");
+
+        final RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> newClient(library, Map.of(PROP_PREFIX + "password", "wrong")));
+
+        assertFalse(thrown instanceof RedisClientConnectionException, "a rejected password must not trigger a reconnect: " + thrown);
+        assertTrue(thrown.getMessage().contains("invalid password"), "the error should carry the server's reason, but was: " + thrown.getMessage());
+    }
+
+    @Test
+    @DisplayName("a socket timeout of zero means no timeout for pipelined batches, as it does for Jedis")
+    public void zeroSocketTimeoutShouldNotFailPipelinedBatches() {
+        final String key = "test:stream:no-timeout";
+        final List<SimpleEntry<String, Map<String, String>>> batch = List.of(
+                new SimpleEntry<>(key, Map.of("n", "1")),
+                new SimpleEntry<>(key, Map.of("n", "2")));
+
+        final RedisClient batchClient = newClient(RedisClientLibrary.LETTUCE, Map.of(PROP_PREFIX + "socket.timeout.ms", "0"));
+        try {
+            final List<String> responses = batchClient.xadd(batch);
+
+            assertTrue(responses.stream().allMatch(response -> response.matches("\\d+-\\d+")), "expected two entry IDs but got " + responses);
+        }
+        finally {
+            batchClient.close();
+        }
+    }
+
     private RedisClient newClient(RedisClientLibrary library) {
-        Map<String, String> props = new HashMap<>();
+        return newClient(library, Map.of());
+    }
+
+    private RedisClient newClient(RedisClientLibrary library, Map<String, String> overrides) {
+        final Map<String, String> props = new HashMap<>();
         props.put(PROP_PREFIX + "address", redis.getHost() + ":" + redis.getFirstMappedPort());
         props.put(PROP_PREFIX + "client.library", library.getValue());
-        RedisOffsetBackingStoreConfig config = new RedisOffsetBackingStoreConfig(Configuration.from(props));
+        props.putAll(overrides);
+        final RedisOffsetBackingStoreConfig config = new RedisOffsetBackingStoreConfig(Configuration.from(props));
         return RedisConnection.getInstance(config).getRedisClient(CLIENT_NAME, false, 0, false, 0);
     }
 

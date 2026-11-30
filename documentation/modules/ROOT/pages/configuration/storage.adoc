@@ -497,7 +497,7 @@ The Jedis driver remains a dependency of the Redis storage module, but the Lettu
 Also be aware of the following differences from the Jedis driver:
 
 * Redis Cluster mode is not supported. For cluster mode, use the Jedis driver.
-* The `redis.ssl.truststore.type` and `redis.ssl.keystore.type` properties are ignored, because Lettuce determines the store type from the store file itself.
+* Lettuce applies one store type to both the trust store and the key store. If you configure both stores, set `redis.ssl.truststore.type` and `redis.ssl.keystore.type` to the same value; otherwise the connector fails at startup.
 
 {prodname} can use either a single Redis instance or use https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/[Redis Cluster mode]:
 

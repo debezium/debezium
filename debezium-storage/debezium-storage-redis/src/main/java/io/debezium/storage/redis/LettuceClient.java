@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -25,6 +26,7 @@ import io.debezium.util.Strings;
 import io.lettuce.core.ClientOptions;
 import io.lettuce.core.Range;
 import io.lettuce.core.RedisCommandExecutionException;
+import io.lettuce.core.RedisCommandInterruptedException;
 import io.lettuce.core.RedisCommandTimeoutException;
 import io.lettuce.core.RedisException;
 import io.lettuce.core.RedisFuture;
@@ -33,6 +35,7 @@ import io.lettuce.core.SocketOptions;
 import io.lettuce.core.SslOptions;
 import io.lettuce.core.SslVerifyMode;
 import io.lettuce.core.StreamMessage;
+import io.lettuce.core.TimeoutOptions;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.api.async.RedisAsyncCommands;
 import io.lettuce.core.api.sync.RedisCommands;
@@ -75,11 +78,6 @@ public class LettuceClient implements RedisClient {
     private static final String LOADING_MESSAGE = "LOADING";
 
     /**
-     * The error code Redis returns for a write refused because {@code maxmemory} is reached.
-     */
-    private static final String OOM_ERROR_PREFIX = "OOM ";
-
-    /**
      * Shutdown quiet period; the Lettuce default of 2 seconds would needlessly delay connector shutdown.
      */
     private static final Duration SHUTDOWN_QUIET_PERIOD = Duration.ZERO;
@@ -109,17 +107,17 @@ public class LettuceClient implements RedisClient {
      */
     static RedisClient create(RedisConnection conn, String clientName) {
         // Lettuce standalone connects to a single node; if multiple addresses are provided, use the first.
-        String firstAddress = conn.address.split(",")[0].trim();
+        final var firstAddress = conn.address.split(",")[0].trim();
         if (conn.address.contains(",")) {
             LOGGER.warn("Multiple Redis addresses provided but Lettuce cluster mode is not supported; using the first address: {}", firstAddress);
         }
-        int separatorIndex = firstAddress.lastIndexOf(':');
-        String host = firstAddress.substring(0, separatorIndex);
-        int port = Integer.parseInt(firstAddress.substring(separatorIndex + 1));
+        final var separatorIndex = firstAddress.lastIndexOf(':');
+        final var host = firstAddress.substring(0, separatorIndex);
+        final var port = Integer.parseInt(firstAddress.substring(separatorIndex + 1));
 
         // RedisURI.timeout is Lettuce's *command* timeout, which is the counterpart of the Jedis socket
         // timeout; the connect timeout is configured separately through SocketOptions below.
-        RedisURI.Builder uriBuilder = RedisURI.builder()
+        final var uriBuilder = RedisURI.builder()
                 .withHost(host)
                 .withPort(port)
                 .withDatabase(conn.dbIndex)
@@ -144,28 +142,37 @@ public class LettuceClient implements RedisClient {
         // fails the in-flight commands and rejects new ones once the connection drops, so the caller gets a
         // RedisClientConnectionException and redoes the write together with its WAIT on a fresh client.
         // Jedis behaves the same way, since it never reconnects a connection on its own.
-        ClientOptions.Builder optionsBuilder = ClientOptions.builder()
+        //
+        // Command expiry is disabled because it would time each command out a fixed time after it was written.
+        // A pipelined batch is written at once, so a large batch that keeps making progress would then fail as
+        // soon as its last responses arrive later than that. Synchronous commands still time out after the
+        // RedisURI timeout, and pipelined commands after a stall, through awaitInOrder.
+        final var optionsBuilder = ClientOptions.builder()
                 .autoReconnect(false)
+                .timeoutOptions(TimeoutOptions.builder().timeoutCommands(false).build())
                 .socketOptions(SocketOptions.builder().connectTimeout(Duration.ofMillis(conn.connectionTimeout)).build());
 
         if (conn.sslEnabled && (!Strings.isNullOrEmpty(conn.truststorePath) || !Strings.isNullOrEmpty(conn.keystorePath))) {
-            // Lettuce derives the store type (JKS/PKCS12) from the file itself, so the *.type properties are not applied here.
-            SslOptions.Builder sslBuilder = SslOptions.builder();
+            final var sslBuilder = SslOptions.builder();
+            final var storeType = storeType(conn);
+            if (storeType != null) {
+                sslBuilder.keyStoreType(storeType);
+            }
             if (!Strings.isNullOrEmpty(conn.truststorePath)) {
                 sslBuilder.truststore(new File(conn.truststorePath), conn.truststorePassword);
             }
             if (!Strings.isNullOrEmpty(conn.keystorePath)) {
-                char[] ksPassword = !Strings.isNullOrEmpty(conn.keystorePassword) ? conn.keystorePassword.toCharArray() : null;
+                final var ksPassword = !Strings.isNullOrEmpty(conn.keystorePassword) ? conn.keystorePassword.toCharArray() : null;
                 sslBuilder.keystore(new File(conn.keystorePath), ksPassword);
             }
             optionsBuilder.sslOptions(sslBuilder.build());
         }
 
-        io.lettuce.core.RedisClient lettuceClient = io.lettuce.core.RedisClient.create(uriBuilder.build());
+        final var lettuceClient = io.lettuce.core.RedisClient.create(uriBuilder.build());
         lettuceClient.setOptions(optionsBuilder.build());
 
         try {
-            StatefulRedisConnection<String, String> connection = lettuceClient.connect();
+            final StatefulRedisConnection<String, String> connection = lettuceClient.connect();
 
             // make sure that the client is connected
             connection.sync().ping();
@@ -181,8 +188,42 @@ public class LettuceClient implements RedisClient {
         }
         catch (RedisException e) {
             lettuceClient.shutdown(SHUTDOWN_QUIET_PERIOD, SHUTDOWN_TIMEOUT);
+            // A server error, such as a rejected password, fails the connection handshake but is not a
+            // connection failure: reconnecting would only repeat it. Jedis surfaces it as a JedisDataException.
+            final var serverError = findServerError(e);
+            if (serverError != null) {
+                throw new DebeziumException("Redis refused the connection: " + serverError.getMessage(), e);
+            }
             throw new RedisClientConnectionException(e);
         }
+    }
+
+    /**
+     * Lettuce applies a single store type to both the trust store and the key store.
+     *
+     * @return the type of the configured store or stores, or {@code null} to use the JVM default
+     * @throws DebeziumException if both stores are configured with different types
+     */
+    private static String storeType(RedisConnection conn) {
+        final var hasTruststore = !Strings.isNullOrEmpty(conn.truststorePath);
+        final var hasKeystore = !Strings.isNullOrEmpty(conn.keystorePath);
+        final var truststoreType = hasTruststore && !Strings.isNullOrEmpty(conn.truststoreType) ? conn.truststoreType : null;
+        final var keystoreType = hasKeystore && !Strings.isNullOrEmpty(conn.keystoreType) ? conn.keystoreType : null;
+        if (truststoreType != null && keystoreType != null && !truststoreType.equalsIgnoreCase(keystoreType)) {
+            throw new DebeziumException("The Lettuce client applies one store type to both the trust store and the key store, but "
+                    + "redis.ssl.truststore.type is '" + truststoreType + "' and redis.ssl.keystore.type is '" + keystoreType
+                    + "'. Convert both stores to the same type, or use the Jedis client (redis.client.library=jedis).");
+        }
+        return truststoreType != null ? truststoreType : keystoreType;
+    }
+
+    private static RedisCommandExecutionException findServerError(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof RedisCommandExecutionException) {
+                return (RedisCommandExecutionException) cause;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -193,8 +234,13 @@ public class LettuceClient implements RedisClient {
     @Override
     public void close() {
         tryErrors(() -> {
-            connection.close();
-            client.shutdown(SHUTDOWN_QUIET_PERIOD, SHUTDOWN_TIMEOUT);
+            try {
+                connection.close();
+            }
+            finally {
+                // Release the event loops even when closing a broken connection fails.
+                client.shutdown(SHUTDOWN_QUIET_PERIOD, SHUTDOWN_TIMEOUT);
+            }
         });
     }
 
@@ -223,13 +269,16 @@ public class LettuceClient implements RedisClient {
         catch (RedisCommandExecutionException e) {
             // When Redis is starting, an error with this message is returned. We will retry communicating
             // with the target DB as once Redis is available, this message will be gone.
-            // awaitInOrder unwraps command failures, so they surface here rather than as an ExecutionException.
+            // Only the PING can fail this way: awaitInOrder keeps the server errors of pipelined commands in place.
             if (e.getMessage() != null && e.getMessage().contains(LOADING_MESSAGE)) {
                 LOGGER.error("Redis is starting", e);
                 return Collections.emptyList();
             }
             LOGGER.error("Unexpected error during pipelined xadd", e);
             throw new DebeziumException(e);
+        }
+        catch (RedisCommandInterruptedException e) {
+            throw e;
         }
         catch (RedisException e) {
             throw new RedisClientConnectionException(e);
@@ -277,39 +326,45 @@ public class LettuceClient implements RedisClient {
      * {@code stallTimeoutMs} counted from the arrival of the previous one. This mirrors the Jedis pipeline,
      * where the socket timeout applies to each response read: a stalled server is detected within one
      * timeout, however large the batch, while a batch that keeps making progress is never cut short.
+     * Unlike with Jedis, the wait for the first response also covers writing the batch, because the commands
+     * are written asynchronously after {@code flushCommands()}; for batches of a realistic size that write
+     * takes a small fraction of the timeout.
      * Futures produced by the async API carry no timeout of their own, so an unbounded wait here would
      * block forever on a stalled server.
      * <p>
-     * A write refused because Redis reached {@code maxmemory} does not fail the batch: its error message
-     * takes the place of the entry ID, as the Jedis pipeline does. Redis still executes the commands after
-     * it, so callers such as the Debezium Server Redis sink commit the entries that were written and retry
-     * only the refused ones.
+     * An error returned by the server for one command does not fail the batch: its message takes the place
+     * of the entry ID, as the Jedis pipeline does. Redis still executes the commands after it, so callers such
+     * as the Debezium Server Redis sink commit the entries that were written and retry only those refused
+     * because Redis reached {@code maxmemory}, instead of writing the whole batch again.
      *
      * @param futures the pending results, in the order the commands were written
-     * @param stallTimeoutMs how long to wait for each response, i.e. {@code redis.socket.timeout.ms}
-     * @return the entry IDs, or the out-of-memory error message for refused writes, in the order of {@code futures}
+     * @param stallTimeoutMs how long to wait for each response, i.e. {@code redis.socket.timeout.ms}; zero or
+     *        less waits without a bound, as a Jedis socket timeout of zero does
+     * @return the entry IDs, or the error message of each refused command, in the order of {@code futures}
      * @throws RedisCommandTimeoutException if a response does not arrive in time
-     * @throws RedisException the failure of a command, unwrapped, such as a server error other than out-of-memory
-     *         or a lost connection
+     * @throws RedisException the failure of a command that is not a server error, unwrapped, such as a lost connection
      */
     static List<String> awaitInOrder(List<? extends RedisFuture<String>> futures, long stallTimeoutMs) throws InterruptedException {
         final List<String> results = new ArrayList<>(futures.size());
         for (int i = 0; i < futures.size(); i++) {
             final RedisFuture<String> future = futures.get(i);
-            if (!future.await(stallTimeoutMs, TimeUnit.MILLISECONDS)) {
-                throw new RedisCommandTimeoutException("No response to pipelined command " + (i + 1) + " of " + futures.size()
-                        + " within " + stallTimeoutMs + " ms of the previous one");
-            }
             try {
+                if (stallTimeoutMs > 0 && !future.await(stallTimeoutMs, TimeUnit.MILLISECONDS)) {
+                    throw new RedisCommandTimeoutException("No response to pipelined command " + (i + 1) + " of " + futures.size()
+                            + " within " + stallTimeoutMs + " ms of the previous one");
+                }
                 results.add(future.get());
             }
+            catch (CancellationException e) {
+                // Lettuce cancels the commands still pending when it resets the connection.
+                throw new RedisException("Pipelined command " + (i + 1) + " of " + futures.size() + " was cancelled", e);
+            }
             catch (ExecutionException e) {
-                if (isOutOfMemory(e.getCause())) {
+                if (e.getCause() instanceof RedisCommandExecutionException) {
                     results.add(e.getCause().getMessage());
                     continue;
                 }
-                // Rethrow driver failures unwrapped, so that server errors and connection failures keep
-                // their distinct handling in the caller.
+                // Rethrow driver failures unwrapped, so that the caller handles them as connection failures.
                 if (e.getCause() instanceof RedisException) {
                     throw (RedisException) e.getCause();
                 }
@@ -317,12 +372,6 @@ public class LettuceClient implements RedisClient {
             }
         }
         return results;
-    }
-
-    private static boolean isOutOfMemory(Throwable failure) {
-        return failure instanceof RedisCommandExecutionException
-                && failure.getMessage() != null
-                && failure.getMessage().startsWith(OOM_ERROR_PREFIX);
     }
 
     @Override
@@ -361,6 +410,11 @@ public class LettuceClient implements RedisClient {
             // Errors returned by the server (WRONGTYPE, NOAUTH, OOM, ...) are not connection failures and
             // must not trigger the reconnect paths that RedisClientConnectionException drives. JedisClient
             // draws the same line: it maps JedisConnectionException only and lets JedisDataException through.
+            throw e;
+        }
+        catch (RedisCommandInterruptedException e) {
+            // The thread was interrupted, typically during shutdown; Lettuce has already restored the
+            // interrupt flag. Reconnecting would only delay the shutdown.
             throw e;
         }
         catch (RedisException e) {

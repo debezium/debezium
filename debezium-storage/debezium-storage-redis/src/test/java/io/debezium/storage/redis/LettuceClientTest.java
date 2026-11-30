@@ -25,6 +25,8 @@ import io.debezium.config.Configuration;
 import io.debezium.storage.redis.offset.RedisOffsetBackingStoreConfig;
 import io.lettuce.core.RedisCommandExecutionException;
 import io.lettuce.core.RedisCommandTimeoutException;
+import io.lettuce.core.RedisConnectionException;
+import io.lettuce.core.RedisException;
 import io.lettuce.core.codec.StringCodec;
 import io.lettuce.core.output.StatusOutput;
 import io.lettuce.core.protocol.AsyncCommand;
@@ -77,28 +79,78 @@ class LettuceClientTest {
     }
 
     @Test
-    @DisplayName("a failed pipelined command surfaces unwrapped, so server errors stay distinct from connection failures")
-    public void failedPipelinedCommandShouldSurfaceUnwrapped() {
+    @DisplayName("a lost connection surfaces unwrapped, so the caller reconnects instead of treating it as a server error")
+    public void lostConnectionShouldSurfaceUnwrapped() {
         final List<AsyncCommand<String, String, String>> futures = pendingXadds(2);
         futures.get(0).complete("1-0");
-        futures.get(1).completeExceptionally(new RedisCommandExecutionException("LOADING Redis is loading the dataset in memory"));
+        futures.get(1).completeExceptionally(new RedisConnectionException("Connection closed"));
 
-        final RedisCommandExecutionException thrown = assertThrows(RedisCommandExecutionException.class,
+        final RedisConnectionException thrown = assertThrows(RedisConnectionException.class,
                 () -> LettuceClient.awaitInOrder(futures, 1_000));
 
-        assertTrue(thrown.getMessage().startsWith("LOADING"), "expected the server error itself but got: " + thrown.getMessage());
+        assertEquals("Connection closed", thrown.getMessage());
     }
 
     @Test
-    @DisplayName("a write refused at maxmemory keeps its place in the batch, so the caller retries only that entry")
-    public void outOfMemoryResponseShouldKeepItsPlaceInTheBatch() throws Exception {
+    @DisplayName("a cancelled pipelined command is reported as a driver failure, not an unmapped CancellationException")
+    public void cancelledPipelinedCommandShouldSurfaceAsADriverFailure() {
+        final List<AsyncCommand<String, String, String>> futures = pendingXadds(2);
+        futures.get(0).complete("1-0");
+        futures.get(1).cancel(true);
+
+        final RedisException thrown = assertThrows(RedisException.class, () -> LettuceClient.awaitInOrder(futures, 1_000));
+
+        assertTrue(thrown.getMessage().contains("command 2 of 2"), "the error should name the cancelled command, but was: " + thrown.getMessage());
+    }
+
+    @Test
+    @DisplayName("a server error keeps its place in the batch, so the caller retries only what was refused")
+    public void serverErrorsShouldKeepTheirPlaceInTheBatch() throws Exception {
         final String oom = "OOM command not allowed when used memory > 'maxmemory'.";
-        final List<AsyncCommand<String, String, String>> futures = pendingXadds(3);
+        final String wrongType = "WRONGTYPE Operation against a key holding the wrong kind of value";
+        final List<AsyncCommand<String, String, String>> futures = pendingXadds(4);
         futures.get(0).complete("1-0");
         futures.get(1).completeExceptionally(new RedisCommandExecutionException(oom));
-        futures.get(2).complete("3-0");
+        futures.get(2).completeExceptionally(new RedisCommandExecutionException(wrongType));
+        futures.get(3).complete("4-0");
 
-        assertEquals(List.of("1-0", oom, "3-0"), LettuceClient.awaitInOrder(futures, 1_000));
+        assertEquals(List.of("1-0", oom, wrongType, "4-0"), LettuceClient.awaitInOrder(futures, 1_000));
+    }
+
+    @Test
+    @DisplayName("a response timeout of zero waits without a bound, as a Jedis socket timeout of zero does")
+    public void zeroResponseTimeoutShouldWaitWithoutABound() throws Exception {
+        final List<AsyncCommand<String, String, String>> futures = pendingXadds(1);
+        final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+        try {
+            executor.schedule(() -> futures.get(0).complete("1-0"), 200, TimeUnit.MILLISECONDS);
+
+            assertEquals(List.of("1-0"), LettuceClient.awaitInOrder(futures, 0));
+        }
+        finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("different trust store and key store types are rejected, since Lettuce applies one type to both")
+    public void shouldRejectDifferentStoreTypes() {
+        final Map<String, String> props = new HashMap<>();
+        // Deliberately unreachable and nonexistent: the rejection must happen before the stores are read.
+        props.put(PROP_PREFIX + "address", "127.0.0.1:1");
+        props.put(PROP_PREFIX + "client.library", RedisClientLibrary.LETTUCE.getValue());
+        props.put(PROP_PREFIX + "ssl.enabled", "true");
+        props.put(PROP_PREFIX + "ssl.truststore.path", "/nonexistent/truststore.p12");
+        props.put(PROP_PREFIX + "ssl.truststore.type", "PKCS12");
+        props.put(PROP_PREFIX + "ssl.keystore.path", "/nonexistent/keystore.jks");
+        props.put(PROP_PREFIX + "ssl.keystore.type", "JKS");
+        final RedisOffsetBackingStoreConfig config = new RedisOffsetBackingStoreConfig(Configuration.from(props));
+
+        final DebeziumException thrown = assertThrows(DebeziumException.class,
+                () -> RedisConnection.getInstance(config).getRedisClient(RedisConnection.DEBEZIUM_OFFSETS_CLIENT_NAME, false, 0, false, 0));
+
+        assertTrue(thrown.getMessage().contains("'PKCS12'") && thrown.getMessage().contains("'JKS'"),
+                "the error should name both store types, but was: " + thrown.getMessage());
     }
 
     /**
