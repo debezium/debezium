@@ -6,6 +6,7 @@
 package io.debezium.connector.mongodb.sink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.sink.SinkRecord;
@@ -13,14 +14,17 @@ import org.bson.BsonDocument;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ArgumentsSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.mongodb.client.model.DeleteOneModel;
 import com.mongodb.client.model.ReplaceOneModel;
 
+import io.debezium.DebeziumException;
 import io.debezium.config.Configuration;
 import io.debezium.connector.mongodb.sink.junit.EnvelopeSinkRecordFactory;
 import io.debezium.connector.mongodb.sink.junit.SinkRecordFactory;
 import io.debezium.connector.mongodb.sink.junit.SinkRecordFactoryArgumentsProvider;
+import io.debezium.doc.FixFor;
 
 class MongoDbSinkRecordTest {
 
@@ -240,6 +244,36 @@ class MongoDbSinkRecordTest {
         assertThat(processed.getAfterDoc()).isNull();
     }
 
+    @FixFor("debezium/dbz#2469")
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @SuppressWarnings("unchecked")
+    void tombstoneInRecordKeyModeShouldDeleteSameDocumentAsDeleteEvent(SinkRecordFactory factory) {
+        var config = createConfig("delete.enabled", "true", "primary.key.mode", "record_key");
+
+        var deleteEvent = new MongoDbSinkRecord(factory.deleteProduct(TOPIC_PREFIX, 101).build(0), config);
+        var tombstone = new MongoDbSinkRecord(factory.tombstone(TOPIC_PREFIX, 101, 1), config);
+
+        assertThat(tombstone.getConversionException()).isNull();
+        assertThat(tombstone.getAfterDoc()).isNull();
+        assertThat(tombstone.getWriteModel()).isInstanceOf(DeleteOneModel.class);
+        assertThat(((DeleteOneModel<BsonDocument>) tombstone.getWriteModel()).getFilter())
+                .isEqualTo(((DeleteOneModel<BsonDocument>) deleteEvent.getWriteModel()).getFilter());
+    }
+
+    @FixFor("debezium/dbz#2469")
+    @ParameterizedTest(name = "primary.key.mode={0} delete.enabled={1}")
+    @CsvSource({ "record_key, false", "record_value, true", "record_header, true", "kafka, false", "none, false" })
+    void tombstoneShouldBeIgnoredUnlessItDeletesByRecordKey(String primaryKeyMode, boolean deleteEnabled) {
+        var config = createConfig("delete.enabled", String.valueOf(deleteEnabled), "primary.key.mode", primaryKeyMode);
+
+        var tombstone = new MongoDbSinkRecord(new EnvelopeSinkRecordFactory().tombstone(TOPIC_PREFIX, 101, 0), config);
+
+        assertThat(tombstone.getConversionException()).isNull();
+        assertThat(tombstone.getKeyDoc()).isNull();
+        assertThat(tombstone.getWriteModel()).isNull();
+    }
+
     // ─── TRUNCATE (envelope-only, truncate has no flat equivalent) ───────────────
 
     @Test
@@ -389,4 +423,13 @@ class MongoDbSinkRecordTest {
         BsonDocument filter2 = (BsonDocument) ((ReplaceOneModel<BsonDocument>) processed2.getWriteModel()).getFilter();
         assertThat(filter1).isEqualTo(filter2);
     }
+
+    @Test
+    void testSchemalessRecordFails() {
+        assertThatThrownBy(() -> new MongoDbSinkRecord(new SinkRecord("topic", 0, null, 42, null, 67, 1), createConfig()))
+                .isInstanceOf(DebeziumException.class)
+                .hasMessage("Records without a value schema are not supported by the MongoDB sink.");
+
+    }
+
 }

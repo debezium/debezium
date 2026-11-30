@@ -281,44 +281,47 @@ public class KafkaDebeziumSinkRecord implements DebeziumSinkRecord {
         return kafkaPayload;
     }
 
-    @Override
     public Struct getFilteredPayload(FieldFilterFactory.FieldNameFilter fieldsFilter) {
-        return filterFields(getPayload(), topicName(), Set.of(), fieldsFilter);
-    }
-
-    private Struct filterFields(Struct data, String topicName, Set<String> allowedPrimaryKeyFields, FieldFilterFactory.FieldNameFilter fieldsFilter) {
+        Struct data = getPayload();
+        String topicName = topicName();
         final SchemaBuilder schemaBuilder = SchemaBuilder.struct();
 
-        if (!allowedPrimaryKeyFields.isEmpty()) {
+        data.schema().fields().forEach(field -> {
+            if (null != fieldsFilter) {
+                if (fieldsFilter.matches(topicName, field.name())) {
+                    schemaBuilder.field(field.name(), field.schema());
+                }
+            }
+            else {
+                schemaBuilder.field(field.name(), field.schema());
+            }
+        });
+        final Schema schema = schemaBuilder.build();
+        Struct filteredData = new Struct(schema);
+        schema.fields().forEach(field -> {
+            Object fieldValue = data.get(field.name());
+            if (null != fieldValue && (null == fieldsFilter || fieldsFilter.matches(topicName, field.name()))) {
+                filteredData.put(field.name(), fieldValue);
+            }
+        });
+        return filteredData;
+    }
+
+    private Struct filterKeyFields(Struct data, Set<String> allowedPrimaryKeyFields) {
+        final SchemaBuilder schemaBuilder = SchemaBuilder.struct();
+        if (null == allowedPrimaryKeyFields || allowedPrimaryKeyFields.isEmpty()) {
+            data.schema().fields().forEach(field -> schemaBuilder.field(field.name(), field.schema()));
+        }
+        else {
             data.schema().fields().stream()
                     .filter(field -> allowedPrimaryKeyFields.contains(field.name()))
                     .forEach(field -> schemaBuilder.field(field.name(), field.schema()));
-            final Schema schema = schemaBuilder.build();
-            Struct filteredData = new Struct(schema);
-            schema.fields().forEach(field -> filteredData.put(field.name(), data.get(field.name())));
-            return filteredData;
         }
-        else {
-            data.schema().fields().forEach(field -> {
-                if (null != fieldsFilter) {
-                    if (fieldsFilter.matches(topicName, field.name())) {
-                        schemaBuilder.field(field.name(), field.schema());
-                    }
-                }
-                else {
-                    schemaBuilder.field(field.name(), field.schema());
-                }
-            });
-            final Schema schema = schemaBuilder.build();
-            Struct filteredData = new Struct(schema);
-            schema.fields().forEach(field -> {
-                Object fieldValue = data.get(field.name());
-                if (null != fieldValue && (null == fieldsFilter || fieldsFilter.matches(topicName, field.name()))) {
-                    filteredData.put(field.name(), fieldValue);
-                }
-            });
-            return filteredData;
-        }
+
+        final Schema schema = schemaBuilder.build();
+        Struct filteredData = new Struct(schema);
+        schema.fields().forEach(field -> filteredData.put(field.name(), data.get(field.name())));
+        return filteredData;
     }
 
     @Override
@@ -337,7 +340,7 @@ public class KafkaDebeziumSinkRecord implements DebeziumSinkRecord {
                     return primitiveKeyAsStruct(keySchema, allowedPrimaryKeyFields);
                 }
                 if (Schema.Type.STRUCT.equals(keySchema.type())) {
-                    return filterFields(keyAsStruct(), topicName(), allowedPrimaryKeyFields, fieldsFilter);
+                    return filterKeyFields(keyAsStruct(), allowedPrimaryKeyFields);
                 }
                 else {
                     throw new ConnectException("An unsupported record key schema type detected: " + keySchema.type());
@@ -351,7 +354,7 @@ public class KafkaDebeziumSinkRecord implements DebeziumSinkRecord {
 
                 final Schema valueSchema = payload.schema();
                 if (valueSchema != null && Schema.Type.STRUCT.equals(valueSchema.type())) {
-                    return filterFields(payload, topicName(), allowedPrimaryKeyFields, fieldsFilter);
+                    return filterKeyFields(payload, allowedPrimaryKeyFields);
                 }
                 else {
                     throw new ConnectException("No struct-based primary key defined for record value");
@@ -363,11 +366,7 @@ public class KafkaDebeziumSinkRecord implements DebeziumSinkRecord {
                 }
 
                 final Struct headers = getRecordHeaders();
-                if (allowedPrimaryKeyFields.isEmpty()) {
-                    return headers;
-                }
-
-                return filterFields(headers, topicName(), allowedPrimaryKeyFields, fieldsFilter);
+                return filterKeyFields(headers, allowedPrimaryKeyFields);
             }
             case KAFKA -> {
                 return kafkaCoordinates();

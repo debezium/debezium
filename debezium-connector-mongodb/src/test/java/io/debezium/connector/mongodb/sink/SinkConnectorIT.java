@@ -6,20 +6,29 @@
 package io.debezium.connector.mongodb.sink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
+import org.apache.kafka.connect.errors.ConnectException;
+import org.apache.kafka.connect.errors.RetriableException;
+import org.apache.kafka.connect.sink.ErrantRecordReporter;
 import org.apache.kafka.connect.sink.SinkRecord;
 import org.apache.kafka.connect.sink.SinkTask;
+import org.apache.kafka.connect.sink.SinkTaskContext;
 import org.bson.Document;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.Indexes;
 
 import io.debezium.connector.mongodb.MongoDbSinkConnector;
 import io.debezium.connector.mongodb.TestHelper;
@@ -48,9 +57,13 @@ public interface SinkConnectorIT {
     }
 
     default SinkTask startSinkTask(Map<String, String> props) {
+        return startSinkTask(props, new MongoSinkTaskTestContext(props));
+    }
+
+    default SinkTask startSinkTask(Map<String, String> props, SinkTaskContext context) {
         try {
             SinkTask task = new MongoDbSinkConnectorTask();
-            task.initialize(new MongoSinkTaskTestContext(props));
+            task.initialize(context);
             task.start(props);
             return task;
         }
@@ -76,6 +89,12 @@ public interface SinkConnectorIT {
             var collections = db.listCollectionNames();
             collections.forEach(c -> LOGGER.info("Found collection '{}' from database '{}'", c, dbName));
             return collections.into(new ArrayList<>());
+        }
+    }
+
+    default void createUniqueIndex(String dbName, String collectionName, String fieldName) {
+        try (MongoClient client = TestHelper.connect(getMongoDbDeployment())) {
+            client.getDatabase(dbName).getCollection(collectionName).createIndex(Indexes.ascending(fieldName), new IndexOptions().unique(true));
         }
     }
 
@@ -637,5 +656,103 @@ public interface SinkConnectorIT {
         finally {
             task.stop();
         }
+    }
+
+    // ─── Tombstones with delete.enabled=true and primary.key.mode=record_key ─────
+
+    default void checkDeleteFollowedByTombstoneRemovesDocument(SinkRecordFactory factory) {
+        checkTombstoneDeletesByRecordKey(factory, true);
+    }
+
+    default void checkTombstoneRemovesDocumentWhenDeleteEnabled(SinkRecordFactory factory) {
+        checkTombstoneDeletesByRecordKey(factory, false);
+    }
+
+    private void checkTombstoneDeletesByRecordKey(SinkRecordFactory factory, boolean withDeleteEvent) {
+        var props = defaultSinkConfig();
+        props.put(MongoDbSinkConnectorConfig.DELETE_ENABLED_FIELD.name(), "true");
+        props.put(MongoDbSinkConnectorConfig.PRIMARY_KEY_MODE_FIELD.name(), PrimaryKeyMode.RECORD_KEY.getValue());
+        var task = startSinkTask(props);
+        try {
+            putAndFlush(task, List.of(
+                    factory.createProduct(TOPIC_PREFIX, 101, "scooter", "Small scooter", 3.14).build(0),
+                    factory.createProduct(TOPIC_PREFIX, 102, "car battery", "12V battery", 8.1).build(1)));
+            assertThat(findDocuments(DATABASE_NAME, "dbserver1_inventory_products")).hasSize(2);
+
+            List<SinkRecord> deletion = withDeleteEvent
+                    ? List.of(factory.deleteProduct(TOPIC_PREFIX, 101).build(2), factory.tombstone(TOPIC_PREFIX, 101, 3))
+                    : List.of(factory.tombstone(TOPIC_PREFIX, 101, 2));
+            putAndFlush(task, deletion);
+
+            List<Document> remaining = findDocuments(DATABASE_NAME, "dbserver1_inventory_products");
+            assertThat(remaining).hasSize(1);
+            assertThat(remaining.get(0).get("_id", Document.class).getInteger("id")).isEqualTo(102);
+        }
+        finally {
+            task.stop();
+        }
+    }
+
+    // ─── Records without a key with primary.key.mode=record_key ─────────────────
+
+    default void checkEventsWithoutKeyStopTheTaskInRecordKeyMode(SinkRecordFactory factory) {
+        var props = defaultSinkConfig();
+        props.put(MongoDbSinkConnectorConfig.PRIMARY_KEY_MODE_FIELD.name(), PrimaryKeyMode.RECORD_KEY.getValue());
+        props.put(MongoDbSinkConnectorConfig.DELETE_ENABLED_FIELD.name(), "true");
+        // lets the write of a record with a key fail, to show that the errant record reporter (DLQ) is available
+        createUniqueIndex(DATABASE_NAME, "dbserver1_inventory_products", "name");
+
+        Map<String, SinkRecord> eventsWithoutKey = new LinkedHashMap<>();
+        eventsWithoutKey.put("create", withoutKey(factory.createProduct(TOPIC_PREFIX, 101, "scooter", "Small scooter", 3.14).build(2)));
+        eventsWithoutKey.put("update", withoutKey(factory.updateProduct(TOPIC_PREFIX, 102, "car battery", "24V battery", 9.9).build(2)));
+        eventsWithoutKey.put("delete", withoutKey(factory.deleteProduct(TOPIC_PREFIX, 102).build(2)));
+        eventsWithoutKey.put("tombstone", withoutKey(factory.tombstone(TOPIC_PREFIX, 102, 2)));
+
+        eventsWithoutKey.forEach((event, eventWithoutKey) -> {
+            List<SinkRecord> errantRecords = new ArrayList<>();
+            var task = startSinkTask(props, contextWithErrantRecordReporter(props, errantRecords));
+            try {
+                putAndFlush(task, List.of(factory.createProduct(TOPIC_PREFIX, 102, "car battery", "12V battery", 8.1).build(0)));
+
+                // Control: the duplicate name violates the unique index, and the write error routes the record to the DLQ
+                SinkRecord duplicateName = factory.createProduct(TOPIC_PREFIX, 103, "car battery", "Another battery", 9.5).build(1);
+                putAndFlush(task, List.of(duplicateName));
+                assertThat(errantRecords).as(event).containsExactly(duplicateName);
+
+                // A non-retriable exception from put() makes Kafka Connect stop the task,
+                // and the record without a key does not reach the DLQ.
+                assertThatThrownBy(() -> putAndFlush(task, List.of(eventWithoutKey)))
+                        .as(event)
+                        .isInstanceOf(ConnectException.class)
+                        .isNotInstanceOf(RetriableException.class)
+                        .hasMessageContaining("'record_key' cannot have null schema");
+                assertThat(errantRecords).as(event).containsExactly(duplicateName);
+
+                // nothing was written or deleted
+                List<Document> documents = findDocuments(DATABASE_NAME, "dbserver1_inventory_products");
+                assertThat(documents).as(event).hasSize(1);
+                assertThat(documents.get(0).get("_id", Document.class).getInteger("id")).as(event).isEqualTo(102);
+            }
+            finally {
+                task.stop();
+            }
+        });
+    }
+
+    private static SinkRecord withoutKey(SinkRecord record) {
+        return record.newRecord(record.topic(), record.kafkaPartition(), null, null, record.valueSchema(), record.value(),
+                record.timestamp(), record.headers());
+    }
+
+    private static SinkTaskContext contextWithErrantRecordReporter(Map<String, String> props, List<SinkRecord> errantRecords) {
+        return new MongoSinkTaskTestContext(props) {
+            @Override
+            public ErrantRecordReporter errantRecordReporter() {
+                return (record, error) -> {
+                    errantRecords.add(record);
+                    return CompletableFuture.completedFuture(null);
+                };
+            }
+        };
     }
 }

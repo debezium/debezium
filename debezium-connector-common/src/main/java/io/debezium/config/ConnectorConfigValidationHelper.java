@@ -7,6 +7,8 @@ package io.debezium.config;
 
 import java.util.regex.Pattern;
 
+import io.debezium.util.Strings;
+
 /**
  * Utility class providing shared validation helpers for connector configuration.
  */
@@ -39,8 +41,9 @@ public final class ConnectorConfigValidationHelper {
         final String includeList = config.getString(includeField);
         final String excludeList = config.getString(excludeField);
 
-        if (includeList != null && excludeList != null) {
-            problems.accept(excludeField, excludeList, "\"%s\" is already specified".formatted(includeField.name()));
+        if (!Strings.isNullOrEmpty(excludeList) && !Strings.isNullOrEmpty(includeList)) {
+            problems.accept(excludeField, excludeList,
+                    "\"%s\" is already specified".formatted(includeField.name()));
             return 1;
         }
         return 0;
