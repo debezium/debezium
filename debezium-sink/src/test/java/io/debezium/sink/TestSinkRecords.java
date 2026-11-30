@@ -30,11 +30,15 @@ public final class TestSinkRecords {
     }
 
     public static KafkaDebeziumSinkRecord keyed(String topic, Object key) {
+        return keyed(topic, key, 0);
+    }
+
+    public static KafkaDebeziumSinkRecord keyed(String topic, Object key, long offset) {
         Schema keySchema = SchemaBuilder.struct().field("id", Schema.STRING_SCHEMA).build();
         Struct keyStruct = new Struct(keySchema).put("id", key.toString());
         Schema valueSchema = flatSchema();
         Struct value = new Struct(valueSchema).put("id", (byte) 1).put("name", "test");
-        SinkRecord sr = new SinkRecord(topic, 0, keySchema, keyStruct, valueSchema, value, 0);
+        SinkRecord sr = new SinkRecord(topic, 0, keySchema, keyStruct, valueSchema, value, offset);
         return new KafkaDebeziumSinkRecord(sr, CE_PATTERN);
     }
 

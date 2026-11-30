@@ -9,7 +9,6 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 import org.apache.kafka.common.config.ConfigDef;
-import org.apache.kafka.connect.errors.ConnectException;
 import org.bson.BsonDocument;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,8 +35,6 @@ public class MongoDbSinkConnectorConfig implements SharedMongoDbConnectorConfig,
 
     public static final String SINK_DATABASE = "sink.database";
     public static final String COLUMN_NAMING_STRATEGY = "column.naming.strategy";
-    public static final String FIELD_INCLUDE_LIST = "field.include.list";
-    public static final String FIELD_EXCLUDE_LIST = "field.exclude.list";
 
     public static final Field SINK_DATABASE_NAME = Field.create(SINK_DATABASE)
             .withDisplayName("The sink MongoDB database name.")
@@ -126,34 +123,14 @@ public class MongoDbSinkConnectorConfig implements SharedMongoDbConnectorConfig,
 
         this.primaryKeyMode = PrimaryKeyMode.parse(config.getString(PRIMARY_KEY_MODE_FIELD));
         this.primaryKeyFields = Strings.setOf(config.getString(PRIMARY_KEY_FIELDS_FIELD), String::new);
-        String fieldExcludeList = config.getString(FIELD_EXCLUDE_LIST);
-        String fieldIncludeList = config.getString(FIELD_INCLUDE_LIST);
+        String fieldExcludeList = config.getString(FIELD_EXCLUDE_LIST_FIELD.name());
+        String fieldIncludeList = config.getString(FIELD_INCLUDE_LIST_FIELD.name());
         this.fieldsFilter = FieldFilterFactory.createFieldFilter(fieldIncludeList, fieldExcludeList);
         this.truncateEnabled = config.getBoolean(SinkConnectorConfig.TRUNCATE_ENABLED_FIELD);
         this.deleteEnabled = config.getBoolean(DELETE_ENABLED_FIELD);
         this.batchSize = config.getInteger(BATCH_SIZE_FIELD);
         this.bufferMode = BufferMode.parse(config.getString(BUFFER_MODE_FIELD));
         this.cloudEventsSchemaNamePattern = config.getString(CLOUDEVENTS_SCHEMA_NAME_PATTERN_FIELD);
-    }
-
-    public void validate() {
-        if (!config.validateAndRecord(MongoDbSinkConnectorConfig.ALL_FIELDS, LOGGER::error)) {
-            throw new ConnectException("Error configuring an instance of " + getClass().getSimpleName() + "; check the logs for details");
-        }
-
-        if (LOGGER.isInfoEnabled()) {
-            LOGGER.info("Starting {} with configuration:", getClass().getSimpleName());
-            config.withMaskedPasswords().forEach((propName, propValue) -> {
-                LOGGER.info("   {} = {}", propName, propValue);
-            });
-        }
-
-        String fieldExcludeList = config.getString(FIELD_EXCLUDE_LIST);
-        String fieldIncludeList = config.getString(FIELD_INCLUDE_LIST);
-
-        if (!Strings.isNullOrEmpty(fieldExcludeList) && !Strings.isNullOrEmpty(fieldIncludeList)) {
-            throw new ConnectException("Cannot define both field.exclude.list and field.include.list. Please specify only one.");
-        }
     }
 
     public boolean validateAndRecord(Iterable<Field> fields, Consumer<String> problems) {
