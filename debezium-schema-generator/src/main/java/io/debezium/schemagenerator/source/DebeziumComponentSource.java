@@ -5,7 +5,6 @@
  */
 package io.debezium.schemagenerator.source;
 
-import java.io.File;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.ServiceLoader;
@@ -78,8 +77,7 @@ public class DebeziumComponentSource implements ComponentSource {
 
         try {
             Class<?> providerClass = provider.type();
-            String classLocation = providerClass.getProtectionDomain().getCodeSource().getLocation().getPath();
-            Path classLocationPath = new File(classLocation).toPath().toAbsolutePath();
+            Path classLocationPath = Path.of(providerClass.getProtectionDomain().getCodeSource().getLocation().toURI()).toAbsolutePath();
             Path normalizedProjectPath = projectArtifactPath.toAbsolutePath();
 
             boolean isFromProject = classLocationPath.equals(normalizedProjectPath);
