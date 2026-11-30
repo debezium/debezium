@@ -5,6 +5,8 @@
  */
 package io.debezium.connector.mongodb.sink;
 
+import static io.debezium.util.Loggings.logErrorAndTraceRecord;
+
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.sink.SinkRecord;
 import org.bson.BsonDocument;
@@ -19,6 +21,7 @@ import io.debezium.bindings.kafka.KafkaDebeziumSinkRecord;
 import io.debezium.connector.mongodb.sink.converters.SinkDocument;
 import io.debezium.connector.mongodb.sink.converters.SinkRecordConverter;
 import io.debezium.connector.mongodb.sink.eventhandler.relational.RelationalEventHandler;
+import io.debezium.sink.SinkConnectorConfig;
 
 public class MongoDbSinkRecord extends KafkaDebeziumSinkRecord {
 
@@ -36,7 +39,7 @@ public class MongoDbSinkRecord extends KafkaDebeziumSinkRecord {
         this.config = config;
 
         try {
-            if (!isTombstone() && !isTruncate()) {
+            if (!isTruncate() && (!isTombstone() || (tombstoneIsRequired() && isTombstone()))) {
                 Struct filteredKey = getFilteredKey(config.getPrimaryKeyMode(), config.getPrimaryKeyFields(), config.fieldFilter());
                 this.keyDoc = filteredKey != null ? SinkRecordConverter.convertStruct(filteredKey) : new BsonDocument();
                 if (!isDelete()) {
@@ -49,8 +52,13 @@ public class MongoDbSinkRecord extends KafkaDebeziumSinkRecord {
         }
         catch (Exception e) {
             this.conversionException = e;
-            LOGGER.error("Unable to process record {}", record, e);
+            logErrorAndTraceRecord(LOGGER, record, "Unable to process record", e);
         }
+    }
+
+    private boolean tombstoneIsRequired() {
+        // in RECORD_KEY mode tombstones are required
+        return config.isDeleteEnabled() && SinkConnectorConfig.PrimaryKeyMode.RECORD_KEY == config.getPrimaryKeyMode();
     }
 
     public BsonDocument getKeyDoc() {
@@ -74,7 +82,7 @@ public class MongoDbSinkRecord extends KafkaDebeziumSinkRecord {
     }
 
     private WriteModel<BsonDocument> buildWriteModel() {
-        if (isTombstone() || isTruncate() || isSchemaChange()) {
+        if (isTruncate() || isSchemaChange() || (isTombstone() && !tombstoneIsRequired())) {
             return null;
         }
 

@@ -52,8 +52,13 @@ public class MongoDbSinkConnectorTask extends SinkTask {
     @SuppressWarnings("try")
     @Override
     public void start(final Map<String, String> props) {
-        LOGGER.info("Starting MongoDB sink task");
         var config = Configuration.from(props);
+
+        LOGGER.info("Starting {} with configuration:", getClass().getSimpleName());
+        config.withMaskedPasswords().forEach((propName, propValue) -> {
+            LOGGER.info("   {} = {}", propName, propValue);
+        });
+
         final MongoDbSinkConnectorConfig sinkConfig = new MongoDbSinkConnectorConfig(config);
         MongoDbClient client = null;
         try {
@@ -113,19 +118,6 @@ public class MongoDbSinkConnectorTask extends SinkTask {
             throw e;
         }
         LOGGER.trace("[PERF] Sink execute execution time {}", executeStopWatch.durations());
-    }
-
-    /**
-     * Flush all records that have been {@link #put(Collection)} for the specified topic-partitions.
-     *
-     * @param currentOffsets the current offset state as of the last call to {@link
-     *     #put(Collection)}}, provided for convenience but could also be determined by tracking all
-     *     offsets included in the {@link SinkRecord}s passed to {@link #put}.
-     */
-    @Override
-    public Map<TopicPartition, OffsetAndMetadata> preCommit(Map<TopicPartition, OffsetAndMetadata> currentOffsets) {
-        flush(currentOffsets);
-        return currentOffsets;
     }
 
     @Override
