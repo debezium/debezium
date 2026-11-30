@@ -720,6 +720,30 @@ public class OracleDdlParserTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3207")
+    void shouldParseCreateTableWithNestedTableObjectAttribute() {
+        parser.setCurrentDatabase(PDB_NAME);
+        parser.setCurrentSchema("DEBEZIUM");
+
+        parser.parse("create table T_NESTED "
+                + "(Z           NUMBER,   CISEL_ID    NUMBER,   NADR_CISEL  NUMBER,   "
+                + "CISSEL_ID   NUMBER,   NADR_Z      NUMBER,   EXP_DATA KC_EXPDATA_T2)  "
+                + "nested table exp_data.m_expData store as EX001305_00001_DATA ;", tables);
+
+        parser.parse("CREATE TABLE \"T_NESTED_QUOTED\" "
+                + "(\"Z\" NUMBER, \"CISEL_ID\" NUMBER, \"NADR_CISEL\" NUMBER, "
+                + "\"CISSEL_ID\" NUMBER, \"NADR_Z\" NUMBER, \"EXP_DATA\" \"KC_EXPDATA_T2\") "
+                + "NESTED TABLE \"EXP_DATA\".\"M_EXPDATA\" STORE AS \"EXP_DATA_NT\";", tables);
+
+        for (String tableName : List.of("T_NESTED", "T_NESTED_QUOTED")) {
+            final Table table = tables.forTable(new TableId(PDB_NAME, "DEBEZIUM", tableName));
+            assertThat(table).as(tableName).isNotNull();
+            assertThat(table.retrieveColumnNames()).as(tableName)
+                    .containsExactly("Z", "CISEL_ID", "NADR_CISEL", "CISSEL_ID", "NADR_Z", "EXP_DATA");
+        }
+    }
+
+    @Test
     @FixFor("debezium/dbz#2794")
     void shouldResolveOctetLengthFromLengthSemanticsAndCharacterSets() {
         useParserWithConverters(CharacterSet.AL32UTF8_CHARSET, CharacterSet.AL16UTF16_CHARSET, true);

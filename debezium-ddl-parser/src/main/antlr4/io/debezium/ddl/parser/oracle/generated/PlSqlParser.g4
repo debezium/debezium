@@ -5581,7 +5581,7 @@ nested_table_col_properties
     ;
 
 nested_item
-    : regular_id
+    : id_expression ('.' id_expression)*
     ;
 
 substitutable_column_clause
