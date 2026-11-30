@@ -493,6 +493,7 @@ To select the client driver, set the `redis.client.library` property to `jedis` 
 
 The Lettuce driver is not part of a {prodname} distribution, because deployments that use the default Jedis driver would otherwise carry Lettuce and its Netty and Reactor dependencies without ever loading them.
 If you set `redis.client.library` to `lettuce`, add the `io.lettuce:lettuce-core` artifact and its dependencies to the runtime classpath yourself; otherwise the connector fails at startup with an error that names the missing artifact.
+The Jedis driver remains a dependency of the Redis storage module, but the Lettuce client does not load any of its classes, so an application that uses only the Lettuce driver, for example, a Spring Boot application that already includes Lettuce, can exclude the `redis.clients:jedis` artifact.
 Also be aware of the following differences from the Jedis driver:
 
 * Redis Cluster mode is not supported. For cluster mode, use the Jedis driver.

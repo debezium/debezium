@@ -5,25 +5,12 @@
  */
 package io.debezium.storage.redis;
 
-import java.io.File;
 import java.util.regex.Pattern;
-
-import javax.net.ssl.SSLParameters;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.debezium.DebeziumException;
-import io.debezium.util.Strings;
-
-import redis.clients.jedis.DefaultJedisClientConfig;
-import redis.clients.jedis.DefaultJedisClientConfig.Builder;
-import redis.clients.jedis.HostAndPort;
-import redis.clients.jedis.Jedis;
-import redis.clients.jedis.SslOptions;
-import redis.clients.jedis.SslVerifyMode;
-import redis.clients.jedis.exceptions.JedisConnectionException;
-import redis.clients.jedis.exceptions.JedisDataException;
 
 /**
  * Establishes a new connection to Redis
@@ -202,9 +189,9 @@ public class RedisConnection {
 
         requireLettuceDriver(getClass().getClassLoader());
 
-        RedisClient lettuce = LettuceClient.create(this, clientName);
+        final var lettuce = LettuceClient.create(this, clientName);
         // Use WAIT wrapper only for standalone
-        RedisClient redisClient = waitEnabled ? new WaitReplicasRedisClient(lettuce, 1, waitTimeout, waitRetry, waitRetryDelay) : lettuce;
+        final RedisClient redisClient = waitEnabled ? new WaitReplicasRedisClient(lettuce, 1, waitTimeout, waitRetry, waitRetryDelay) : lettuce;
         LOGGER.info("Using Redis client '{}'", redisClient);
         return redisClient;
     }
@@ -228,97 +215,17 @@ public class RedisConnection {
         }
     }
 
+    /**
+     * Creates a Jedis-backed client. Every Jedis type stays inside {@link JedisClientFactory}, {@link JedisClient}
+     * and {@link JedisClusterClient}; this method must not reference any of them directly, so that a deployment
+     * that uses only the Lettuce client can leave Jedis off the classpath.
+     */
     private RedisClient createJedisClient(String clientName, boolean waitEnabled, long waitTimeout, boolean waitRetry, long waitRetryDelay) {
-        // Use config-driven cluster mode; when enabled, a JedisCluster client is created.
-        boolean isCluster = this.clusterEnabled;
-
-        try {
-            Builder configBuilder = DefaultJedisClientConfig.builder()
-                    .database(this.dbIndex)
-                    .connectionTimeoutMillis(this.connectionTimeout)
-                    .socketTimeoutMillis(this.socketTimeout)
-                    .ssl(this.sslEnabled);
-
-            boolean configureSslOptions = this.sslEnabled && (!Strings.isNullOrEmpty(this.truststorePath) ||
-                    !Strings.isNullOrEmpty(this.keystorePath));
-
-            // The SslOptions in Jedis override the default SSL context if explicitly configured.
-            // - When a custom truststore or keystore is provided for the Jedis client, hostname verification
-            // must also be configured explicitly through the SslOptions.
-            // - If no custom truststore or keystore is provided, hostname verification will rely on the
-            // SSLParameters, which use the truststore or keystore specified via system properties.
-            if (configureSslOptions) {
-                var tsPasswordRaw = !Strings.isNullOrEmpty(truststorePassword) ? truststorePassword.toCharArray() : null;
-                var ksPasswordRaw = !Strings.isNullOrEmpty(keystorePassword) ? keystorePassword.toCharArray() : null;
-                var sslOptions = SslOptions.builder()
-                        .truststore(new File(truststorePath), tsPasswordRaw)
-                        .trustStoreType(truststoreType)
-                        .keystore(new File(keystorePath), ksPasswordRaw)
-                        .keyStoreType(keystoreType)
-                        .sslVerifyMode(hostnameVerificationEnabled ? SslVerifyMode.FULL : SslVerifyMode.CA)
-                        .build();
-                configBuilder.sslOptions(sslOptions);
-            }
-            else if (hostnameVerificationEnabled) {
-                // Enforce strict hostname verification to prevent man-in-the-middle attacks.
-                var sslParameters = new SSLParameters();
-                sslParameters.setEndpointIdentificationAlgorithm("HTTPS");
-                configBuilder.sslParameters(sslParameters);
-            }
-
-            if (!Strings.isNullOrEmpty(this.user)) {
-                configBuilder = configBuilder.user(this.user);
-            }
-
-            if (!Strings.isNullOrEmpty(this.password)) {
-                configBuilder = configBuilder.password(this.password);
-            }
-
-            if (isCluster) {
-                // Build cluster from comma-separated host:port list
-                java.util.Set<HostAndPort> nodes = new java.util.HashSet<>();
-                for (String part : this.address.split(",")) {
-                    nodes.add(HostAndPort.from(part.trim()));
-                }
-                if (LOGGER.isInfoEnabled()) {
-                    LOGGER.info("Redis Cluster mode enabled; nodes: {}", nodes);
-                }
-                redis.clients.jedis.JedisCluster jedisCluster = new redis.clients.jedis.JedisCluster(nodes, configBuilder.build());
-                // Try a simple command to ensure connectivity
-                jedisCluster.ping();
-                RedisClient clusterClient = new JedisClusterClient(jedisCluster);
-                LOGGER.info("Using Redis client '{}'", clusterClient);
-                return clusterClient; // Do not wrap with WAIT in cluster mode
-            }
-            else {
-                // If multiple addresses are provided but cluster mode is disabled, use the first entry
-                String firstAddress = this.address.split(",")[0].trim();
-                if (this.address.contains(",")) {
-                    LOGGER.warn("Multiple Redis addresses provided but cluster mode disabled; using the first address: {}", firstAddress);
-                }
-                HostAndPort address = HostAndPort.from(firstAddress);
-                Jedis client = new Jedis(address, configBuilder.build());
-
-                // make sure that client is connected
-                client.ping();
-
-                try {
-                    client.clientSetname(clientName);
-                }
-                catch (JedisDataException e) {
-                    LOGGER.warn("Failed to set client name", e);
-                }
-
-                RedisClient jedisClient = new JedisClient(client);
-                // Use WAIT wrapper only for standalone
-                RedisClient redisClient = waitEnabled ? new WaitReplicasRedisClient(jedisClient, 1, waitTimeout, waitRetry, waitRetryDelay) : jedisClient;
-                LOGGER.info("Using Redis client '{}'", redisClient);
-                return redisClient;
-            }
-        }
-        catch (JedisConnectionException e) {
-            throw new RedisClientConnectionException(e);
-        }
+        final var jedis = JedisClientFactory.create(this, clientName);
+        // Use WAIT wrapper only for standalone
+        final RedisClient redisClient = waitEnabled && !this.clusterEnabled ? new WaitReplicasRedisClient(jedis, 1, waitTimeout, waitRetry, waitRetryDelay) : jedis;
+        LOGGER.info("Using Redis client '{}'", redisClient);
+        return redisClient;
     }
 
     private void validateHostPort(String address) {

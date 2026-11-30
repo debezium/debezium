@@ -58,6 +58,11 @@
             <artifactId>debezium-storage-common</artifactId>
             <scope>provided</scope>
         </dependency>
+        <!--
+            Compile scope so that the default client works out of the box. Every Jedis type stays inside
+            JedisClientFactory, JedisClient and JedisClusterClient, so deployments that select the Lettuce
+            client can exclude this artifact.
+        -->
         <dependency>
             <groupId>redis.clients</groupId>
             <artifactId>jedis</artifactId>
