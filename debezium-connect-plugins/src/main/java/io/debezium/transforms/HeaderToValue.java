@@ -151,12 +151,12 @@ public class HeaderToValue<R extends ConnectRecord<R>> implements Transformation
 
         LOGGER.trace("Processing record {}", maybeRedactSensitiveData(value));
 
+        // Follow the order of the headers config, so the field order does not depend on the header order of the record
         final List<ConnectRecordUtil.NewEntry> newEntries = new LinkedList<>();
-        final Iterator<Header> iter = record.headers().iterator();
-        while (iter.hasNext()) {
-            final Header header = iter.next();
-            int headerIndex = headers.indexOf(header.key());
-            if (headerIndex > -1) {
+        for (int headerIndex = 0; headerIndex < headers.size(); headerIndex++) {
+            final Iterator<Header> iter = record.headers().allWithName(headers.get(headerIndex));
+            while (iter.hasNext()) {
+                final Header header = iter.next();
                 newEntries.add(new ConnectRecordUtil.NewEntry(fields.get(headerIndex), header.schema(), header.value()));
             }
         }
