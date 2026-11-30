@@ -1379,11 +1379,33 @@ public final class Strings {
     /**
      * Converts a string with separators (e.g., dots, underscores) into camelCase format using Stream API.
      * Existing camel case within a word is kept, while words written entirely in upper case are lowercased first.
+     * A leading acronym of the first word is lowercased as a whole, so {@code URLPath} becomes {@code urlPath}.
      *
      * @param input the input string containing separators such as dots or underscores
      * @return the converted string in camelCase format, or an empty string if the input is null or empty
      */
     public static String convertDotAndUnderscoreStringToCamelCase(String input) {
+        return convertDotAndUnderscoreStringToCamelCase(input,
+                word -> lowerCaseLeadingUpperCase(lowerCaseIfAllUpperCase(word)),
+                word -> capitalizeFirstLetter(lowerCaseIfAllUpperCase(word)));
+    }
+
+    /**
+     * Converts a string with separators (e.g., dots, underscores) into camelCase format, lowercasing everything
+     * except the first letter of each subsequent word, so {@code inventory.customerOrders} becomes {@code inventoryCustomerorders}.
+     * This is how {@link #convertDotAndUnderscoreStringToCamelCase(String)} behaved before debezium/dbz#3200.
+     *
+     * @param input the input string containing separators such as dots or underscores
+     * @return the converted string in camelCase format, or an empty string if the input is null or empty
+     */
+    public static String convertDotAndUnderscoreStringToLegacyCamelCase(String input) {
+        return convertDotAndUnderscoreStringToCamelCase(input,
+                word -> word.toLowerCase(Locale.ROOT),
+                word -> Character.toUpperCase(word.charAt(0)) + word.substring(1).toLowerCase(Locale.ROOT));
+    }
+
+    private static String convertDotAndUnderscoreStringToCamelCase(String input, Function<String, String> firstWordConverter,
+                                                                   Function<String, String> otherWordConverter) {
         if (input == null || input.isEmpty()) {
             return "";
         }
@@ -1397,8 +1419,8 @@ public final class Strings {
 
         return java.util.stream.IntStream.range(0, words.length)
                 .mapToObj(i -> i == 0
-                        ? lowerCaseFirstLetter(lowerCaseIfAllUpperCase(words[i])) // Ensure the first word starts with lowercase
-                        : capitalizeFirstLetter(lowerCaseIfAllUpperCase(words[i]))) // Capitalize the first letter of subsequent words
+                        ? firstWordConverter.apply(words[i]) // Ensure the first word starts with lowercase
+                        : otherWordConverter.apply(words[i])) // Capitalize the first letter of subsequent words
                 .collect(java.util.stream.Collectors.joining());
     }
 
@@ -1416,16 +1438,22 @@ public final class Strings {
     }
 
     /**
-     * Converts the first letter of a word to lowercase and keeps the rest unchanged.
+     * Converts the leading upper case letters of a word to lowercase and keeps the rest unchanged.
+     * When an upper case run is followed by a lowercase letter, the last upper case letter starts the next part,
+     * so {@code FirstName} becomes {@code firstName} and {@code URLPath} becomes {@code urlPath}.
      *
      * @param word the word to convert
-     * @return the word with the first letter in lowercase
+     * @return the word with its leading upper case letters in lowercase
      */
-    private static String lowerCaseFirstLetter(String word) {
-        if (word.isEmpty()) {
-            return "";
+    private static String lowerCaseLeadingUpperCase(String word) {
+        int upperCaseEnd = 0;
+        while (upperCaseEnd < word.length() && Character.isUpperCase(word.charAt(upperCaseEnd))) {
+            upperCaseEnd++;
         }
-        return Character.toLowerCase(word.charAt(0)) + word.substring(1);
+        if (upperCaseEnd > 1 && upperCaseEnd < word.length() && Character.isLowerCase(word.charAt(upperCaseEnd))) {
+            upperCaseEnd--;
+        }
+        return word.substring(0, upperCaseEnd).toLowerCase(Locale.ROOT) + word.substring(upperCaseEnd);
     }
 
     /**

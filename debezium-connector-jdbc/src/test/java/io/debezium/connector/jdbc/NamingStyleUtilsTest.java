@@ -53,6 +53,13 @@ class NamingStyleUtilsTest {
     }
 
     @Test
+    void testCamelCaseLegacy() {
+        assertEquals("camelCaseName", NamingStyleUtils.applyNamingStyle("camel_case_name", NamingStyle.CAMEL_CASE_LEGACY));
+        assertEquals("dboCustomerorders", NamingStyleUtils.applyNamingStyle("dbo.CustomerOrders", NamingStyle.CAMEL_CASE_LEGACY));
+        assertEquals(NamingStyle.CAMEL_CASE_LEGACY, NamingStyle.from("camel_case_legacy"));
+    }
+
+    @Test
     void testUpperCase() {
         assertEquals("CAMELCASENAME", NamingStyleUtils.applyNamingStyle("camelCaseName", NamingStyle.UPPER_CASE));
         assertEquals("NAME_WITH_NUMBERS_123", NamingStyleUtils.applyNamingStyle("name_with_numbers_123", NamingStyle.UPPER_CASE));

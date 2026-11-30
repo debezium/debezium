@@ -19,6 +19,7 @@ import io.debezium.config.EnumeratedValue;
 public enum NamingStyle implements EnumeratedValue {
     SNAKE_CASE("snake_case"),
     CAMEL_CASE("camel_case"),
+    CAMEL_CASE_LEGACY("camel_case_legacy"),
     UPPER_CASE("UPPER_CASE"),
     LOWER_CASE("lower_case"),
     DEFAULT("default");
