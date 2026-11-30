@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.ArgumentsSource;
 import io.debezium.connector.mongodb.sink.junit.NetworkIsolatedMongoDbDatabaseProvider;
 import io.debezium.connector.mongodb.sink.junit.SinkRecordFactory;
 import io.debezium.connector.mongodb.sink.junit.SinkRecordFactoryArgumentsProvider;
+import io.debezium.doc.FixFor;
 import io.debezium.testing.testcontainers.MongoDbDeployment;
 import io.debezium.testing.testcontainers.util.DockerUtils;
 
@@ -176,5 +177,26 @@ public class SinkConnectorShardedClusterIT implements SinkConnectorIT {
     @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
     void testSingleIdKeyFieldIsNotDoubleWrapped(SinkRecordFactory factory) {
         checkSingleIdKeyFieldIsNotDoubleWrapped(factory);
+    }
+
+    @FixFor("debezium/dbz#2469")
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    void testDeleteFollowedByTombstoneRemovesDocument(SinkRecordFactory factory) {
+        checkDeleteFollowedByTombstoneRemovesDocument(factory);
+    }
+
+    @FixFor("debezium/dbz#2469")
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    void testTombstoneRemovesDocumentWhenDeleteEnabled(SinkRecordFactory factory) {
+        checkTombstoneRemovesDocumentWhenDeleteEnabled(factory);
+    }
+
+    @FixFor("debezium/dbz#1306")
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    void testEventsWithoutKeyStopTheTaskInRecordKeyMode(SinkRecordFactory factory) {
+        checkEventsWithoutKeyStopTheTaskInRecordKeyMode(factory);
     }
 }

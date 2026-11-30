@@ -6,9 +6,10 @@
 package io.debezium.connector.mongodb.sink;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import org.apache.kafka.connect.errors.ConnectException;
+import java.util.ArrayList;
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
 import io.debezium.config.Configuration;
@@ -213,10 +214,11 @@ class MongoDbSinkConnectorConfigTest {
                 MongoDbSinkConnectorConfig.FIELD_INCLUDE_LIST_FIELD.name(), "id,name",
                 MongoDbSinkConnectorConfig.FIELD_EXCLUDE_LIST_FIELD.name(), "description");
 
-        assertThatThrownBy(config::validate)
-                .isInstanceOf(ConnectException.class)
-                .hasMessageContaining(MongoDbSinkConnectorConfig.FIELD_INCLUDE_LIST_FIELD.name())
-                .hasMessageContaining(MongoDbSinkConnectorConfig.FIELD_EXCLUDE_LIST_FIELD.name());
+        List<String> problems = new ArrayList<>();
+        assertThat(config.validateAndRecord(MongoDbSinkConnectorConfig.ALL_FIELDS, problems::add)).isFalse();
+        assertThat(problems).anySatisfy(problem -> assertThat(problem)
+                .contains(MongoDbSinkConnectorConfig.FIELD_INCLUDE_LIST_FIELD.name())
+                .contains(MongoDbSinkConnectorConfig.FIELD_EXCLUDE_LIST_FIELD.name()));
     }
 
     @Test
@@ -227,8 +229,8 @@ class MongoDbSinkConnectorConfigTest {
                 MongoDbSinkConnectorConfig.FIELD_INCLUDE_LIST_FIELD.name(), "id,name",
                 MongoDbSinkConnectorConfig.CLOUDEVENTS_SCHEMA_NAME_PATTERN_FIELD.name(), ".*CloudEvents\\.Envelope$");
 
-        // validate() throws ConnectException if config.validateAndRecord(ALL_FIELDS, ...) fails;
-        // it must not throw now that these fields are part of ALL_FIELDS and pass validation.
-        config.validate();
+        List<String> problems = new ArrayList<>();
+        assertThat(config.validateAndRecord(MongoDbSinkConnectorConfig.ALL_FIELDS, problems::add)).isTrue();
+        assertThat(problems).isEmpty();
     }
 }

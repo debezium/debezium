@@ -6,10 +6,12 @@
 package io.debezium.connector.mongodb.sink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -20,15 +22,23 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.errors.ConnectException;
+import org.apache.kafka.connect.errors.RetriableException;
 import org.apache.kafka.connect.sink.SinkRecord;
 import org.bson.BsonDocument;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -39,13 +49,17 @@ import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.BulkWriteOptions;
+import com.mongodb.client.model.DeleteOneModel;
 import com.mongodb.client.model.ReplaceOneModel;
 import com.mongodb.client.model.WriteModel;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.mongodb.connection.client.MongoDbClient;
+import io.debezium.connector.mongodb.sink.junit.EnvelopeSinkRecordFactory;
+import io.debezium.connector.mongodb.sink.junit.FlatSinkRecordFactory;
 import io.debezium.data.Envelope;
 import io.debezium.dlq.ErrorReporter;
+import io.debezium.doc.FixFor;
 import io.debezium.openlineage.ConnectorContext;
 import io.debezium.sink.DebeziumSinkRecord;
 import io.debezium.sink.SinkConnectorConfig;
@@ -318,6 +332,84 @@ class MongoDbChangeEventSinkTest {
         createSink(createConfig()).execute(List.of(createEnvelopeRecord(TOPIC, 1, "John")));
 
         assertThat(reportedRecords).hasSize(1);
+    }
+
+    // ─── Delete event followed by its tombstone ──
+
+    @FixFor("debezium/dbz#2469")
+    @ParameterizedTest(name = "buffer.mode={0}")
+    @CsvSource({ "deduplication, 1", "passthrough, 2" })
+    @SuppressWarnings("unchecked")
+    void deleteFollowedByTombstoneShouldDeleteDocument(String bufferMode, int expectedDeletes) {
+        when(mongoCollection.bulkWrite(anyList(), any(BulkWriteOptions.class))).thenReturn(successResult());
+        var config = createConfig(
+                SinkConnectorConfig.BATCH_SIZE_FIELD.name(), "500",
+                SinkConnectorConfig.DELETE_ENABLED_FIELD.name(), "true",
+                SinkConnectorConfig.PRIMARY_KEY_MODE_FIELD.name(), "record_key",
+                SinkConnectorConfig.BUFFER_MODE_FIELD.name(), bufferMode);
+        var factory = new EnvelopeSinkRecordFactory();
+
+        try (var sink = createSink(config)) {
+            sink.execute(List.of(
+                    factory.deleteProduct("dbserver1", 101).build(0),
+                    factory.tombstone("dbserver1", 101, 1)));
+            sink.forceFlush();
+        }
+
+        ArgumentCaptor<List<WriteModel<BsonDocument>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(mongoCollection, atLeastOnce()).bulkWrite(captor.capture(), any(BulkWriteOptions.class));
+        List<WriteModel<BsonDocument>> written = captor.getAllValues().stream().flatMap(List::stream).toList();
+        assertThat(written).hasSize(expectedDeletes).allMatch(DeleteOneModel.class::isInstance);
+        assertThat(reportedRecords).isEmpty();
+    }
+
+    // ─── Records without a key with primary.key.mode=record_key ──
+
+    @FixFor("debezium/dbz#1306")
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("eventsWithoutKey")
+    void eventWithoutKeyShouldStopTheTaskInRecordKeyMode(SinkRecord eventWithoutKey) {
+        when(mongoCollection.bulkWrite(anyList(), any(BulkWriteOptions.class))).thenThrow(new RuntimeException("write failed"));
+        var sink = createSink(createConfig(
+                SinkConnectorConfig.PRIMARY_KEY_MODE_FIELD.name(), "record_key",
+                SinkConnectorConfig.DELETE_ENABLED_FIELD.name(), "true"));
+
+        // Control: the failing write of a record with a key is routed to the errant record reporter, so the DLQ is available
+        SinkRecord failingWrite = createEnvelopeRecord(TOPIC, 1, "John");
+        sink.execute(List.of(failingWrite));
+        assertThat(reportedRecords).hasSize(1);
+        assertThat(((MongoDbSinkRecord) reportedRecords.get(0)).getOriginalKafkaRecord()).isSameAs(failingWrite);
+
+        // The keyed buffer cannot extract the key. The exception leaves execute() and the task's put(), which makes
+        // Kafka Connect stop the task, and the record does not reach the errant record reporter.
+        assertThatThrownBy(() -> sink.execute(List.of(eventWithoutKey)))
+                .isInstanceOf(ConnectException.class)
+                .isNotInstanceOf(RetriableException.class)
+                .hasMessageContaining("'record_key' cannot have null schema");
+        assertThat(reportedRecords).hasSize(1);
+        // only the control record reached MongoDB
+        verify(mongoCollection, times(1)).bulkWrite(anyList(), any(BulkWriteOptions.class));
+    }
+
+    static Stream<Arguments> eventsWithoutKey() {
+        Stream<Arguments> changeEvents = Stream.of(new EnvelopeSinkRecordFactory(), new FlatSinkRecordFactory()).flatMap(factory -> {
+            String format = factory.isFlattened() ? "flat" : "envelope";
+            return Stream.of(
+                    Arguments.of(Named.of("create (" + format + ")",
+                            withoutKey(factory.createProduct("dbserver1", 101, "scooter", "Small scooter", 3.14).build(0)))),
+                    Arguments.of(Named.of("update (" + format + ")",
+                            withoutKey(factory.updateProduct("dbserver1", 101, "scooter", "Big scooter", 4.2).build(1)))),
+                    Arguments.of(Named.of("delete (" + format + ")",
+                            withoutKey(factory.deleteProduct("dbserver1", 101).build(2)))));
+        });
+        Stream<Arguments> tombstone = Stream.of(Arguments.of(Named.of("tombstone",
+                new SinkRecord("dbserver1.inventory.products", 0, null, null, null, null, 3))));
+        return Stream.concat(changeEvents, tombstone);
+    }
+
+    private static SinkRecord withoutKey(SinkRecord record) {
+        return record.newRecord(record.topic(), record.kafkaPartition(), null, null, record.valueSchema(), record.value(),
+                record.timestamp(), record.headers());
     }
 
     // ─── Truncate with truncate.enabled=true ──
