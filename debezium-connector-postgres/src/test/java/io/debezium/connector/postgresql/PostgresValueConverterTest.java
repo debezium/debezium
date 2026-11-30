@@ -271,5 +271,6 @@ class PostgresValueConverterTest {
         assertThat(converter.convertInterval(column, field, new PGInterval("00:00:00.000249"))).isEqualTo(249L);
         assertThat(converter.convertInterval(column, field, new PGInterval("-00:00:00.000489"))).isEqualTo(-489L);
         assertThat(converter.convertInterval(column, field, new PGInterval("1 day 00:00:00.000249"))).isEqualTo(86_400_000_249L);
+        assertThat(converter.convertInterval(column, field, new PGInterval("137 years 00:00:00.000012"))).isEqualTo(4_323_391_200_000_012L);
     }
 }
