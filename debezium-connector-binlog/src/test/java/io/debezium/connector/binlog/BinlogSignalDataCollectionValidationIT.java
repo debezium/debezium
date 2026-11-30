@@ -31,7 +31,8 @@ public abstract class BinlogSignalDataCollectionValidationIT<C extends SourceCon
     private static final Path SCHEMA_HISTORY_PATH = Files.createTestingPath("file-schema-history-signal-validation.txt").toAbsolutePath();
 
     private final UniqueDatabase DATABASE = TestHelper.getUniqueDatabase("signal_validation", "incremental_snapshot-test")
-            .withDbHistoryPath(SCHEMA_HISTORY_PATH);
+            .withDbHistoryPath(SCHEMA_HISTORY_PATH)
+            .withBinlogMetadataKeyColumns("$DBNAME$\\.a42:pk1,pk2,pk3,pk4;$DBNAME$\\.debezium_signal:id");
 
     @BeforeEach
     void beforeEach() {
@@ -69,7 +70,8 @@ public abstract class BinlogSignalDataCollectionValidationIT<C extends SourceCon
 
     @Test
     public void shouldIgnoreLookAlikeTables() throws Exception {
-        executeStatements(DATABASE.getDatabaseName(), "CREATE TABLE debeziumXsignal (a INT, b INT)", "CREATE TABLE sigXnal (id VARCHAR(64))");
+        executeStatements(DATABASE.getDatabaseName(), "CREATE TABLE debeziumXsignal (a INT PRIMARY KEY, b INT)",
+                "CREATE TABLE sigXnal (id VARCHAR(64) PRIMARY KEY)");
 
         assertStarts(DATABASE.qualifiedTableName("debezium_signal"), Function.identity());
         stopConnector();
@@ -80,7 +82,7 @@ public abstract class BinlogSignalDataCollectionValidationIT<C extends SourceCon
 
     @Test
     public void shouldFailForWrongColumnCountUnlessFiltered() throws Exception {
-        executeStatements(DATABASE.getDatabaseName(), "CREATE TABLE sig_4cols (id VARCHAR(64), type VARCHAR(32), data VARCHAR(2048), extra INT)");
+        executeStatements(DATABASE.getDatabaseName(), "CREATE TABLE sig_4cols (id VARCHAR(64) PRIMARY KEY, type VARCHAR(32), data VARCHAR(2048), extra INT)");
         String signalDataCollection = DATABASE.qualifiedTableName("sig_4cols");
 
         assertFails(signalDataCollection, Function.identity(),
@@ -99,7 +101,7 @@ public abstract class BinlogSignalDataCollectionValidationIT<C extends SourceCon
 
     @Test
     public void shouldFindQuotedNameWithSpace() throws Exception {
-        executeStatements(DATABASE.getDatabaseName(), "CREATE TABLE `sig with space` (id VARCHAR(64), type VARCHAR(32), data VARCHAR(2048))");
+        executeStatements(DATABASE.getDatabaseName(), "CREATE TABLE `sig with space` (id VARCHAR(64) PRIMARY KEY, type VARCHAR(32), data VARCHAR(2048))");
 
         assertStarts(DATABASE.getDatabaseName() + ".`sig with space`", Function.identity());
     }
