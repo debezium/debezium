@@ -52,6 +52,13 @@ public class PostgresSignalBasedIncrementalSnapshotChangeEventSource
     }
 
     @Override
+    protected boolean requiresRollbackAfterChunkFailure() {
+        // PostgreSQL aborts the whole transaction on a failed statement, so every later query on the
+        // connection fails until it is rolled back.
+        return true;
+    }
+
+    @Override
     protected Table refreshTableSchema(Table table) throws SQLException {
         LOGGER.debug("Refreshing table '{}' schema for incremental snapshot.", table.id());
         schema.refreshFromIncrementalSnapshot(jdbcConnection, table.id());
