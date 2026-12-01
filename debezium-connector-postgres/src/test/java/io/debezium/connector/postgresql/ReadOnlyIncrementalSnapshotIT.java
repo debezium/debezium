@@ -86,14 +86,32 @@ public class ReadOnlyIncrementalSnapshotIT extends IncrementalSnapshotIT {
     @Override
     protected void sendAdHocSnapshotSignal(String... dataCollectionIds) {
 
-        String signalValue = String.format(
-                "{\"id\":\"ad-hoc\", \"type\":\"execute-snapshot\",\"data\": {\"data-collections\": [\"%s\"], \"type\": \"INCREMENTAL\"}}",
-                String.join("\",\"", dataCollectionIds));
         try {
-            sendKafkaSignal(signalValue);
+            sendKafkaSignal(adHocSnapshotSignalValue(dataCollectionIds));
         }
         catch (Exception e) {
             throw new RuntimeException("Failed to send signal", e);
+        }
+    }
+
+    private static String adHocSnapshotSignalValue(String... dataCollectionIds) {
+        return String.format(
+                "{\"id\":\"ad-hoc\", \"type\":\"execute-snapshot\",\"data\": {\"data-collections\": [\"%s\"], \"type\": \"INCREMENTAL\"}}",
+                String.join("\",\"", dataCollectionIds));
+    }
+
+    @Override
+    protected void sendSnapshotAndPauseSignals() {
+        try {
+            // One producer for both signals: the pause is appended right after the execute-snapshot in
+            // the same partition, instead of paying the initialisation of a second producer which can
+            // delay it past the end of a fast read-only snapshot.
+            sendKafkaSignals(
+                    adHocSnapshotSignalValue(tableDataCollectionId()),
+                    "{\"type\":\"pause-snapshot\",\"data\": {\"type\": \"INCREMENTAL\"}}");
+        }
+        catch (Exception e) {
+            throw new RuntimeException("Failed to send signals", e);
         }
     }
 
