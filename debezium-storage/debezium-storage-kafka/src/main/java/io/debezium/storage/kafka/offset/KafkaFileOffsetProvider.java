@@ -8,6 +8,7 @@ package io.debezium.storage.kafka.offset;
 import java.util.Collections;
 import java.util.Optional;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.json.JsonConverter;
 import org.apache.kafka.connect.json.JsonConverterConfig;
 import org.apache.kafka.connect.storage.Converter;
@@ -28,6 +29,7 @@ import io.debezium.storage.kafka.KafkaConnectOffsetStoreAdapter;
  *
  * @author Debezium Authors
  */
+@SuppressKafkaInternalApiUsage("offset storage and JsonConverter cannot be inlined")
 public class KafkaFileOffsetProvider implements OffsetStoreProvider {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(KafkaFileOffsetProvider.class);

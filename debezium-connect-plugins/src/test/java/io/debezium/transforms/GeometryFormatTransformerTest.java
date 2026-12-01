@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
@@ -27,6 +28,7 @@ import io.debezium.util.HexConverter;
  * Unit test for the {@link GeometryFormatTransformer} transformation for Point, LineString, Polygon and MultiPoint geometries.
  *
  */
+@SuppressKafkaInternalApiUsage("Requirements can be inlined")
 public class GeometryFormatTransformerTest {
 
     private static final Schema SOURCE_SCHEMA = SchemaBuilder.struct().optional()

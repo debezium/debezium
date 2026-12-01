@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaAndValue;
 import org.apache.kafka.connect.header.ConnectHeaders;
@@ -31,6 +32,7 @@ import net.openhft.chronicle.wire.WireOut;
  *
  * @author Chris Cranford
  */
+@SuppressKafkaInternalApiUsage("JsonConverter cannot be inlined, remove once public")
 class SourceRecordJsonSerializer {
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE_REF = new TypeReference<>() {

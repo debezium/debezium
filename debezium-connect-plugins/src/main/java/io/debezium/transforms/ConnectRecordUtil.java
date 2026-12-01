@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.connector.ConnectRecord;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
@@ -32,6 +33,7 @@ import io.debezium.DebeziumException;
 /**
  * A set of utilities for more easily creating various kinds of transformations.
  */
+@SuppressKafkaInternalApiUsage("Can inline Requirements/SchemaUtil/ExtractField/InsertField/ReplaceField/Flatten")
 public class ConnectRecordUtil {
 
     private static final String UPDATE_DESCRIPTION = "updateDescription";

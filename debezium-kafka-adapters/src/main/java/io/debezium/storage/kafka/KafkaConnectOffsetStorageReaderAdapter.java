@@ -8,6 +8,7 @@ package io.debezium.storage.kafka;
 import java.util.Collection;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.storage.Converter;
 import org.apache.kafka.connect.storage.OffsetStorageReaderImpl;
 
@@ -20,6 +21,7 @@ import io.debezium.spi.storage.OffsetStorageReader;
  *
  * @author Debezium Authors
  */
+@SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
 public class KafkaConnectOffsetStorageReaderAdapter implements OffsetStorageReader, KafkaConnectStorageAdapter.OffsetStorageReader {
 
     private final org.apache.kafka.connect.storage.OffsetStorageReader delegate;

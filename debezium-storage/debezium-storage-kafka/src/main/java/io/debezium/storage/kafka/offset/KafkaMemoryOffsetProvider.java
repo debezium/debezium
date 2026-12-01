@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.storage.MemoryOffsetBackingStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,6 +27,7 @@ import io.debezium.storage.kafka.KafkaConnectOffsetStoreAdapter;
  *
  * @author Debezium Authors
  */
+@SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
 public class KafkaMemoryOffsetProvider implements OffsetStoreProvider {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(KafkaMemoryOffsetProvider.class);
@@ -41,13 +43,7 @@ public class KafkaMemoryOffsetProvider implements OffsetStoreProvider {
 
         // Create MemoryOffsetBackingStore with connectorPartitions override
         // This method is required by Kafka Connect but not used in embedded mode
-        MemoryOffsetBackingStore kafkaStore = new MemoryOffsetBackingStore() {
-            @Override
-            public Set<Map<String, Object>> connectorPartitions(String connectorName) {
-                // Not used in embedded engine context
-                return null;
-            }
-        };
+        MemoryOffsetBackingStore kafkaStore = new EmbeddedMemoryOffsetBackingStore();
         return new KafkaConnectOffsetStoreAdapter(kafkaStore,
                 KafkaOffsetStoreConverter.jsonConverter(true),
                 KafkaOffsetStoreConverter.jsonConverter(false));
@@ -56,5 +52,14 @@ public class KafkaMemoryOffsetProvider implements OffsetStoreProvider {
     @Override
     public Optional<String> getOffsetStoreClassName() {
         return Optional.of(MemoryOffsetBackingStore.class.getName());
+    }
+
+    @SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
+    private static class EmbeddedMemoryOffsetBackingStore extends MemoryOffsetBackingStore {
+        @Override
+        public Set<Map<String, Object>> connectorPartitions(String connectorName) {
+            // Not used in embedded engine context
+            return null;
+        }
     }
 }

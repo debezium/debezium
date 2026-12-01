@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.storage.MemoryOffsetBackingStore;
@@ -193,6 +194,7 @@ class FinalOffsetCommitFailureTest extends AbstractAsyncEngineConnectorTest {
     /**
      * Offset store whose writes can be made to fail on demand. The values of the successful writes are kept for the assertions.
      */
+    @SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
     public static class FailingOffsetStore extends MemoryOffsetBackingStore {
 
         static final AtomicBoolean failWrites = new AtomicBoolean();

@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
@@ -31,6 +32,7 @@ import io.debezium.transforms.outbox.EventRouterConfigDefinition.JsonPayloadEmpt
 import io.debezium.transforms.outbox.EventRouterConfigDefinition.JsonPayloadNullFieldBehavior;
 import io.debezium.util.Strings;
 
+@SuppressKafkaInternalApiUsage("SchemaUtil can be inlined")
 public class JsonSchemaData {
     private static final Schema EMPTY_ARRAY_SCHEMA = SchemaBuilder.array(Schema.OPTIONAL_STRING_SCHEMA).optional().build();
     private final JsonPayloadNullFieldBehavior jsonPayloadNullFieldBehavior;

@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaAndValue;
@@ -43,6 +44,7 @@ import io.debezium.data.SchemaUtil;
 import io.debezium.util.Testing;
 
 @SuppressWarnings("java:S2187")
+@SuppressKafkaInternalApiUsage("RecordHeaders can be inlined, JsonConverter cannot, remove once public")
 public class CloudEventsConverterTest {
 
     public static void shouldConvertToCloudEventsInJson(SourceRecord record, boolean hasTransaction) {
