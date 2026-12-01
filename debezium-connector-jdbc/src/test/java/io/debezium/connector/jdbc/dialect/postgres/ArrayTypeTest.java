@@ -25,7 +25,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import io.debezium.connector.jdbc.type.connect.ConnectDecimalType;
 import io.debezium.connector.jdbc.type.connect.ConnectStringType;
+import io.debezium.connector.jdbc.type.debezium.DecimalType;
 import io.debezium.connector.jdbc.type.debezium.VariableScaleDecimalType;
+import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.VariableScaleDecimal;
 import io.debezium.doc.FixFor;
 
@@ -115,6 +117,21 @@ class ArrayTypeTest {
 
         assertThat(VariableScaleDecimalType.INSTANCE.convertArray(elementSchema, elements))
                 .containsExactly(decimal, null);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3196")
+    @DisplayName("Should unwrap Decimal elements to their decimal value")
+    void testUnwrapsDecimalElements() {
+        final Schema elementSchema = io.debezium.data.Decimal.optionalSchema();
+        final var decimal = new BigDecimal("12345678901234567890.123456789");
+        final List<Object> elements = Arrays.asList(
+                io.debezium.data.Decimal.fromLogical(elementSchema, SpecialValueDecimal.valueOf(decimal.toPlainString())),
+                io.debezium.data.Decimal.fromLogical(elementSchema, SpecialValueDecimal.NOT_A_NUMBER),
+                null);
+
+        assertThat(DecimalType.INSTANCE.convertArray(elementSchema, elements))
+                .containsExactly(decimal, Double.NaN, null);
     }
 
     @Test

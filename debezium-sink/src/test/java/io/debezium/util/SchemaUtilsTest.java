@@ -14,6 +14,7 @@ import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.data.Decimal;
 import io.debezium.doc.FixFor;
 
 class SchemaUtilsTest {
@@ -87,5 +88,15 @@ class SchemaUtilsTest {
 
         assertThat(SchemaUtils.isVariableScaleDecimal(schema)).isTrue();
         assertThat(SchemaUtils.isVariableScaleDecimal(Schema.FLOAT64_SCHEMA)).isFalse();
+    }
+
+    @FixFor("debezium/dbz#3196")
+    @Test
+    void shouldDetectDebeziumDecimalSchemas() {
+        Schema variableScaleSchema = SchemaBuilder.struct().name("io.debezium.data.VariableScaleDecimal").build();
+
+        assertThat(SchemaUtils.isDebeziumDecimal(variableScaleSchema)).isTrue();
+        assertThat(SchemaUtils.isDebeziumDecimal(Decimal.schema())).isTrue();
+        assertThat(SchemaUtils.isDebeziumDecimal(Schema.FLOAT64_SCHEMA)).isFalse();
     }
 }
