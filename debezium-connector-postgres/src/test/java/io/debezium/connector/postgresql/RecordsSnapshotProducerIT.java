@@ -54,6 +54,7 @@ import io.debezium.custom.snapshotter.CustomTestSnapshot;
 import io.debezium.data.Bits;
 import io.debezium.data.Enum;
 import io.debezium.data.Envelope;
+import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.VerifyRecord;
 import io.debezium.doc.FixFor;
 import io.debezium.heartbeat.Heartbeat;
@@ -511,6 +512,49 @@ public class RecordsSnapshotProducerIT extends AbstractRecordsProducerTest {
 
             assertRecordOffsetAndSnapshotSource(record, SnapshotRecord.LAST);
         });
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3196")
+    @SkipWhenDatabaseVersion(check = LESS_THAN, major = 14, reason = "Infinity support for numeric type was added in Postgres 14")
+    public void shouldSnapshotSpecialNumericValuesInPreciseSpecialMode() throws Exception {
+        TestHelper.execute("CREATE TABLE numeric_probe (id NUMERIC(5,2) PRIMARY KEY, n NUMERIC);");
+        TestHelper.execute("INSERT INTO numeric_probe (id, n) VALUES " +
+                "(1.25, 1.25), (2.50, 'NaN'), (3.75, 'Infinity'), (4.00, '-Infinity'), (5.35, NULL);");
+
+        buildNoStreamProducer(TestHelper.defaultConfig()
+                .with(PostgresConnectorConfig.DECIMAL_HANDLING_MODE, DecimalHandlingMode.PRECISE_SPECIAL)
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "public.numeric_probe"));
+
+        final TestConsumer consumer = testConsumer(5, "public.numeric_probe");
+        consumer.await(TestHelper.waitTimeForRecords() * 30, TimeUnit.SECONDS);
+
+        final Map<String, SpecialValueDecimal> expectedValues = new HashMap<>();
+        expectedValues.put("1.25", SpecialValueDecimal.valueOf("1.25"));
+        expectedValues.put("2.50", SpecialValueDecimal.NOT_A_NUMBER);
+        expectedValues.put("3.75", SpecialValueDecimal.POSITIVE_INF);
+        expectedValues.put("4.00", SpecialValueDecimal.NEGATIVE_INF);
+        expectedValues.put("5.35", null);
+
+        consumer.process(record -> {
+            final Struct key = (Struct) record.key();
+            assertThat(key.schema().field("id").schema().name()).isEqualTo(io.debezium.data.Decimal.LOGICAL_NAME);
+
+            final Struct after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+            assertThat(after.schema().field("n").schema().name()).isEqualTo(io.debezium.data.Decimal.LOGICAL_NAME);
+
+            final String id = io.debezium.data.Decimal.toLogical(key.getStruct("id")).toString();
+            assertThat(expectedValues).containsKey(id);
+            final SpecialValueDecimal expectedValue = expectedValues.remove(id);
+            if (expectedValue == null) {
+                assertThat(after.get("n")).isNull();
+            }
+            else {
+                assertThat(io.debezium.data.Decimal.toLogical(after.getStruct("n"))).isEqualTo(expectedValue);
+            }
+        });
+
+        assertThat(expectedValues).isEmpty();
     }
 
     @Test

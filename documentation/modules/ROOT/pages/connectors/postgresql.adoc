@@ -2129,7 +2129,7 @@ The `scale` schema parameter is determined by the xref:postgresql-property-money
 
 |===
 
-There is an exception to this rule.
+There is an exception to this rule when `decimal.handling.mode` is set to `precise`.
 When the `NUMERIC` or `DECIMAL` types are used without scale constraints, the values coming from the database have a different (variable) scale for each value.
 In this case, the connector uses `io.debezium.data.VariableScaleDecimal`, which contains both the value and the scale of the transferred value.
 
@@ -2151,6 +2151,40 @@ Contains a structure with two fields: `scale` of type `INT32` that contains the 
 |`io.debezium.data.VariableScaleDecimal`
 
 Contains a structure with two fields: `scale` of type `INT32` that contains the scale of the transferred value and `value` of type `BYTES` containing the original value in an unscaled form.
+
+|===
+
+When the `decimal.handling.mode` property is set to `precise_special`, the connector uses the `io.debezium.data.Decimal` logical type for all `DECIMAL` and `NUMERIC` columns.
+This mode represents finite values with the same precision as the `precise` mode, and it also preserves the special values `NaN`, `Infinity` and `-Infinity`.
+
+.Mappings when `decimal.handling.mode` is `precise_special`
+[cols="28%a,17%a,55%a",options="header"]
+|===
+|PostgreSQL data type
+|Literal type (schema type)
+|Semantic type (schema name) and Notes
+
+|`NUMERIC[(M[,D])]`
+|`STRUCT`
+|`io.debezium.data.Decimal`
+
+Contains a structure with three optional fields: `scale` of type `INT32`, `value` of type `BYTES` containing the original value in an unscaled form, and `special` of type `STRING`.
+Exactly one of `value`/`scale` and `special` is set.
+The `special` field contains `NAN`, `POSITIVE_INFINITY` or `NEGATIVE_INFINITY`.
+
+|`DECIMAL[(M[,D])]`
+|`STRUCT`
+|`io.debezium.data.Decimal`
+
+Contains a structure with three optional fields: `scale` of type `INT32`, `value` of type `BYTES` containing the original value in an unscaled form, and `special` of type `STRING`.
+Exactly one of `value`/`scale` and `special` is set.
+The `special` field contains `NAN`, `POSITIVE_INFINITY` or `NEGATIVE_INFINITY`.
+
+|`MONEY[(M[,D])]`
+|`BYTES`
+|`org.apache.kafka.connect.data.Decimal`
+
+`MONEY` values do not support special values and use the same representation as in the `precise` mode.
 
 |===
 
@@ -2201,8 +2235,11 @@ In this case, the connector represents `DECIMAL`, `NUMERIC` and `MONEY` values a
 
 |===
 
-PostgreSQL supports `NaN` (not a number) as a special value to be stored in `DECIMAL`/`NUMERIC` values when the setting of `decimal.handling.mode` is `string` or `double`.
-In this case, the connector encodes `NaN` as either `Double.NaN` or the string constant `NAN`.
+PostgreSQL supports `NaN` (not a number), `Infinity` and `-Infinity` as special values that can be stored in `DECIMAL`/`NUMERIC` values.
+When `decimal.handling.mode` is `precise_special`, the connector stores the special value in the `special` field of the `io.debezium.data.Decimal` type.
+When it is `double`, the connector encodes the special values as `Double.NaN` and its infinite values.
+When it is `string`, the connector encodes them as the string constants `NAN`, `POSITIVE_INFINITY` and `NEGATIVE_INFINITY`.
+`Infinity` and `-Infinity` require PostgreSQL 14 or later.
 
 [id="postgresql-hstore-type"]
 === HSTORE type
@@ -3712,6 +3749,8 @@ For more information, see xref:postgresql-temporal-types[temporal values].
 
 `precise` represents values by using `java.math.BigDecimal` to represent values in binary form in change events.
 
+`precise_special` represents values by using the `io.debezium.data.Decimal` logical type, which preserves the special values `NaN`, `Infinity` and `-Infinity` in addition to precise finite values.
+
 `double` represents values by using `double` values, which might result in a loss of precision but which is easier to use.
 
 `string` encodes values as formatted strings, which are easy to consume but semantic information about the real type is lost.
@@ -4052,7 +4091,7 @@ For more information, see {link-prefix}:{link-avro-serialization}#avro-naming[Av
 |[[postgresql-property-money-fraction-digits]]<<postgresql-property-money-fraction-digits, `+money.fraction.digits+`>>
 |`2`
 |Specifies how many decimal digits should be used when converting Postgres `money` type to `java.math.BigDecimal`, which represents the values in change events.
-Applicable only when xref:postgresql-property-decimal-handling-mode[`decimal.handling.mode`] is set to `precise`.
+Applicable only when xref:postgresql-property-decimal-handling-mode[`decimal.handling.mode`] is set to `precise` or `precise_special`.
 
 |[[postgresql-property-logical-decoding-message-prefix-include-list]]<<postgresql-property-logical-decoding-message-prefix-include-list, `+message.prefix.include.list+`>>
 |No default

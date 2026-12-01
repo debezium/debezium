@@ -24,7 +24,9 @@ import org.junit.jupiter.api.Test;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.postgresql.connection.PostgresConnection;
+import io.debezium.data.Decimal;
 import io.debezium.data.Envelope;
+import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.VerifyRecord;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.JdbcConnection;
@@ -425,6 +427,53 @@ public class PostgresReselectColumnsProcessorIT extends AbstractReselectProcesso
         assertThat(after.get("data2")).isEqualTo(2);
 
         assertColumnReselectedForUnavailableValue(logInterceptor, "s1.dbz8277_toast", "data");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3196")
+    public void testToastColumnReselectedWhenPrimaryKeyIsNumericPreciseSpecial() throws Exception {
+        TestHelper.execute("CREATE TABLE s1.dbz3196_toast (id numeric primary key, data text[], data2 int);");
+
+        final LogInterceptor logInterceptor = getReselectLogInterceptor();
+
+        final List<String> textValues = new ArrayList<>();
+        textValues.add(RandomStringUtils.randomAlphanumeric(8192));
+        textValues.add(RandomStringUtils.randomAlphanumeric(8192));
+
+        final String data = textValues.stream().map(v -> "\"" + v + "\"").collect(Collectors.joining(", "));
+
+        Configuration config = getConfigurationBuilder()
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "s1\\.dbz3196_toast")
+                .with(PostgresConnectorConfig.DECIMAL_HANDLING_MODE, "precise_special")
+                .with(PostgresConnectorConfig.INCLUDE_UNKNOWN_DATATYPES, "true")
+                .with("post.processors.reselector.reselect.columns.include.list", "s1.dbz3196_toast:data")
+                .build();
+
+        start(PostgresConnector.class, config);
+        waitForStreamingStarted();
+
+        TestHelper.execute(
+                "INSERT INTO s1.dbz3196_toast (id,data,data2) values ('NaN'::numeric,'{" + data + "}', 1);",
+                "UPDATE s1.dbz3196_toast SET data2 = 2 where id = 'NaN'::numeric;");
+
+        final SourceRecords sourceRecords = consumeRecordsByTopic(2);
+        final List<SourceRecord> tableRecords = sourceRecords.recordsForTopic("test_server.s1.dbz3196_toast");
+
+        // Check insert
+        SourceRecord record = tableRecords.get(0);
+        Struct after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+        Struct key = (Struct) record.key();
+        assertThat(Decimal.toLogical(key.getStruct("id"))).isEqualTo(SpecialValueDecimal.NOT_A_NUMBER);
+        assertThat(after.get("data")).isEqualTo(textValues);
+        assertThat(after.get("data2")).isEqualTo(1);
+
+        // Check update
+        record = tableRecords.get(1);
+        after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(after.get("data")).isEqualTo(textValues);
+        assertThat(after.get("data2")).isEqualTo(2);
+
+        assertColumnReselectedForUnavailableValue(logInterceptor, "s1.dbz3196_toast", "data");
     }
 
     @Test

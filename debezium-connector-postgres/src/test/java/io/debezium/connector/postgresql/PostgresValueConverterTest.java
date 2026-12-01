@@ -26,13 +26,16 @@ import java.util.TimeZone;
 
 import org.apache.kafka.connect.data.Decimal;
 import org.apache.kafka.connect.data.Field;
+import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
 import org.junit.jupiter.api.Test;
 import org.postgresql.PGStatement;
 import org.postgresql.core.Oid;
 
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
+import io.debezium.data.SpecialValueDecimal;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.TemporalPrecisionMode;
 import io.debezium.relational.Column;
@@ -252,5 +255,67 @@ class PostgresValueConverterTest {
                 .isEqualTo(Long.MAX_VALUE);
         assertThat(converter.convertTimestampToEpochNanos(null, null, PostgresValueConverter.NEGATIVE_INFINITY_LOCAL_DATE_TIME))
                 .isEqualTo(Long.MIN_VALUE);
+    }
+
+    @FixFor("debezium/dbz#3196")
+    @Test
+    public void shouldUseStructuredDecimalForPreciseSpecialMode() {
+        final PostgresValueConverter converter = preciseSpecialConverter();
+        final Column column = Column.editor()
+                .name("n")
+                .type("numeric")
+                .jdbcType(Types.NUMERIC)
+                .nativeType(Oid.NUMERIC)
+                .length(10)
+                .scale(2)
+                .optional(true)
+                .create();
+
+        final Schema schema = converter.schemaBuilder(column).optional().build();
+        assertThat(schema.name()).isEqualTo(io.debezium.data.Decimal.LOGICAL_NAME);
+
+        final ValueConverter valueConverter = converter.converter(column, new Field("n", 0, schema));
+
+        final Struct finite = (Struct) valueConverter.convert(new BigDecimal("1.25"));
+        assertThat(finite.getString(io.debezium.data.Decimal.SPECIAL_FIELD)).isNull();
+        assertThat(io.debezium.data.Decimal.toLogical(finite)).isEqualTo(SpecialValueDecimal.valueOf("1.25"));
+
+        final Struct special = (Struct) valueConverter.convert(SpecialValueDecimal.NOT_A_NUMBER);
+        assertThat(special.getString(io.debezium.data.Decimal.SPECIAL_FIELD)).isEqualTo(io.debezium.data.Decimal.NAN);
+        assertThat(io.debezium.data.Decimal.toLogical(special)).isEqualTo(SpecialValueDecimal.NOT_A_NUMBER);
+    }
+
+    @FixFor("debezium/dbz#3196")
+    @Test
+    public void shouldNormalizeVariableScaleDecimalForPreciseSpecialMode() {
+        final PostgresValueConverter converter = preciseSpecialConverter();
+        // pgjdbc reports 131089 as the precision of an unconstrained numeric column
+        final Column column = Column.editor()
+                .name("n")
+                .type("numeric")
+                .jdbcType(Types.NUMERIC)
+                .nativeType(Oid.NUMERIC)
+                .length(131089)
+                .scale(0)
+                .optional(true)
+                .create();
+
+        final Schema schema = converter.schemaBuilder(column).optional().build();
+        assertThat(schema.name()).isEqualTo(io.debezium.data.Decimal.LOGICAL_NAME);
+
+        final ValueConverter valueConverter = converter.converter(column, new Field("n", 0, schema));
+        final Struct converted = (Struct) valueConverter.convert(new BigDecimal("1.2500"));
+
+        assertThat(io.debezium.data.Decimal.toLogical(converted)).isEqualTo(SpecialValueDecimal.valueOf("1.25"));
+    }
+
+    private static PostgresValueConverter preciseSpecialConverter() {
+        return PostgresValueConverter.of(
+                new PostgresConnectorConfig(Configuration.create()
+                        .with(CommonConnectorConfig.TOPIC_PREFIX, "test")
+                        .with(RelationalDatabaseConnectorConfig.DECIMAL_HANDLING_MODE, "precise_special")
+                        .build()),
+                StandardCharsets.UTF_8,
+                null);
     }
 }

@@ -35,6 +35,7 @@ import io.debezium.config.EnumeratedValue;
 import io.debezium.config.Field;
 import io.debezium.config.Instantiator;
 import io.debezium.connector.AbstractSourceInfo;
+import io.debezium.data.Decimal;
 import io.debezium.data.Envelope;
 import io.debezium.data.Json;
 import io.debezium.data.SpecialValueDecimal;
@@ -434,6 +435,13 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
             if (value != null) {
                 final SpecialValueDecimal decimal = VariableScaleDecimal.toLogical(key.getStruct(field.name()));
                 return decimal.getWrappedValue();
+            }
+        }
+        if (field.schema() != null && Decimal.LOGICAL_NAME.equals(field.schema().name())) {
+            final Struct value = key.getStruct(field.name());
+            if (value != null) {
+                final SpecialValueDecimal decimal = Decimal.toLogical(value);
+                return decimal.getDecimalValue().map(decimalValue -> (Object) decimalValue).orElseGet(decimal::toDouble);
             }
         }
         return key.get(field);

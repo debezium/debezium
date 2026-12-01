@@ -450,6 +450,7 @@ public class PostgresValueConverter extends JdbcValueConverters {
             case DOUBLE:
                 return SchemaBuilder.float64();
             case PRECISE:
+            case PRECISE_SPECIAL:
                 return Decimal.builder(moneyFractionDigits);
             case STRING:
                 return SchemaBuilder.string();
@@ -681,7 +682,7 @@ public class PostgresValueConverter extends JdbcValueConverters {
             value = (SpecialValueDecimal) data;
 
             if (value.getDecimalValue().isEmpty()) {
-                return SpecialValueDecimal.fromLogical(value, mode, column.name());
+                return SpecialValueDecimal.fromLogical(value, fieldDefn.schema(), mode, column.name());
             }
         }
         else {
@@ -695,16 +696,18 @@ public class PostgresValueConverter extends JdbcValueConverters {
 
         newDecimal = withScaleAdjustedIfNeeded(column, value.getDecimalValue().get());
 
-        if (isVariableScaleDecimal(column) && mode == DecimalMode.PRECISE) {
+        if (isVariableScaleDecimal(column) && (mode == DecimalMode.PRECISE || mode == DecimalMode.PRECISE_SPECIAL)) {
             newDecimal = newDecimal.stripTrailingZeros();
             if (newDecimal.scale() < 0) {
                 newDecimal = newDecimal.setScale(0);
             }
 
-            return VariableScaleDecimal.fromLogical(fieldDefn.schema(), new SpecialValueDecimal(newDecimal));
+            if (mode == DecimalMode.PRECISE) {
+                return VariableScaleDecimal.fromLogical(fieldDefn.schema(), new SpecialValueDecimal(newDecimal));
+            }
         }
 
-        return SpecialValueDecimal.fromLogical(new SpecialValueDecimal(newDecimal), mode, column.name());
+        return SpecialValueDecimal.fromLogical(new SpecialValueDecimal(newDecimal), fieldDefn.schema(), mode, column.name());
     }
 
     @Override
@@ -965,6 +968,7 @@ public class PostgresValueConverter extends JdbcValueConverters {
                     }
                     break;
                 case PRECISE:
+                case PRECISE_SPECIAL:
                     if (data instanceof BigDecimal) {
                         r.deliver(((BigDecimal) data).setScale(moneyFractionDigits, RoundingMode.HALF_UP));
                     }
