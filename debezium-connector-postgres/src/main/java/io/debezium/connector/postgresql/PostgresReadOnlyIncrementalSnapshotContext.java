@@ -63,6 +63,22 @@ public class PostgresReadOnlyIncrementalSnapshotContext<T> extends AbstractIncre
         this.highWatermark = highWatermark;
     }
 
+    /**
+     * The {@code xMax} of {@code pg_current_snapshot()} is the next transaction id not yet assigned, so a
+     * transaction at or above it started after the watermark was taken and cannot be part of the chunk.
+     * Both the streamed event path and the heartbeat path decide on this bound, and they have to agree.
+     *
+     * @param eventTxId the transaction id of the event, {@code null} after a non-transactional message
+     * @return whether the window may be closed, {@code false} while a watermark or the id is missing
+     */
+    public boolean isPastHighWatermark(Long eventTxId) {
+        if (highWatermark == null || eventTxId == null) {
+            return false;
+        }
+        long effectiveXMax = Math.max(highWatermark.getXMax(), lowWatermark != null ? lowWatermark.getXMax() : highWatermark.getXMax());
+        return eventTxId >= effectiveXMax;
+    }
+
     public void updateWindowState(OffsetContext offsetContext) {
 
         Long eventTxId = offsetContext.getSourceInfo().getInt64(SourceInfo.TXID_KEY);
@@ -76,12 +92,9 @@ public class PostgresReadOnlyIncrementalSnapshotContext<T> extends AbstractIncre
                 windowOpened = true;
             }
         }
-        if (windowOpened && highWatermark != null) {
-            boolean pastHighWatermark = eventTxId > Math.max(highWatermark.getXMax(), lowWatermark.getXMax());
-            if (pastHighWatermark) {
-                LOGGER.debug("Current event txId {}, high watermark {}", eventTxId, highWatermark);
-                closeWindow();
-            }
+        if (windowOpened && isPastHighWatermark(eventTxId)) {
+            LOGGER.debug("Current event txId {}, high watermark {}", eventTxId, highWatermark);
+            closeWindow();
         }
     }
 
@@ -109,6 +122,9 @@ public class PostgresReadOnlyIncrementalSnapshotContext<T> extends AbstractIncre
     public boolean watermarksChanged() {
         LOGGER.trace("previousLowWatermark {}, lowWatermark {}, previousHighWatermark {}, highWatermark {}", previousLowWatermark, lowWatermark, previousHighWatermark,
                 highWatermark);
+        if (previousLowWatermark == null || previousHighWatermark == null) {
+            return true;
+        }
         return !previousLowWatermark.equals(lowWatermark) || !previousHighWatermark.equals(highWatermark);
     }
 }
