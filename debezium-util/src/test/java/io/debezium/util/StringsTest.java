@@ -561,6 +561,19 @@ public class StringsTest {
 
     @Test
     @FixFor("debezium/dbz#3200")
+    public void convertDotAndUnderscoreStringToCamelCaseShouldLowerCaseLeadingPluralAcronym() {
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("IDs"))
+                .isEqualTo("ids");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("URLs"))
+                .isEqualTo("urls");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("URLsList"))
+                .isEqualTo("urlsList");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("IDs_count"))
+                .isEqualTo("idsCount");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3200")
     public void convertDotAndUnderscoreStringToLegacyCamelCaseShouldLowerCaseRestOfEachWord() {
         assertThat(Strings.convertDotAndUnderscoreStringToLegacyCamelCase("inventory.customerOrders"))
                 .isEqualTo("inventoryCustomerorders");

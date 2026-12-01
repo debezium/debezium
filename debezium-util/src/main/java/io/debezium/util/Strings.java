@@ -1441,6 +1441,7 @@ public final class Strings {
      * Converts the leading upper case letters of a word to lowercase and keeps the rest unchanged.
      * When an upper case run is followed by a lowercase letter, the last upper case letter starts the next part,
      * so {@code FirstName} becomes {@code firstName} and {@code URLPath} becomes {@code urlPath}.
+     * A plural acronym is lowercased as a whole, so {@code IDs} becomes {@code ids} and {@code URLsList} becomes {@code urlsList}.
      *
      * @param word the word to convert
      * @return the word with its leading upper case letters in lowercase
@@ -1450,10 +1451,27 @@ public final class Strings {
         while (upperCaseEnd < word.length() && Character.isUpperCase(word.charAt(upperCaseEnd))) {
             upperCaseEnd++;
         }
-        if (upperCaseEnd > 1 && upperCaseEnd < word.length() && Character.isLowerCase(word.charAt(upperCaseEnd))) {
+        if (upperCaseEnd > 1 && isPluralSuffix(word, upperCaseEnd)) {
+            upperCaseEnd++;
+        }
+        else if (upperCaseEnd > 1 && upperCaseEnd < word.length() && Character.isLowerCase(word.charAt(upperCaseEnd))) {
             upperCaseEnd--;
         }
         return word.substring(0, upperCaseEnd).toLowerCase(Locale.ROOT) + word.substring(upperCaseEnd);
+    }
+
+    /**
+     * Checks whether the character at the given index is a plural {@code s} that ends the word or is followed by an upper case letter.
+     *
+     * @param word the word to check
+     * @param index the index right after an upper case run
+     * @return {@code true} if the character at the index is a plural suffix of the preceding acronym
+     */
+    private static boolean isPluralSuffix(String word, int index) {
+        if (index >= word.length() || word.charAt(index) != 's') {
+            return false;
+        }
+        return index + 1 == word.length() || Character.isUpperCase(word.charAt(index + 1));
     }
 
     /**
