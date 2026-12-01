@@ -8,18 +8,28 @@ package io.debezium.pipeline.source.snapshot.incremental;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
+import java.sql.Types;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 
+import org.apache.kafka.connect.data.Schema;
+import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -41,6 +51,7 @@ import io.debezium.pipeline.signal.actions.snapshotting.SnapshotConfiguration;
 import io.debezium.pipeline.source.spi.SnapshotProgressListener;
 import io.debezium.pipeline.spi.OffsetContext;
 import io.debezium.pipeline.spi.Partition;
+import io.debezium.relational.Column;
 import io.debezium.relational.ColumnFilterMode;
 import io.debezium.relational.ExtendedMetadata;
 import io.debezium.relational.ExtendedMetadata.ExtendedColumn;
@@ -51,7 +62,9 @@ import io.debezium.relational.RelationalMetadataFactory;
 import io.debezium.relational.RelationalTableFilters;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
+import io.debezium.relational.TableSchema;
 import io.debezium.relational.Tables;
+import io.debezium.util.Clock;
 
 /**
  * Tests for {@link AbstractIncrementalSnapshotChangeEventSource} that drive the source through its
@@ -64,11 +77,16 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
     interface TestPartition extends Partition {
     }
 
+    private static final TableId CHUNK_TABLE_ID = new TableId("public", null, "a");
+
     private JdbcConnection jdbcConnection;
     private OffsetContext offsetContext;
     private SignalBasedIncrementalSnapshotChangeEventSource<TestPartition, TableId> source;
     private SnapshotProgressListener<TestPartition> progressListener;
     private NotificationService<TestPartition, OffsetContext> notificationService;
+    private PreparedStatement chunkStatement;
+    private ResultSet chunkResultSet;
+    private ResultSetMetaData chunkResultSetMetaData;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -88,6 +106,19 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
                                                                                               boolean useCatalogBeforeSchema) {
         return new SignalBasedIncrementalSnapshotChangeEventSource<>(config(useCatalogBeforeSchema), jdbcConnection, null, databaseSchema, null, progressListener, null,
                 notificationService);
+    }
+
+    /**
+     * A source that opts into the PostgreSQL rollback recovery, the same way the PostgreSQL sources do.
+     */
+    private SignalBasedIncrementalSnapshotChangeEventSource<TestPartition, TableId> rollbackRequiredSource() {
+        return new SignalBasedIncrementalSnapshotChangeEventSource<>(config(true), jdbcConnection, null, null, null, progressListener, null,
+                notificationService) {
+            @Override
+            protected boolean requiresRollbackAfterChunkFailure() {
+                return true;
+            }
+        };
     }
 
     /**
@@ -337,5 +368,194 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
                 return Optional.empty();
             }
         };
+    }
+
+    /**
+     * A failure before the window has even been opened leaves the connection with an aborted transaction
+     * on a source that does not auto-commit; without a rollback every subsequent statement on that
+     * connection fails with "current transaction is aborted".
+     */
+    @Test
+    @FixFor("debezium/dbz#3197")
+    public void shouldRollbackWhenReadChunkFailsBeforeWindowOpen() throws Exception {
+        final SignalBasedIncrementalSnapshotChangeEventSource<TestPartition, TableId> source = rollbackRequiredSource();
+        final SignalBasedIncrementalSnapshotContext<TableId> context = snapshotInProgressOf("public.a");
+
+        when(jdbcConnection.commit()).thenThrow(new SQLException("transaction aborted"));
+
+        source.readChunk(null, offsetContext);
+
+        verify(jdbcConnection).rollback();
+        // The round still advances past the table rather than retrying it forever.
+        assertThat(context.getDataCollections()).isEmpty();
+    }
+
+    /**
+     * Connectors other than PostgreSQL keep the transaction usable after a failed statement, and DB2
+     * streams changes through the same connection; rolling back would close its streaming result set and
+     * stop the connector.
+     */
+    @Test
+    @FixFor("debezium/dbz#3197")
+    public void shouldNotRollbackWhenConnectorKeepsTransactionUsable() throws Exception {
+        final SignalBasedIncrementalSnapshotContext<TableId> context = snapshotInProgressOf("public.a");
+
+        when(jdbcConnection.commit()).thenThrow(new SQLException("transaction failed"));
+
+        source.readChunk(null, offsetContext);
+
+        verify(jdbcConnection, never()).rollback();
+        assertThat(context.getDataCollections()).isEmpty();
+    }
+
+    /**
+     * The sequence of the issue: the chunk query of the last data collection fails, the inner catch skips
+     * to the next one and finds none, so {@code currentDataCollectionId()} is {@code null} by the time
+     * {@code emitWindowClose} fails and the outer catch formats its message with that id.
+     */
+    @Test
+    @FixFor("debezium/dbz#3197")
+    public void shouldNotThrowNPEWhenLastDataCollectionFails() throws Exception {
+        final ChunkReadingSource source = chunkReadingSource();
+        source.failWindowClose = true;
+        final SignalBasedIncrementalSnapshotContext<TableId> context = snapshotInProgressOf("public.a");
+
+        when(chunkStatement.executeQuery()).thenThrow(new SQLException("chunk query failed"));
+
+        source.readChunk(null, offsetContext);
+
+        assertThat(context.getDataCollections()).isEmpty();
+    }
+
+    /**
+     * A chunk query that succeeds but returns a column the in-memory schema does not know yet (a table
+     * altered mid-round) makes {@code ColumnUtils.toArray} throw {@link IllegalArgumentException}, which
+     * leaves through the generic outer catch. The rows read so far must not survive into the next table's
+     * window, and the window must still be closed or a read-only source never takes its high watermark.
+     */
+    @Test
+    @FixFor("debezium/dbz#3197")
+    public void shouldClearWindowAndCloseItOnNonSqlFailure() throws Exception {
+        final ChunkReadingSource source = chunkReadingSource();
+        // Two collections so that the snapshot is still running after the first one is abandoned, which is
+        // the case in which an unclosed window would stall the round.
+        final SignalBasedIncrementalSnapshotContext<TableId> context = snapshotInProgressOf("public.a", "public.b");
+
+        seedWindowWithOneRow(source);
+        when(chunkResultSetMetaData.getColumnName(1)).thenReturn("added_column");
+
+        source.readChunk(null, offsetContext);
+
+        // The partially read rows must not be emitted under the next table's id.
+        assertThat(source.window).isEmpty();
+        assertThat(source.windowCloseCount).isEqualTo(1);
+        // The failed collection is skipped, the round continues with the next one.
+        assertThat(context.getDataCollections()).extracting(DataCollection::getId)
+                .containsExactly(new TableId("public", null, "b"));
+        // A non-SQL failure does not abort a transaction. Rolling back would close the streaming result
+        // set of connectors that share this connection (DB2) and stop the connector.
+        verify(jdbcConnection, never()).rollback();
+    }
+
+    /**
+     * A stop signal processed while the chunk was being read leaves {@code readChunk} through the early
+     * return that deliberately emits no window close. Recovering an unclosed window must not turn that
+     * into an extra close, which for a signal-based connector is a spurious row in the signal table.
+     */
+    @Test
+    @FixFor("debezium/dbz#3197")
+    public void shouldNotCloseWindowWhenSnapshotIsStoppedWhileReadingChunk() throws Exception {
+        final ChunkReadingSource source = chunkReadingSource();
+        final SignalBasedIncrementalSnapshotContext<TableId> context = snapshotInProgressOf("public.a");
+
+        // The chunk query returns no rows, and the snapshot is stopped while it is being read, exactly as a
+        // stop signal processed on another thread would.
+        when(chunkResultSet.next()).thenReturn(false);
+        doAnswer(invocation -> {
+            context.nextDataCollection();
+            return null;
+        }).when(progressListener).currentChunk(any(), any(), any(), any(), any());
+
+        source.readChunk(null, offsetContext);
+
+        assertThat(context.snapshotRunning()).isFalse();
+        assertThat(source.windowCloseCount).isZero();
+    }
+
+    /**
+     * Puts one row in the window before {@code ColumnUtils.toArray} is reached, so that abandoning the
+     * table has something to leak.
+     */
+    private void seedWindowWithOneRow(ChunkReadingSource source) {
+        source.window.put(new Struct(SchemaBuilder.struct().field("id", Schema.INT32_SCHEMA).build()), new Object[]{ 1 });
+    }
+
+    /**
+     * A source wired up far enough for {@code readChunk} to actually run a chunk query: the table is known
+     * to the schema and has a key, the maximum key is already resolved and the chunk query returns
+     * {@link #chunkStatement}'s result set, whose single column is named by {@link #chunkResultSetMetaData}.
+     */
+    @SuppressWarnings("unchecked")
+    private ChunkReadingSource chunkReadingSource() throws Exception {
+        final Column idColumn = Column.editor().name("id").jdbcType(Types.INTEGER).create();
+        final Table table = Table.editor().tableId(CHUNK_TABLE_ID).addColumn(idColumn).setPrimaryKeyNames("id").create();
+
+        final ChunkQueryBuilder<TableId> chunkQueryBuilder = mock(ChunkQueryBuilder.class);
+        when(chunkQueryBuilder.prepareTable(any(), any())).thenReturn(table);
+        when(chunkQueryBuilder.getQueryColumns(any(), any())).thenReturn(List.of(idColumn));
+        when(chunkQueryBuilder.buildMaxPrimaryKeyQuery(any(), any(), any())).thenReturn("SELECT MAX(id) FROM a");
+        when(chunkQueryBuilder.buildChunkQuery(any(), any(), any())).thenReturn("SELECT id FROM a");
+        lenient().when(chunkQueryBuilder.estimateRowCount(any(), any())).thenReturn(OptionalLong.of(1));
+
+        // Only read by the tests that get as far as reading the result set, hence lenient.
+        chunkResultSetMetaData = mock(ResultSetMetaData.class);
+        lenient().when(chunkResultSetMetaData.getColumnCount()).thenReturn(1);
+        lenient().when(chunkResultSetMetaData.getColumnName(1)).thenReturn("id");
+
+        chunkResultSet = mock(ResultSet.class);
+        lenient().when(chunkResultSet.getMetaData()).thenReturn(chunkResultSetMetaData);
+
+        chunkStatement = mock(PreparedStatement.class);
+        lenient().when(chunkStatement.executeQuery()).thenReturn(chunkResultSet);
+        when(chunkQueryBuilder.readTableChunkStatement(any(), any(), any())).thenReturn(chunkStatement);
+
+        final RelationalDatabaseSchema databaseSchema = mock(RelationalDatabaseSchema.class);
+        when(databaseSchema.tableFor(CHUNK_TABLE_ID)).thenReturn(table);
+        lenient().when(databaseSchema.schemaFor(CHUNK_TABLE_ID)).thenReturn(mock(TableSchema.class));
+
+        // The builder is read in the constructor, so it has to be stubbed before the source is built.
+        doReturn(chunkQueryBuilder).when(jdbcConnection).chunkQueryBuilder(any());
+        // The maximum key is resolved before the chunk query and must succeed for it to be reached.
+        when(jdbcConnection.queryAndMap(any(), any())).thenReturn(new Object[]{ Integer.MAX_VALUE });
+
+        return new ChunkReadingSource(config(true), jdbcConnection, databaseSchema, progressListener, notificationService);
+    }
+
+    /**
+     * Test-visible subclass that counts {@code emitWindowClose} calls and can be made to fail it. The base
+     * signal-based implementation only logs a warning when there is no signal table, so counting the calls
+     * is the only way to observe that the window was closed.
+     */
+    private static class ChunkReadingSource extends SignalBasedIncrementalSnapshotChangeEventSource<TestPartition, TableId> {
+
+        int windowCloseCount = 0;
+        boolean failWindowClose = false;
+
+        ChunkReadingSource(RelationalDatabaseConnectorConfig connectorConfig,
+                           JdbcConnection jdbcConnection,
+                           RelationalDatabaseSchema databaseSchema,
+                           SnapshotProgressListener<TestPartition> progressListener,
+                           NotificationService<TestPartition, OffsetContext> notificationService) {
+            super(connectorConfig, jdbcConnection, null, databaseSchema, Clock.SYSTEM, progressListener, null, notificationService);
+        }
+
+        @Override
+        protected void emitWindowClose(TestPartition partition, OffsetContext offsetContext) throws Exception {
+            windowCloseCount++;
+            if (failWindowClose) {
+                throw new SQLException("cannot emit window close");
+            }
+            super.emitWindowClose(partition, offsetContext);
+        }
     }
 }

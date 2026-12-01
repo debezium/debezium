@@ -259,12 +259,15 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             LOGGER.info("Incremental snapshot was paused.");
             return;
         }
+        boolean windowOpened = false;
+        boolean windowClosed = false;
         try {
             preReadChunk(context);
             // This commit should be unnecessary and might be removed later
             jdbcConnection.commit();
             context.startNewChunk();
             emitWindowOpen(partition, offsetContext);
+            windowOpened = true;
             LOGGER.trace("Window open emitted");
             while (context.snapshotRunning()) {
 
@@ -293,6 +296,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                         context.maximumKey(maximumKey);
                     }
                     catch (SQLException e) {
+                        rollbackQuietly();
                         if (e instanceof SQLNonTransientConnectionException) {
                             closeJdbcConnection();
                         }
@@ -346,6 +350,12 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                     }
                 }
                 catch (SQLException e) {
+                    rollbackQuietly();
+                    // Safe to discard the rows read so far only because the table is abandoned right below:
+                    // nextDataCollection resets the chunk position too, so nothing is left half read. Were the
+                    // table ever kept instead, this would have to revert the chunk or those rows would be
+                    // skipped for good, the chunk position having already moved past them.
+                    window.clear();
                     if (e instanceof SQLNonTransientConnectionException) {
                         closeJdbcConnection();
                     }
@@ -355,25 +365,51 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                 }
             }
             emitWindowClose(partition, offsetContext);
+            windowClosed = true;
             LOGGER.trace("Window close emitted");
         }
         catch (SQLException e) {
+            rollbackQuietly();
+            // warnAndSkip abandons the table, so discarding its rows loses nothing that is still wanted. See
+            // the note on the same call in the chunk catch above before keeping the table here instead.
+            window.clear();
             if (e instanceof SQLNonTransientConnectionException) {
                 closeJdbcConnection();
             }
             warnAndSkip(partition, offsetContext,
                     SQL_EXCEPTION,
                     "SQL error while executing incremental snapshot for table '%s', skipping and continuing streaming"
-                            .formatted(context.currentDataCollectionId().getId()),
+                            .formatted(currentDataCollectionIdOrUnknown()),
                     e);
         }
         catch (Exception e) {
+            // No rollback here, not even on PostgreSQL: a non-SQL failure (unknown column, invalid
+            // surrogate key, ...) does not abort a transaction, so there is nothing to roll back.
+            // Rolling back on a connector that streams changes through this same connection (DB2) would
+            // close its result set and stop the connector.
+            window.clear();
             warnAndSkip(partition, offsetContext,
                     SQL_EXCEPTION,
-                    "Error while executing incremental snapshot for table '%s', skipping and continuing streaming".formatted(context.currentDataCollectionId().getId()),
+                    "Error while executing incremental snapshot for table '%s', skipping and continuing streaming".formatted(currentDataCollectionIdOrUnknown()),
                     e);
         }
         finally {
+            // A window left open would never be closed by a read-only source, stalling the round. Only
+            // worth closing while the snapshot is still running: once it has ended, every entry point that
+            // could read a further chunk is guarded by snapshotRunning(), so there is nothing left to stall.
+            // The buffer needs no clearing here, every route to an open window having come through a catch.
+            if (windowOpened && !windowClosed && context.snapshotRunning()) {
+                try {
+                    emitWindowClose(partition, offsetContext);
+                }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    LOGGER.error("Interrupted while closing window after error", e);
+                }
+                catch (Exception e) {
+                    LOGGER.error("Failed to close window after error", e);
+                }
+            }
             postReadChunk(context);
             if (!context.snapshotRunning()) {
                 postIncrementalSnapshotCompleted();
@@ -409,6 +445,33 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             return true;
         }
         return false;
+    }
+
+    /**
+     * Whether a failed query leaves the JDBC transaction in a state that rejects every following statement
+     * on the connection. Only PostgreSQL behaves that way; on the other connectors a rollback buys nothing
+     * and can close resources still in use, such as DB2's open streaming result set, which is read through
+     * this same connection.
+     */
+    protected boolean requiresRollbackAfterChunkFailure() {
+        return false;
+    }
+
+    private void rollbackQuietly() {
+        if (!requiresRollbackAfterChunkFailure()) {
+            return;
+        }
+        try {
+            jdbcConnection.rollback();
+        }
+        catch (SQLException e) {
+            LOGGER.debug("Rollback failed (may be expected if autocommit is on or not connected)", e);
+        }
+    }
+
+    private String currentDataCollectionIdOrUnknown() {
+        final DataCollection<T> current = context.currentDataCollectionId();
+        return current != null ? current.getId().toString() : "<unknown>";
     }
 
     private void closeJdbcConnection() {

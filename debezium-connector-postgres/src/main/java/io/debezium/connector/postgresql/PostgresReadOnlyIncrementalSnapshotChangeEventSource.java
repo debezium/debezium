@@ -91,6 +91,13 @@ public class PostgresReadOnlyIncrementalSnapshotChangeEventSource<P extends Post
     }
 
     @Override
+    protected boolean requiresRollbackAfterChunkFailure() {
+        // PostgreSQL aborts the whole transaction on a failed statement, so every later query on the
+        // connection fails until it is rolled back.
+        return true;
+    }
+
+    @Override
     protected void preIncrementalSnapshotStart() {
         super.preIncrementalSnapshotStart();
 
