@@ -118,8 +118,14 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
     }
 
     protected void sendKafkaSignal(String signalValue) throws ExecutionException, InterruptedException {
-        final ProducerRecord<String, String> executeSnapshotSignal = new ProducerRecord<>(getSignalsTopic(), PARTITION_NO, SERVER_NAME, signalValue);
+        sendKafkaSignals(signalValue);
+    }
 
+    /**
+     * Sends the given signals to the Kafka signal topic in order and with a single producer. Signals for
+     * a connector share one partition, so the consumer processes them in the order given.
+     */
+    protected void sendKafkaSignals(String... signalValues) throws ExecutionException, InterruptedException {
         final Configuration signalProducerConfig = Configuration.create()
                 .withDefault(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafkaCluster.getBootstrapServers())
                 .withDefault(ProducerConfig.CLIENT_ID_CONFIG, "signals")
@@ -127,8 +133,21 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
                 .withDefault(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class)
                 .build();
         try (KafkaProducer<String, String> producer = new KafkaProducer<>(signalProducerConfig.asProperties())) {
-            producer.send(executeSnapshotSignal).get();
+            for (String signalValue : signalValues) {
+                producer.send(new ProducerRecord<>(getSignalsTopic(), PARTITION_NO, SERVER_NAME, signalValue)).get();
+            }
         }
+    }
+
+    /**
+     * Sends the execute-snapshot signal immediately followed by the pause signal. Connectors whose
+     * signal channel makes a single send expensive should override this to deliver both without the
+     * latency of bringing up a second producer, which can let the snapshot finish before the pause is
+     * processed.
+     */
+    protected void sendSnapshotAndPauseSignals() throws Exception {
+        sendAdHocSnapshotSignal();
+        sendPauseSignal();
     }
 
     protected void sendPauseSignal() throws SQLException {
@@ -1084,40 +1103,35 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
 
         waitForStreamingRunning();
 
-        sendAdHocSnapshotSignal();
+        // Send the execute-snapshot and pause signals back-to-back. Signals are handled in order, and
+        // execute-snapshot starts the snapshot and reads its first chunk before returning, so the pause
+        // arrives while the snapshot is still running. Consuming records first instead races the
+        // snapshot: a read-only source can run to completion before the pause signal is processed,
+        // making pauseSnapshot() a no-op and PAUSED never emitted.
+        sendSnapshotAndPauseSignals();
 
         List<SourceRecord> records = new ArrayList<>();
         List<SourceRecord> notifications = new ArrayList<>();
         String topicName = topicName();
 
-        // Consume a first batch while the snapshot is still running. The engine applies back-pressure
-        // (the enqueue buffer holds far fewer records than ROW_COUNT), so the snapshot cannot run to
-        // completion before the pause signal below is processed.
-        consumeRecords(100, record -> {
-            if (topicName.equalsIgnoreCase(record.topic())) {
-                records.add(record);
-            }
-            if ("io.debezium.notification".equals(record.topic())) {
-                notifications.add(record);
-            }
-        });
-
-        // Pause the snapshot and wait until the PAUSED notification is actually emitted before resuming.
-        // pauseSnapshot()/resumeSnapshot() are no-ops unless the snapshot is running and in the matching
-        // paused/unpaused state, so resuming without confirming the pause took effect makes the PAUSED
-        // (and RESUMED) notifications flaky. Only the records already available are drained on each poll
-        // so that the engine's back-pressure keeps the snapshot in progress until the pause is applied,
-        // instead of consuming continuously and letting the snapshot run to completion first.
-        sendPauseSignal();
+        // Wait until the PAUSED notification is actually emitted: resuming without confirming the pause
+        // makes the PAUSED (and RESUMED) notifications flaky. Draining the available records keeps the
+        // engine moving so the notification reaches the consumer. The wait also stops on COMPLETED, so
+        // that a snapshot which finished before the pause was applied fails below with a clear message
+        // instead of as a generic timeout.
         Awaitility.await("incremental snapshot to be paused")
                 .atMost(getWaitDurationInSeconds())
                 .pollInterval(Duration.ofMillis(200))
                 .until(() -> {
                     collectRecords(consumeAvailableRecordsByTopic(), topicName, records, notifications);
-                    return notifications.stream()
-                            .map(n -> (Struct) n.value())
-                            .anyMatch(v -> "PAUSED".equals(v.getString("type")));
+                    List<String> notificationTypes = incrementalSnapshotNotificationTypes(notifications);
+                    return notificationTypes.contains("PAUSED") || notificationTypes.contains("COMPLETED");
                 });
+
+        final List<String> notificationTypes = incrementalSnapshotNotificationTypes(notifications);
+        assertThat(notificationTypes)
+                .as("expected the snapshot to be paused while still running, got notification types %s", notificationTypes)
+                .contains("PAUSED");
 
         sendResumeSignal();
         collectRecords(consumeRecordsByTopicUntil(incrementalSnapshotCompleted()), topicName, records, notifications);
@@ -1355,6 +1369,14 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
                 .map(s -> ((Struct) s.value()))
                 .filter(s -> s.getString("aggregate_type").equals(IncrementalSnapshotNotificationService.INCREMENTAL_SNAPSHOT))
                 .toList();
+    }
+
+    private static List<String> incrementalSnapshotNotificationTypes(List<SourceRecord> notifications) {
+        return notifications.stream()
+                .map(s -> ((Struct) s.value()))
+                .filter(s -> IncrementalSnapshotNotificationService.INCREMENTAL_SNAPSHOT.equals(s.getString("aggregate_type")))
+                .map(s -> s.getString("type"))
+                .collect(Collectors.toList());
     }
 
     private void assertCorrectIncrementalSnapshotNotification(List<SourceRecord> notifications) {
