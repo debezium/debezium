@@ -28,7 +28,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 /**
  * Builds the state sent to the decision service from the configured field paths of the record value.
  * A path is dot separated, e.g. {@code after.description}. A null intermediate struct or a null leaf means the
- * value is missing and it is not part of the state.
+ * value is missing and it is not part of the state. Values are read without the schema default, so a null column with
+ * a default value is missing too.
  *
  * @author Jiri Pechanec
  */
@@ -81,13 +82,13 @@ final class StateBuilder {
             if (field.schema().type() != Schema.Type.STRUCT) {
                 throw new DataException("Invalid state field '" + path + "', '" + parts.get(i) + "' is not a struct.");
             }
-            current = current.getStruct(parts.get(i));
+            current = (Struct) current.getWithoutDefault(parts.get(i));
             if (current == null) {
                 return null;
             }
         }
         final var leaf = field(current, parts.getLast(), path);
-        final var leafValue = current.get(leaf);
+        final var leafValue = current.getWithoutDefault(leaf.name());
         return leafValue == null ? null : convert(leafValue, leaf.schema(), path);
     }
 
@@ -130,7 +131,7 @@ final class StateBuilder {
                 final var struct = (Struct) value;
                 final Map<String, Object> result = new LinkedHashMap<>();
                 for (final var field : struct.schema().fields()) {
-                    final var fieldValue = struct.get(field);
+                    final var fieldValue = struct.getWithoutDefault(field.name());
                     if (fieldValue != null) {
                         result.put(field.name(), convert(fieldValue, field.schema(), path + "." + field.name()));
                     }
