@@ -121,10 +121,14 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
         cacheProvider.getTransactionCache().addTransaction(transaction);
         cacheProvider.getTransactionCache().addTransactionEvent(transaction, transaction.getNextEventId(),
                 new LogMinerRedoEvent(EventType.INSERT, Scn.valueOf(100), TABLE, "AAAPmLAAMAAAAMdAAA", "1", CHANGE_TIME,
-                        "TABLE", "USERS", largeRedoSql, 0, "info", 5L, 1234L, 5678L, 1055));
+                        "TABLE", "USERS", largeRedoSql, 0, "info", 5L, 1234L, 5678L, 1055, false));
         cacheProvider.getTransactionCache().addTransactionEvent(transaction, transaction.getNextEventId(),
                 new LogMinerRedoEvent(EventType.XML_BEGIN, Scn.valueOf(101), TABLE, "AAAAAAAAAAAAAAAAAB", "2", CHANGE_TIME,
-                        null, null, null, 2, null, 6L, 0L, 0L, 1));
+                        null, null, null, 2, null, 6L, 0L, 0L, 1, false));
+        // A rollback row of another table, which undoes none of the rows above
+        cacheProvider.getTransactionCache().addTransactionEvent(transaction, transaction.getNextEventId(),
+                new LogMinerRedoEvent(EventType.UPDATE, Scn.valueOf(102), TableId.parse("db.schema.other"), "AAAAAAAAAAAAAAAAAC", "3", CHANGE_TIME,
+                        "OTHER", "USERS", "update \"SCHEMA\".\"OTHER\" set \"DATA\" = 'x';", 0, null, 7L, 0L, 0L, 1, true));
         cacheProvider.getTransactionCache().syncTransaction(transaction);
 
         closeProvider();
@@ -132,7 +136,7 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
 
         final LogMinerTransactionCache<T> cache = cacheProvider.getTransactionCache();
         final T restored = cache.getTransaction(transaction.getTransactionId());
-        assertThat(cache.getTransactionEventCount(restored)).isEqualTo(2);
+        assertThat(cache.getTransactionEventCount(restored)).isEqualTo(3);
 
         final List<LogMinerEvent> events = new ArrayList<>();
         cache.forEachEvent(restored, event -> {
@@ -140,7 +144,7 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
             return true;
         });
 
-        assertThat(events).hasSize(2);
+        assertThat(events).hasSize(3);
         assertThat(events.get(0)).isInstanceOf(LogMinerRedoEvent.class);
         final LogMinerRedoEvent first = (LogMinerRedoEvent) events.get(0);
         assertThat(first.getEventType()).isEqualTo(EventType.INSERT);
@@ -157,6 +161,7 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
         assertThat(first.getObjectId()).isEqualTo(1234L);
         assertThat(first.getDataObjectId()).isEqualTo(5678L);
         assertThat(first.getThread()).isEqualTo(1055);
+        assertThat(first.isRollbackFlag()).isFalse();
 
         assertThat(events.get(1)).isInstanceOf(LogMinerRedoEvent.class);
         final LogMinerRedoEvent second = (LogMinerRedoEvent) events.get(1);
@@ -168,6 +173,11 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
         assertThat(second.getInfo()).isNull();
         assertThat(second.getTransactionSequence()).isEqualTo(6L);
         assertThat(second.getThread()).isEqualTo(1);
+        assertThat(second.isRollbackFlag()).isFalse();
+
+        assertThat(events.get(2)).isInstanceOf(LogMinerRedoEvent.class);
+        assertThat(events.get(2).isRollbackFlag()).isTrue();
+        assertThat(((LogMinerRedoEvent) events.get(2)).getTableId()).isEqualTo(TableId.parse("db.schema.other"));
     }
 
     protected abstract CacheProvider<T> createCacheProvider();
