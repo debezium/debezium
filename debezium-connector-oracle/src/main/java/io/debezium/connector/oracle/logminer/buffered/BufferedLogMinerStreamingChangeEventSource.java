@@ -673,12 +673,12 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                         // the transaction, so that a resumed transaction skips it like any other event, and the
                         // rows after it are parsed with the changed schema
                         LOGGER.trace("Dispatching event {}", event.getEventType());
-                        commitConsumer.acceptBarrier(event, transactionId, 0L);
+                        commitConsumer.acceptBarrier(event, transactionId);
                     }
                     else {
                         resolveAtCommit((LogMinerRedoEvent) event, transactionId, resolved -> {
                             LOGGER.trace("Dispatching event {}", resolved.getEventType());
-                            commitConsumer.accept(resolved, transactionId, 0L);
+                            commitConsumer.accept(resolved, transactionId);
                         });
                     }
                     return true;

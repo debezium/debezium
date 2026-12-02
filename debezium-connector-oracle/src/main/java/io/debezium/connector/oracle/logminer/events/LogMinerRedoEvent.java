@@ -24,7 +24,6 @@ public class LogMinerRedoEvent extends LogMinerEvent {
     private final String redoSql;
     private final int status;
     private final String info;
-    private final long transactionSequence;
     private final long objectId;
     private final long dataObjectId;
     private final short thread;
@@ -37,7 +36,6 @@ public class LogMinerRedoEvent extends LogMinerEvent {
         this.redoSql = row.getRedoSql();
         this.status = row.getStatus();
         this.info = row.getInfo();
-        this.transactionSequence = row.getTransactionSequence() == null ? 0L : row.getTransactionSequence();
         this.objectId = row.getObjectId();
         this.dataObjectId = row.getDataObjectId();
         this.thread = (short) row.getThread();
@@ -47,13 +45,12 @@ public class LogMinerRedoEvent extends LogMinerEvent {
     public LogMinerRedoEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime,
                              String tableName, String tablespaceName, String redoSql, int status, String info,
                              long transactionSequence, long objectId, long dataObjectId, int thread, boolean rollbackFlag) {
-        super(eventType, scn, tableId, rowId, rsId, changeTime);
+        super(eventType, scn, tableId, rowId, rsId, changeTime, transactionSequence);
         this.tableName = tableName;
         this.tablespaceName = tablespaceName;
         this.redoSql = redoSql;
         this.status = status;
         this.info = info;
-        this.transactionSequence = transactionSequence;
         this.objectId = objectId;
         this.dataObjectId = dataObjectId;
         this.thread = (short) thread;
@@ -83,13 +80,6 @@ public class LogMinerRedoEvent extends LogMinerEvent {
         return info;
     }
 
-    /**
-     * @return the row's {@code SEQUENCE#}
-     */
-    public long getTransactionSequence() {
-        return transactionSequence;
-    }
-
     public long getObjectId() {
         return objectId;
     }
@@ -117,7 +107,6 @@ public class LogMinerRedoEvent extends LogMinerEvent {
         }
         final LogMinerRedoEvent that = (LogMinerRedoEvent) o;
         return status == that.status
-                && transactionSequence == that.transactionSequence
                 && objectId == that.objectId
                 && dataObjectId == that.dataObjectId
                 && thread == that.thread
@@ -130,7 +119,7 @@ public class LogMinerRedoEvent extends LogMinerEvent {
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), tableName, tablespaceName, redoSql, status, info, transactionSequence, objectId, dataObjectId, thread,
+        return Objects.hash(super.hashCode(), tableName, tablespaceName, redoSql, status, info, objectId, dataObjectId, thread,
                 rollbackFlag);
     }
 
@@ -142,7 +131,6 @@ public class LogMinerRedoEvent extends LogMinerEvent {
                 ", redoSql='" + redoSql + '\'' +
                 ", status=" + status +
                 ", info='" + info + '\'' +
-                ", transactionSequence=" + transactionSequence +
                 ", objectId=" + objectId +
                 ", dataObjectId=" + dataObjectId +
                 ", thread=" + thread +
