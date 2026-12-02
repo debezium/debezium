@@ -30,6 +30,7 @@ import io.debezium.connector.oracle.logminer.buffered.LogMinerCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.marshalling.LogMinerEventMarshallerImpl;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.marshalling.TransactionMarshallerImpl;
+import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 
 /**
  * Provides access to various transaction-focused caches to store transaction details in Infinispan
@@ -58,8 +59,8 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider<Infinis
         this.dropBufferOnStop = connectorConfig.isLogMiningBufferDropOnStop();
         this.cacheManager = new RemoteCacheManager(createClientConfig(connectorConfig), true);
 
-        this.transactionCache = createTransactionCache(connectorConfig);
         this.processedTransactionsCache = createProcessedTransactionCache(connectorConfig);
+        this.transactionCache = createTransactionCache(connectorConfig);
 
         displayCacheStatistics();
     }
@@ -121,9 +122,13 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider<Infinis
     }
 
     private InfinispanLogMinerTransactionCache createTransactionCache(OracleConnectorConfig connectorConfig) {
-        return new InfinispanLogMinerTransactionCache(
-                createCache(TRANSACTIONS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS),
-                createCache(EVENTS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS));
+        final RemoteCache<String, InfinispanTransaction> transactions = createCache(TRANSACTIONS_CACHE_NAME, connectorConfig,
+                LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS);
+        final RemoteCache<String, LogMinerEvent> events = createCache(EVENTS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS);
+
+        clearBufferLeftByPreviousRun(processedTransactionsCache, new InfinispanLogMinerCache<>(transactions), new InfinispanLogMinerCache<>(events));
+
+        return new InfinispanLogMinerTransactionCache(transactions, events);
     }
 
     private InfinispanLogMinerCache<String, String> createProcessedTransactionCache(OracleConnectorConfig connectorConfig) {

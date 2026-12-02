@@ -510,7 +510,8 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
             .withDescription("When set to true the underlying buffer cache is not retained when the connector is stopped. " +
-                    "When set to false (the default), the buffer cache is retained across restarts.");
+                    "When set to false (the default), the buffer cache is left in place when the connector stops, " +
+                    "and the connector clears it when it starts again.");
 
     public static final Field LOG_MINING_LOG_QUERY_MAX_RETRIES = Field.createInternal("log.mining.log.query.max.retries")
             .withDisplayName("Maximum number of retries before failing to locate redo logs")

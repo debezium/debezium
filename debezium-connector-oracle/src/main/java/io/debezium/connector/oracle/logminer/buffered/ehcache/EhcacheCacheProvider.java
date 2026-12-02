@@ -69,8 +69,8 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
 
         final EhcacheEvictionListener evictionListener = new EhcacheEvictionListener();
 
-        this.transactionCache = createTransactionCache(evictionListener);
         this.processedTransactionsCache = createProcessedTransactionCache(evictionListener);
+        this.transactionCache = createTransactionCache(evictionListener);
     }
 
     @Override
@@ -184,10 +184,14 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
     }
 
     private EhcacheLogMinerTransactionCache createTransactionCache(EhcacheEvictionListener evictionListener) {
-        return new EhcacheLogMinerTransactionCache(
-                getCache(TRANSACTIONS_CACHE_NAME, String.class, EhcacheTransaction.class, evictionListener),
-                getCache(EVENTS_CACHE_NAME, String.class, LogMinerEvent.class, evictionListener),
-                evictionListener);
+        final Cache<String, EhcacheTransaction> transactions = getCache(TRANSACTIONS_CACHE_NAME, String.class, EhcacheTransaction.class, evictionListener);
+        final Cache<String, LogMinerEvent> events = getCache(EVENTS_CACHE_NAME, String.class, LogMinerEvent.class, evictionListener);
+
+        clearBufferLeftByPreviousRun(processedTransactionsCache,
+                new EhcacheLogMinerCache<>(transactions, TRANSACTIONS_CACHE_NAME, evictionListener),
+                new EhcacheLogMinerCache<>(events, EVENTS_CACHE_NAME, evictionListener));
+
+        return new EhcacheLogMinerTransactionCache(transactions, events, evictionListener);
     }
 
     private EhcacheLogMinerCache<String, String> createProcessedTransactionCache(EhcacheEvictionListener evictionListener) {

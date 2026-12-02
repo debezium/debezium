@@ -14,6 +14,7 @@ import org.infinispan.protostream.annotations.ProtoField;
 import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
+import io.debezium.relational.TableId;
 
 /**
  * An Infinispan ProtoStream adapter to marshall {@link LogMinerRedoEvent} instances.
@@ -21,7 +22,12 @@ import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
  * The underlying protocol buffer record consists of the following structure:
  * <pre>
  *     message LogMinerRedoEvent {
- *         // structure of the super type, LogMinerEventAdapter
+ *         int32 eventType = 1;
+ *         string scn = 2;
+ *         string tableId = 3;
+ *         string rowId = 4;
+ *         string rsId = 5;
+ *         string changeTime = 6;
  *         string tableName = 7;
  *         string tablespaceName = 8;
  *         string redoSql = 9;
@@ -38,7 +44,7 @@ import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
  * @author Chris Cranford
  */
 @ProtoAdapter(LogMinerRedoEvent.class)
-public class LogMinerRedoEventAdapter extends LogMinerEventAdapter {
+public class LogMinerRedoEventAdapter {
 
     /**
      * A ProtoStream factory that creates {@link LogMinerRedoEvent} instances.
@@ -67,6 +73,39 @@ public class LogMinerRedoEventAdapter extends LogMinerEventAdapter {
                                      long transactionSequence, long objectId, long dataObjectId, int thread, boolean rollbackFlag) {
         return new LogMinerRedoEvent(EventType.from(eventType), Scn.valueOf(scn), parseTableId(tableId), rowId, rsId, Instant.parse(changeTime),
                 tableName, tablespaceName, redoSql, status, info, transactionSequence, objectId, dataObjectId, thread, rollbackFlag);
+    }
+
+    @ProtoField(number = 1, defaultValue = "0")
+    public int getEventType(LogMinerRedoEvent event) {
+        // Serialized to its numerical value since int32 data types are native to protocol buffers
+        return event.getEventType().getValue();
+    }
+
+    @ProtoField(number = 2)
+    public String getScn(LogMinerRedoEvent event) {
+        // Serialized as a string, which protocol buffers support natively, so the Scn class needs no marshaller
+        return event.getScn().toString();
+    }
+
+    @ProtoField(number = 3)
+    public String getTableId(LogMinerRedoEvent event) {
+        final TableId tableId = event.getTableId();
+        return tableId == null ? null : tableId.toDoubleQuotedString();
+    }
+
+    @ProtoField(number = 4)
+    public String getRowId(LogMinerRedoEvent event) {
+        return event.getRowIdAsString();
+    }
+
+    @ProtoField(number = 5)
+    public String getRsId(LogMinerRedoEvent event) {
+        return event.getRsId();
+    }
+
+    @ProtoField(number = 6)
+    public String getChangeTime(LogMinerRedoEvent event) {
+        return event.getChangeTime().toString();
     }
 
     @ProtoField(number = 7)
@@ -117,5 +156,9 @@ public class LogMinerRedoEventAdapter extends LogMinerEventAdapter {
     @ProtoField(number = 16, defaultValue = "false")
     public boolean getRollbackFlag(LogMinerRedoEvent event) {
         return event.isRollbackFlag();
+    }
+
+    private static TableId parseTableId(String tableId) {
+        return tableId == null ? null : TableId.parse(tableId);
     }
 }
