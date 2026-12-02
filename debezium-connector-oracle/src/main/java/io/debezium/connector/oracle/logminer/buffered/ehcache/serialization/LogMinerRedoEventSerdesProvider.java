@@ -33,6 +33,7 @@ public class LogMinerRedoEventSerdesProvider<T extends LogMinerRedoEvent> extend
         stream.writeLong(event.getObjectId());
         stream.writeLong(event.getDataObjectId());
         stream.writeInt(event.getThread());
+        stream.writeBoolean(event.isRollbackFlag());
     }
 
     @Override
@@ -48,5 +49,6 @@ public class LogMinerRedoEventSerdesProvider<T extends LogMinerRedoEvent> extend
         context.addValue(stream.readLong());
         context.addValue(stream.readLong());
         context.addValue(stream.readInt());
+        context.addValue(stream.readBoolean());
     }
 }

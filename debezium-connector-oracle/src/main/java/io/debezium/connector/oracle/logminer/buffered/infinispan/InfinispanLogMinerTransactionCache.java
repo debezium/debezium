@@ -17,7 +17,6 @@ import org.infinispan.commons.api.BasicCache;
 
 import io.debezium.connector.oracle.logminer.buffered.AbstractLogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
-import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
 
 /**
  * A concrete implementation of {@link AbstractLogMinerTransactionCache} for Infinispan.
@@ -120,7 +119,7 @@ public class InfinispanLogMinerTransactionCache extends AbstractLogMinerTransact
             transactionEvents++;
         }
 
-        if (event instanceof RollbackToSavepointEvent) {
+        if (event.isRollbackFlag()) {
             final Iterator<LogMinerEventEntry> reverseIterator = new LogMinerEventEntryIterator(
                     eventIds.descendingIterator(), id -> eventCache.get(transaction.getEventId(id)));
             final LogMinerEventEntryRange range = findRolledBackRange(transaction.getTransactionId(), reverseIterator);
