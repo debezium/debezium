@@ -14,6 +14,8 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 
 import io.debezium.config.Configuration;
@@ -58,6 +60,8 @@ import oracle.sql.CharacterSet;
  *
  * @author Chris Cranford
  */
+@ParameterizedClass
+@EnumSource(StatementGroupCommitConsumer.SequenceSource.class)
 public class StatementGroupCommitConsumerTest {
 
     private static final TableId TABLE_ID = TableId.parse("ORCLPDB1.DEBEZIUM.TEST_XML");
@@ -75,11 +79,17 @@ public class StatementGroupCommitConsumerTest {
     private static final int XML_INDEX = 2;
     private static final int DOC_INDEX = 3;
 
+    private final StatementGroupCommitConsumer.SequenceSource sequenceSource;
+
     private OracleConnectorConfig connectorConfig;
     private OracleDatabaseSchema schema;
     private List<LogMinerEvent> dispatched;
     private List<Long> dispatchedSequences;
     private long scn;
+
+    StatementGroupCommitConsumerTest(StatementGroupCommitConsumer.SequenceSource sequenceSource) {
+        this.sequenceSource = sequenceSource;
+    }
 
     @BeforeEach
     void before() {
@@ -617,6 +627,27 @@ public class StatementGroupCommitConsumerTest {
         assertThat(((DmlEvent) dispatched.get(0)).getNewValues()[DATA_INDEX]).isEqualTo(malformed);
     }
 
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void shouldHandOverSequenceOfEachDispatchedEvent() throws Exception {
+        try (StatementGroupCommitConsumer consumer = createConsumer()) {
+            accept(consumer, insert());
+            accept(consumer, xmlBegin());
+            accept(consumer, xmlWrite("<row>a</row>"));
+            accept(consumer, xmlEnd());
+            accept(consumer, plainInsert());
+        }
+
+        assertThat(dispatched).extracting(LogMinerEvent::getEventType).containsExactly(EventType.INSERT, EventType.INSERT);
+        switch (sequenceSource) {
+            // The squashed group counts once
+            case DISPATCH_ORDER -> assertThat(dispatchedSequences).containsExactly(1L, 2L);
+            // The test supplies each event's SCN as its sequence: the squashed group has its XML end's, so a resumed
+            // transaction skips the whole group, and the plain insert has its own
+            case LOGMINER_SEQUENCE -> assertThat(dispatchedSequences).containsExactly(5L, 6L);
+        }
+    }
+
     private DmlEvent delete() {
         return new DmlEvent(EventType.DELETE, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(),
                 new Object[]{ "test3", "data", null, null }, new Object[0]);
@@ -635,10 +666,11 @@ public class StatementGroupCommitConsumerTest {
 
     private StatementGroupCommitConsumer createConsumer(StatementGroupCommitConsumer.LobValueResolver lobValueResolver) {
         return new StatementGroupCommitConsumer(
-                (event, eventIndex, eventTrxId, eventTrxSeq, eventsProcessed) -> {
+                (event, transactionId, sequence) -> {
                     dispatched.add(event);
-                    dispatchedSequences.add(eventTrxSeq);
+                    dispatchedSequences.add(sequence);
                 },
+                sequenceSource,
                 connectorConfig,
                 schema,
                 lobValueResolver);
