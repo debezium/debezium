@@ -67,6 +67,13 @@ public class LogMinerEvent {
         return Instant.ofEpochMilli(changeTime);
     }
 
+    /**
+     * @return whether the event undoes earlier changes of its transaction, a {@code ROLLBACK TO SAVEPOINT}
+     */
+    public boolean isRollbackFlag() {
+        return false;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {

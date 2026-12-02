@@ -246,6 +246,7 @@ public class LogMinerEventRow {
         row.objectId = event.getObjectId();
         row.dataObjectId = event.getDataObjectId();
         row.transactionSequence = event.getTransactionSequence();
+        row.rollbackFlag = event.isRollbackFlag();
         return row;
     }
 

@@ -56,7 +56,6 @@ import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
 import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.connector.oracle.logminer.events.RedoSqlDmlEvent;
-import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
 import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 import io.debezium.connector.oracle.logminer.events.TruncateEvent;
 import io.debezium.connector.oracle.logminer.logwriter.LogWriterFlushStrategy;
@@ -401,7 +400,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         }
 
         if (lastEvent.getRowId().equals(RowIdCodec.EMPTY_ROW_ID)) {
-            enqueueEvent(event, new LogMinerEvent(event));
+            enqueueEvent(event, new LogMinerRedoEvent(event));
         }
         else if (lastEvent.getRowId().equals(RowIdCodec.encode(event.getRowId()))) {
             if (getConfig().isLobEnabled()) {
@@ -409,13 +408,13 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                         || lastEvent.getEventType() == EventType.LOB_WRITE
                         || lastEvent.getEventType() == EventType.LOB_TRIM
                         || lastEvent.getEventType() == EventType.LOB_ERASE) {
-                    enqueueEvent(event, new LogMinerEvent(event));
+                    enqueueEvent(event, new LogMinerRedoEvent(event));
                 }
             }
             else {
                 if (lastEvent.getEventType() == EventType.INTERNAL
                         || lastEvent.getEventType() == EventType.UPDATE) {
-                    enqueueEvent(event, new LogMinerEvent(event));
+                    enqueueEvent(event, new LogMinerRedoEvent(event));
                 }
             }
         }
@@ -426,7 +425,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         switch (event.getEventType()) {
             case INSERT, UPDATE, DELETE -> {
                 if (event.isRollbackFlag()) {
-                    enqueueEvent(event, new RollbackToSavepointEvent(event));
+                    // Stored as is, it marks where the undo of the transaction's earlier changes ends
+                    enqueueEvent(event, new LogMinerRedoEvent(event));
                 }
                 else if (Strings.isNullOrBlank(event.getRedoSql())) {
                     LOGGER.trace("Data event in transaction {} with SCN {} has empty redo SQL: {}",
@@ -666,7 +666,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                     if (!getContext().isRunning()) {
                         return false;
                     }
-                    if (event.getEventType() == EventType.INTERNAL || event instanceof RollbackToSavepointEvent) {
+                    if (event.getEventType() == EventType.INTERNAL || event.isRollbackFlag()) {
                         return true;
                     }
                     if (isStoredSchemaChange(event)) {
@@ -1559,7 +1559,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             final Set<String> tableNames = new HashSet<>();
             getTransactionCache().forEachEvent(transaction, event -> {
                 // Undo markers and INTERNAL events carry no change of their own, mirror the commit path and skip them
-                if (event.getEventType() != EventType.INTERNAL && !(event instanceof RollbackToSavepointEvent)) {
+                if (event.getEventType() != EventType.INTERNAL && !event.isRollbackFlag()) {
                     tableNames.add(event.getTableId().identifier());
                 }
                 return true;

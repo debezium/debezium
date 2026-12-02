@@ -31,6 +31,7 @@ import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
  *         int64 objectId = 13;
  *         int64 dataObjectId = 14;
  *         int32 thread = 15;
+ *         bool rollbackFlag = 16;
  *     }
  * </pre>
  *
@@ -57,14 +58,15 @@ public class LogMinerRedoEventAdapter extends LogMinerEventAdapter {
      * @param objectId the row's object identifier
      * @param dataObjectId the row's data object identifier
      * @param thread the row's redo thread
+     * @param rollbackFlag whether the row undoes earlier changes of its transaction
      * @return the constructed LogMinerRedoEvent
      */
     @ProtoFactory
     public LogMinerRedoEvent factory(int eventType, String scn, String tableId, String rowId, String rsId, String changeTime,
                                      String tableName, String tablespaceName, String redoSql, int status, String info,
-                                     long transactionSequence, long objectId, long dataObjectId, int thread) {
+                                     long transactionSequence, long objectId, long dataObjectId, int thread, boolean rollbackFlag) {
         return new LogMinerRedoEvent(EventType.from(eventType), Scn.valueOf(scn), parseTableId(tableId), rowId, rsId, Instant.parse(changeTime),
-                tableName, tablespaceName, redoSql, status, info, transactionSequence, objectId, dataObjectId, thread);
+                tableName, tablespaceName, redoSql, status, info, transactionSequence, objectId, dataObjectId, thread, rollbackFlag);
     }
 
     @ProtoField(number = 7)
@@ -110,5 +112,10 @@ public class LogMinerRedoEventAdapter extends LogMinerEventAdapter {
     @ProtoField(number = 15, defaultValue = "0")
     public int getThread(LogMinerRedoEvent event) {
         return event.getThread();
+    }
+
+    @ProtoField(number = 16, defaultValue = "false")
+    public boolean getRollbackFlag(LogMinerRedoEvent event) {
+        return event.isRollbackFlag();
     }
 }

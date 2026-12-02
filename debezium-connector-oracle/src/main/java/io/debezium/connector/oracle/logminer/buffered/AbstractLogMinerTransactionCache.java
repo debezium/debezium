@@ -20,7 +20,6 @@ import org.slf4j.LoggerFactory;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
-import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
 import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 import io.debezium.connector.oracle.logminer.events.XmlBeginEvent;
 import io.debezium.connector.oracle.logminer.events.XmlEndEvent;
@@ -112,7 +111,7 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
             return null;
         }
         LogMinerEventEntry end = iterator.next();
-        if (!(end.event() instanceof RollbackToSavepointEvent)) {
+        if (!end.event().isRollbackFlag()) {
             return null;
         }
         LogMinerEvent rollbackEvent = end.event();
@@ -123,7 +122,7 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
         while (iterator.hasNext()) {
             final LogMinerEventEntry entry = iterator.next();
             final LogMinerEvent event = entry.event();
-            if (entry.event() instanceof RollbackToSavepointEvent) {
+            if (entry.event().isRollbackFlag()) {
                 end = entry;
                 continue;
             }
