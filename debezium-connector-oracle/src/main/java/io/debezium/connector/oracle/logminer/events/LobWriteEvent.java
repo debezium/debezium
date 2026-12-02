@@ -5,11 +5,7 @@
  */
 package io.debezium.connector.oracle.logminer.events;
 
-import java.time.Instant;
-
-import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.parser.LobWriteParser;
-import io.debezium.relational.TableId;
 
 /**
  * A LogMiner event that represents a {@code LOB_WRITE} operation.
@@ -28,13 +24,6 @@ public class LobWriteEvent extends LogMinerEvent {
 
     public LobWriteEvent(LogMinerEventRow row, String data, int offset, int length) {
         super(row);
-        this.data = data;
-        this.offset = offset;
-        this.length = length;
-    }
-
-    public LobWriteEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime, String data, int offset, int length) {
-        super(eventType, scn, tableId, rowId, rsId, changeTime);
         this.data = data;
         this.offset = offset;
         this.length = length;
