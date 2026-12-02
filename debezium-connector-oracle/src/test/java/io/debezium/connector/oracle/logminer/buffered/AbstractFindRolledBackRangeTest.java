@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
+import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
 import io.debezium.connector.oracle.logminer.events.XmlBeginEvent;
 import io.debezium.connector.oracle.logminer.events.XmlEndEvent;
@@ -32,11 +33,14 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
 
     private CacheProvider<T> cacheProvider;
     private TransactionFactory<T> transactionFactory;
+    // Builds the events as the buffer stores them since debezium/dbz#2943, unparsed
+    private boolean redoEvents;
 
     @BeforeEach
     void beforeEach() {
         cacheProvider = getCacheProvider();
         transactionFactory = getTransactionFactory();
+        redoEvents = false;
     }
 
     @AfterEach
@@ -878,6 +882,20 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     }
 
     @Test
+    @FixFor("debezium/dbz#2943")
+    public void testUpdateOutOfLineAndXmlWithoutInternalAndRollbackUpdateInlineAndXmlWithRedoEvents() throws Exception {
+        redoEvents = true;
+        testUpdateOutOfLineAndXmlWithoutInternalAndRollbackUpdateInlineAndXml();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void testRollbackUpdateXmlWithRedoEvents() throws Exception {
+        redoEvents = true;
+        testRollbackUpdateXml();
+    }
+
+    @Test
     @FixFor("debezium/dbz#1960")
     public void testRollbackLobWriteWithoutInternal() throws Exception {
         // CREATE TABLE DBZ1960_26(ID NUMERIC(9,0) PRIMARY KEY, LOB0 CLOB);
@@ -1569,6 +1587,10 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     }
 
     private LogMinerEvent event(EventType eventType, int rollback, String rowId, String rsId, TableId tableId, long transactionSequence) {
+        if (redoEvents && rollback == 0 && eventType != EventType.INTERNAL) {
+            return new LogMinerRedoEvent(eventType, Scn.ONE, tableId, rowId, rsId, CHANGE_TIME, "TABLE", "USERS", "redo", 0, null,
+                    transactionSequence, 0L, 0L, 1);
+        }
         if (eventType == EventType.XML_BEGIN) {
             return new XmlBeginEvent(eventType, Scn.ONE, tableId, rowId, rsId, CHANGE_TIME, new Object[]{}, new Object[]{}, "COLUMN_NAME", transactionSequence);
         }

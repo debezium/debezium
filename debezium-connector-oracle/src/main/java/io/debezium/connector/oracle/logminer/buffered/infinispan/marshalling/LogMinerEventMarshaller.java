@@ -28,6 +28,7 @@ import org.infinispan.protostream.annotations.ProtoSchema;
         RedoSqlDmlEventAdapter.class,
         ExtendedStringBeginEventAdapter.class,
         ExtendedStringWriteEventAdapter.class,
-        RollbackToSavepointEventAdapter.class }, schemaFilePath = "/")
+        RollbackToSavepointEventAdapter.class,
+        LogMinerRedoEventAdapter.class }, schemaFilePath = "/")
 public interface LogMinerEventMarshaller extends SerializationContextInitializer {
 }
