@@ -29,7 +29,10 @@ public class LogMinerEvent {
         this(row.getEventType(), row.getScn(), row.getTableId(), row.getRowId(), row.getRsId(), row.getChangeTime());
     }
 
-    public LogMinerEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime) {
+    /**
+     * Creates an event from its stored values, when a {@link LogMinerRedoEvent} is read back from a buffer.
+     */
+    protected LogMinerEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime) {
         this.eventType = eventType;
         this.scn = scn;
         this.tableId = tableId;

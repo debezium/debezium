@@ -5,11 +5,6 @@
  */
 package io.debezium.connector.oracle.logminer.events;
 
-import java.time.Instant;
-
-import io.debezium.connector.oracle.Scn;
-import io.debezium.relational.TableId;
-
 /**
  * A LogMiner event that represents a {@code LOB_ERASE} operation.
  *
@@ -20,7 +15,4 @@ public class LobEraseEvent extends LogMinerEvent {
         super(row);
     }
 
-    public LobEraseEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime) {
-        super(eventType, scn, tableId, rowId, rsId, changeTime);
-    }
 }

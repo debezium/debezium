@@ -5,11 +5,6 @@
  */
 package io.debezium.connector.oracle.logminer.events;
 
-import java.time.Instant;
-
-import io.debezium.connector.oracle.Scn;
-import io.debezium.relational.TableId;
-
 /**
  * Represents a {@code 32_WRITE} LogMiner event.
  *
@@ -21,11 +16,6 @@ public class ExtendedStringWriteEvent extends LogMinerEvent {
 
     public ExtendedStringWriteEvent(LogMinerEventRow row, String data) {
         super(row);
-        this.data = data;
-    }
-
-    public ExtendedStringWriteEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime, String data) {
-        super(eventType, scn, tableId, rowId, rsId, changeTime);
         this.data = data;
     }
 

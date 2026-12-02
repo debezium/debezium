@@ -59,7 +59,6 @@ import io.debezium.connector.oracle.logminer.events.RedoSqlDmlEvent;
 import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 import io.debezium.connector.oracle.logminer.events.TruncateEvent;
 import io.debezium.connector.oracle.logminer.logwriter.LogWriterFlushStrategy;
-import io.debezium.connector.oracle.logminer.parser.LogMinerDmlEntry;
 import io.debezium.connector.oracle.logminer.parser.LogMinerDmlEntryImpl;
 import io.debezium.data.Envelope;
 import io.debezium.pipeline.ErrorHandler;
@@ -649,7 +648,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
                 if (isStoredSchemaChange(event)) {
                     // The schema evolves even when the transaction's data changes are skipped
-                    dispatchSchemaChangeEventAtCommit((LogMinerRedoEvent) event, skipEvents);
+                    dispatchSchemaChangeEventAtCommit((LogMinerRedoEvent) event, transactionId, skipEvents);
                 }
                 else if (!skipEvents) {
                     dispatchDataChangeEventAtCommit((DmlEvent) event);
@@ -1223,16 +1222,17 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
      * the emitter's callback, with the same offsets.
      *
      * @param event the schema change, should not be {@code null}
+     * @param transactionId the transaction the schema change belongs to
      * @param skipEvents whether the transaction's data changes are skipped
      * @throws InterruptedException if the thread is interrupted
      */
-    private void dispatchSchemaChangeEventAtCommit(LogMinerRedoEvent event, boolean skipEvents) throws InterruptedException {
+    private void dispatchSchemaChangeEventAtCommit(LogMinerRedoEvent event, String transactionId, boolean skipEvents) throws InterruptedException {
         LOGGER.debug("Processing DDL event with SCN {}: {}", event.getScn(), Loggings.maybeRedactSensitiveData(event.getRedoSql()));
         dispatchSchemaChangeEvent(event.getTableId(), event.getObjectId(), event.getRedoSql(), event.getChangeTime(),
-                () -> dispatchTruncateEventAtCommit(event, skipEvents));
+                () -> dispatchTruncateEventAtCommit(event, transactionId, skipEvents));
     }
 
-    private void dispatchTruncateEventAtCommit(LogMinerRedoEvent event, boolean skipEvents) throws InterruptedException {
+    private void dispatchTruncateEventAtCommit(LogMinerRedoEvent event, String transactionId, boolean skipEvents) throws InterruptedException {
         if (skipEvents) {
             return;
         }
@@ -1240,10 +1240,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             final Table table = getTableForDataEvent(event.getTableId());
             if (table != null) {
                 LOGGER.debug("Dispatching TRUNCATE event for table '{}' with SCN {}", table.id(), event.getScn());
-                final LogMinerDmlEntry parsedEvent = LogMinerDmlEntryImpl.forValuelessDdl();
-                dispatchDataChangeEventAtCommit(new TruncateEvent(EventType.DDL, event.getScn(), event.getTableId(),
-                        event.getRowIdAsString(), event.getRsId(), event.getChangeTime(),
-                        parsedEvent.getOldValues(), parsedEvent.getNewValues()));
+                dispatchDataChangeEventAtCommit(new TruncateEvent(LogMinerEventRow.fromRedoEvent(event, transactionId),
+                        LogMinerDmlEntryImpl.forValuelessDdl()));
             }
         }
         catch (SQLException e) {
