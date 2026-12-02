@@ -40,6 +40,7 @@ import io.debezium.connector.oracle.OracleValueConverters;
 import io.debezium.connector.oracle.RedoThreadState;
 import io.debezium.connector.oracle.RedoThreadState.RedoThread;
 import io.debezium.connector.oracle.Scn;
+import io.debezium.connector.oracle.TruncateReceiver;
 import io.debezium.connector.oracle.jdbc.CaptureMode;
 import io.debezium.connector.oracle.jdbc.OracleConnectionFactory;
 import io.debezium.connector.oracle.logminer.LogFileCollector.LogFilesResult;
@@ -1418,6 +1419,22 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         getOffsetContext().setRowId("");
         getOffsetContext().setTransactionSequence(event.getTransactionSequence());
 
+        dispatchSchemaChangeEvent(tableId, event.getObjectId(), event.getRedoSql(), event.getChangeTime(), () -> handleTruncateEvent(event));
+    }
+
+    /**
+     * Dispatches a schema change event with the current offsets.
+     *
+     * @param tableId the changed table, should not be {@code null}
+     * @param objectId the object identifier of the changed table
+     * @param ddl the DDL statement, should not be {@code null}
+     * @param changeTime the time of the change, should not be {@code null}
+     * @param truncateReceiver called when the DDL statement truncates the table, should not be {@code null}
+     * @throws InterruptedException if the thread is interrupted
+     */
+    protected void dispatchSchemaChangeEvent(TableId tableId, long objectId, String ddl, Instant changeTime,
+                                             TruncateReceiver truncateReceiver)
+            throws InterruptedException {
         getEventDispatcher().dispatchSchemaChangeEvent(
                 getPartition(),
                 getOffsetContext(),
@@ -1429,14 +1446,14 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                         tableId,
                         tableId.catalog(),
                         tableId.schema(),
-                        event.getObjectId(),
+                        objectId,
                         // ALTER TABLE does not populate the data object id, pass object id on purpose
-                        event.getObjectId(),
-                        event.getRedoSql(),
+                        objectId,
+                        ddl,
                         getSchema(),
-                        event.getChangeTime(),
+                        changeTime,
                         getMetrics(),
-                        () -> handleTruncateEvent(event)));
+                        truncateReceiver));
 
         if (isDictionaryMismatchPossible()) {
             // Remove table from the column-based parser cache
@@ -1532,12 +1549,6 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         else if (tableId != null && getSchema().storeOnlyCapturedTables() && !tableFilter.isIncluded(tableId)) {
             Loggings.logDebugAndTraceRecord(LOGGER, event,
                     "Skipped DDL associated with table '{}' because schema history only stores included tables.", tableId);
-            return true;
-        }
-        else if (getOffsetContext().getCommitScn().hasEventScnBeenHandled(event)) {
-            final Scn commitScn = getOffsetContext().getCommitScn().getCommitScnForRedoThread(event.getThread());
-            LOGGER.trace("DDL skipped with SCN {} <= Commit SCN {} for thread {}: {}",
-                    event.getScn(), commitScn, event.getThread(), Loggings.maybeRedactSensitiveData(event));
             return true;
         }
 
@@ -1690,7 +1701,19 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * @throws InterruptedException if the thread is interrupted while dispatching a schema change event
      */
     protected Table getTableForDataEvent(LogMinerEventRow event) throws SQLException, InterruptedException {
-        final TableId tableId = getTableIdForDataEvent(event);
+        return getTableForDataEvent(getTableIdForDataEvent(event));
+    }
+
+    /**
+     * Resolves the relational table of a data event by its identifier, fetching an included table that the
+     * schema does not know yet.
+     *
+     * @param tableId the relational table identifier, can be {@code null}
+     * @return the relational table, can be {@code null} if the table is not known and not included
+     * @throws SQLException if a database exception occurred
+     * @throws InterruptedException if the thread is interrupted
+     */
+    protected Table getTableForDataEvent(TableId tableId) throws SQLException, InterruptedException {
         if (tableId != null) {
             final Table table = getSchema().tableFor(tableId);
             if (table != null) {
