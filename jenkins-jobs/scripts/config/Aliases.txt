@@ -261,6 +261,7 @@ matan-cohen,Matan Cohen
 Matei-Gatin,Matei Alexandru Gatin
 mateuszmichalik-collab,Mateusz Michalik
 mateuszmichalik1993,Mateusz Michalik
+MatheusFlausino,Matheus Flausino
 mathewjustin,Justin Mathew
 matt.bayley,Matt Bayley
 Maxbey,Maksim Beiner
