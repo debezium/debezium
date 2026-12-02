@@ -10,10 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.Arrays;
-import java.util.Objects;
 
-import io.debezium.connector.oracle.OracleValueConverters;
 import io.debezium.connector.oracle.Scn;
 import io.debezium.relational.TableId;
 
@@ -22,7 +19,7 @@ import io.debezium.relational.TableId;
  *
  * @author Chris Cranford
  */
-public class SerializerInputStream extends AbstractSerializerStream {
+public class SerializerInputStream implements AutoCloseable {
 
     private final DataInputStream delegate;
 
@@ -68,16 +65,6 @@ public class SerializerInputStream extends AbstractSerializerStream {
     }
 
     /**
-     * Read a boolean value from the stream.
-     *
-     * @return the boolean value
-     * @throws IOException when a read operation fails
-     */
-    public boolean readBoolean() throws IOException {
-        return delegate.readBoolean();
-    }
-
-    /**
      * Read an integer value from the stream.
      *
      * @return the integer value
@@ -98,79 +85,48 @@ public class SerializerInputStream extends AbstractSerializerStream {
     }
 
     /**
-     * Read a string value from the stream.
+     * Read a boolean value from the stream.
+     *
+     * @return the boolean value
+     * @throws IOException when a read operation fails
+     */
+    public boolean readBoolean() throws IOException {
+        return delegate.readBoolean();
+    }
+
+    /**
+     * Read a string value written by {@link SerializerOutputStream#writeString(String)}.
      *
      * @return the string value or {@code null} when null
      * @throws IOException when a read operation fails
      */
     public String readString() throws IOException {
-        // Strings are serialized with a boolean flag preceding the string indicating nullability.
-        boolean isNull = delegate.readBoolean();
-        if (isNull) {
+        final int length = readUnsignedVarInt();
+        if (length == 0) {
             return null;
         }
-        return delegate.readUTF();
-    }
-
-    /**
-     * Reads a string value written by {@link SerializerOutputStream#writeText(String)}.
-     *
-     * @return the string value or {@code null} when null
-     * @throws IOException when a read operation fails
-     */
-    public String readText() throws IOException {
-        final int length = delegate.readInt();
-        if (length < 0) {
-            return null;
-        }
-        final byte[] bytes = new byte[length];
+        final byte[] bytes = new byte[length - 1];
         delegate.readFully(bytes);
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
     /**
-     * Reads an object array from the stream.
+     * Read an unsigned variable-length integer written by {@link SerializerOutputStream}, stored as groups of
+     * 7 bits with the lowest group first, where the high bit of each byte is set when another byte follows.
+     * An {@code int} needs at most 5 bytes.
      *
-     * @return the object array, never {@code null}
-     * @throws IOException when a read operation fails
+     * @return the integer value
+     * @throws IOException when a read operation fails, or when the value does not end within 5 bytes
      */
-    public Object[] readObjectArray() throws IOException {
-        return stringArrayToObjectArray(readStringArray());
-    }
-
-    /**
-     * Reads a string array from the stream.
-     *
-     * @return the string array, never {@code null}
-     * @throws IOException when a read operation fails
-     */
-    protected String[] readStringArray() throws IOException {
-        final int size = readInt();
-        final String[] data = new String[size];
-        for (int i = 0; i < size; i++) {
-            data[i] = readString();
-        }
-        return data;
-    }
-
-    /**
-     * Convert an array of string values, typically from the encoded stream back into their
-     * Java object representations after being deserialized.
-     *
-     * @param values array of string values to convert
-     * @return array of objects after conversion
-     */
-    protected Object[] stringArrayToObjectArray(String[] values) {
-        Objects.requireNonNull(values);
-        Object[] results = Arrays.copyOf(values, values.length, Object[].class);
-        for (int i = 0; i < results.length; ++i) {
-            if (results[i].equals(NULL_VALUE_SENTINEL)) {
-                results[i] = null;
-            }
-            else if (results[i].equals(UNAVAILABLE_VALUE_SENTINEL)) {
-                results[i] = OracleValueConverters.UNAVAILABLE_VALUE;
+    private int readUnsignedVarInt() throws IOException {
+        int value = 0;
+        for (int shift = 0; shift < 35; shift += 7) {
+            final int b = delegate.readUnsignedByte();
+            value |= (b & 0x7F) << shift;
+            if ((b & 0x80) == 0) {
+                return value;
             }
         }
-        return results;
+        throw new IOException("Malformed string length in the serialized stream");
     }
 }

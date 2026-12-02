@@ -7,6 +7,7 @@ package io.debezium.connector.oracle.logminer.buffered.ehcache.serialization;
 
 import java.io.IOException;
 
+import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 
 /**
@@ -14,7 +15,7 @@ import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
  *
  * @author Chris Cranford
  */
-public class LogMinerRedoEventSerdesProvider<T extends LogMinerRedoEvent> extends LogMinerEventSerdesProvider<T> {
+public class LogMinerRedoEventSerdesProvider implements SerdesProvider<LogMinerRedoEvent> {
     @Override
     public Class<?> getJavaType() {
         return LogMinerRedoEvent.class;
@@ -22,11 +23,15 @@ public class LogMinerRedoEventSerdesProvider<T extends LogMinerRedoEvent> extend
 
     @Override
     public void serialize(LogMinerRedoEvent event, SerializerOutputStream stream) throws IOException {
-        super.serialize(event, stream);
-
+        stream.writeInt(event.getEventType().getValue());
+        stream.writeScn(event.getScn());
+        stream.writeTableId(event.getTableId());
+        stream.writeString(event.getRowIdAsString());
+        stream.writeString(event.getRsId());
+        stream.writeInstant(event.getChangeTime());
         stream.writeString(event.getTableName());
         stream.writeString(event.getTablespaceName());
-        stream.writeText(event.getRedoSql());
+        stream.writeString(event.getRedoSql());
         stream.writeInt(event.getStatus());
         stream.writeString(event.getInfo());
         stream.writeLong(event.getTransactionSequence());
@@ -38,11 +43,15 @@ public class LogMinerRedoEventSerdesProvider<T extends LogMinerRedoEvent> extend
 
     @Override
     public void deserialize(DeserializationContext context, SerializerInputStream stream) throws IOException {
-        super.deserialize(context, stream);
-
+        context.addValue(EventType.from(stream.readInt()));
+        context.addValue(stream.readScn());
+        context.addValue(stream.readTableId());
         context.addValue(stream.readString());
         context.addValue(stream.readString());
-        context.addValue(stream.readText());
+        context.addValue(stream.readInstant());
+        context.addValue(stream.readString());
+        context.addValue(stream.readString());
+        context.addValue(stream.readString());
         context.addValue(stream.readInt());
         context.addValue(stream.readString());
         context.addValue(stream.readLong());

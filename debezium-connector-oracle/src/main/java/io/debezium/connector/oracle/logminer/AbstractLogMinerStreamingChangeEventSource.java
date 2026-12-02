@@ -55,7 +55,6 @@ import io.debezium.connector.oracle.logminer.events.LobWriteEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
 import io.debezium.connector.oracle.logminer.events.RedoSqlDmlEvent;
-import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
 import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 import io.debezium.connector.oracle.logminer.events.SelectLobLocatorEvent;
 import io.debezium.connector.oracle.logminer.events.XmlBeginEvent;
@@ -797,12 +796,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         final Table table = getTableForDataEvent(event);
         if (table != null) {
             if (isDispatchAllowedForDataChangeEvent(event)) {
-                if (event.isRollbackFlag()) {
-                    receiver.accept(new RollbackToSavepointEvent(event));
-                }
-                else {
-                    dispatchDataChangeEventInternal(event, table, receiver);
-                }
+                dispatchDataChangeEventInternal(event, table, receiver);
             }
         }
     }
