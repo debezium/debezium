@@ -15,20 +15,14 @@ import io.debezium.connector.oracle.logminer.parser.LogMinerDmlEntry;
 public class XmlBeginEvent extends DmlEvent {
 
     private final String columnName;
-    private final long transactionSequence;
 
     public XmlBeginEvent(LogMinerEventRow row, LogMinerDmlEntry dmlEntry, String columnName) {
         super(row, dmlEntry);
         this.columnName = columnName;
-        this.transactionSequence = row.getTransactionSequence() == null ? 1L : row.getTransactionSequence();
     }
 
     public String getColumnName() {
         return columnName;
-    }
-
-    public long getTransactionSequence() {
-        return transactionSequence;
     }
 
     @Override

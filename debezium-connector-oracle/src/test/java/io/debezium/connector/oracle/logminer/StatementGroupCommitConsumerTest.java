@@ -380,13 +380,12 @@ public class StatementGroupCommitConsumerTest {
     @Test
     @FixFor("debezium/dbz#3100")
     public void shouldEmitUnavailableValueForLocatorWriteSeparatedByAnotherTableChange() throws Exception {
-        final DmlEvent plain = plainInsert("p1");
         final List<LogMinerEvent> beforePlain = new ArrayList<>();
         try (StatementGroupCommitConsumer consumer = createConsumer()) {
             accept(consumer, insert());
             accept(consumer, selectClobLocator());
             accept(consumer, lobWrite("abc", 0));
-            accept(consumer, plain);
+            accept(consumer, plainInsert("p1"));
             // Nothing is held back once another change arrives
             beforePlain.addAll(dispatched);
             accept(consumer, selectClobLocator());
@@ -644,7 +643,7 @@ public class StatementGroupCommitConsumerTest {
         switch (sequenceSource) {
             // The squashed group counts once
             case DISPATCH_ORDER -> assertThat(dispatchedSequences).containsExactly(1L, 2L);
-            // The test supplies each event's SCN as its sequence: the squashed group has its XML end's, so a resumed
+            // Each test event carries its SCN as its sequence: the squashed group has its XML end's, so a resumed
             // transaction skips the whole group, and the plain insert has its own
             case LOGMINER_SEQUENCE -> assertThat(dispatchedSequences).containsExactly(5L, 6L);
         }
@@ -757,11 +756,11 @@ public class StatementGroupCommitConsumerTest {
     }
 
     private void accept(StatementGroupCommitConsumer consumer, LogMinerEvent event) throws InterruptedException {
-        consumer.accept(event, TRANSACTION_ID, scn);
+        consumer.accept(event, TRANSACTION_ID);
     }
 
     private void acceptBarrier(StatementGroupCommitConsumer consumer, LogMinerEvent event) throws InterruptedException {
-        consumer.acceptBarrier(event, TRANSACTION_ID, scn);
+        consumer.acceptBarrier(event, TRANSACTION_ID);
     }
 
     private DmlEvent insert() {

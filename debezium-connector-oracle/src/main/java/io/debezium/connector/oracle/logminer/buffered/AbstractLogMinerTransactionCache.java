@@ -19,10 +19,7 @@ import org.slf4j.LoggerFactory;
 
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
-import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.connector.oracle.logminer.events.RowIdCodec;
-import io.debezium.connector.oracle.logminer.events.XmlBeginEvent;
-import io.debezium.connector.oracle.logminer.events.XmlEndEvent;
 import io.debezium.util.Loggings;
 
 /**
@@ -258,10 +255,10 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
                 rolledBackEntry = entry;
             }
             else if (event.getEventType() == EventType.XML_END
-                    && getXmlTransactionSequence(event) == 1
+                    && event.getTransactionSequence() == 1
                     && rolledBackEntry != null
                     && rolledBackEntry.event().getEventType() == EventType.XML_BEGIN
-                    && getXmlTransactionSequence(rolledBackEntry.event()) > 1) {
+                    && rolledBackEntry.event().getTransactionSequence() > 1) {
                 break;
             }
         }
@@ -316,19 +313,6 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
             following = entry;
         }
         return null;
-    }
-
-    private static long getXmlTransactionSequence(LogMinerEvent event) {
-        if (event instanceof LogMinerRedoEvent redoEvent) {
-            return redoEvent.getTransactionSequence();
-        }
-        else if (event instanceof XmlBeginEvent xmlBegin) {
-            return xmlBegin.getTransactionSequence();
-        }
-        else if (event instanceof XmlEndEvent xmlEnd) {
-            return xmlEnd.getTransactionSequence();
-        }
-        return 0L;
     }
 
     private void logCannotApplyRollbackToSavepointWarning(String transactionId, LogMinerEvent rollbackEvent, String fieldName, Object fieldValue) {

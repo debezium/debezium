@@ -24,21 +24,24 @@ public class LogMinerEvent {
     private final RowIdCodec.Packed rowId;
     private final String rsId;
     private final long changeTime;
+    private final long transactionSequence;
 
     public LogMinerEvent(LogMinerEventRow row) {
-        this(row.getEventType(), row.getScn(), row.getTableId(), row.getRowId(), row.getRsId(), row.getChangeTime());
+        this(row.getEventType(), row.getScn(), row.getTableId(), row.getRowId(), row.getRsId(), row.getChangeTime(),
+                row.getTransactionSequence() == null ? 0L : row.getTransactionSequence());
     }
 
     /**
      * Creates an event from its stored values, when a {@link LogMinerRedoEvent} is read back from a buffer.
      */
-    protected LogMinerEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime) {
+    protected LogMinerEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime, long transactionSequence) {
         this.eventType = eventType;
         this.scn = scn;
         this.tableId = tableId;
         this.rowId = RowIdCodec.encode(rowId);
         this.rsId = rsId;
         this.changeTime = changeTime.toEpochMilli();
+        this.transactionSequence = transactionSequence;
     }
 
     public EventType getEventType() {
@@ -71,6 +74,13 @@ public class LogMinerEvent {
     }
 
     /**
+     * @return the row's {@code SEQUENCE#}, its position within the transaction
+     */
+    public long getTransactionSequence() {
+        return transactionSequence;
+    }
+
+    /**
      * @return whether the event undoes earlier changes of its transaction, a {@code ROLLBACK TO SAVEPOINT}
      */
     public boolean isRollbackFlag() {
@@ -91,12 +101,13 @@ public class LogMinerEvent {
                 Objects.equals(tableId, that.tableId) &&
                 Objects.equals(rowId, that.rowId) &&
                 Objects.equals(rsId, that.rsId) &&
-                Objects.equals(changeTime, that.changeTime);
+                Objects.equals(changeTime, that.changeTime) &&
+                transactionSequence == that.transactionSequence;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(eventType, scn, tableId, rowId, rsId, changeTime);
+        return Objects.hash(eventType, scn, tableId, rowId, rsId, changeTime, transactionSequence);
     }
 
     @Override
@@ -108,6 +119,7 @@ public class LogMinerEvent {
                 ", rowId='" + RowIdCodec.decode(rowId) + '\'' +
                 ", rsId=" + rsId +
                 ", changeTime=" + changeTime +
+                ", transactionSequence=" + transactionSequence +
                 '}';
     }
 }
