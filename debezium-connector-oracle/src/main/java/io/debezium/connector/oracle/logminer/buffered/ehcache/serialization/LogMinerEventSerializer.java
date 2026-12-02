@@ -63,6 +63,7 @@ public class LogMinerEventSerializer extends AbstractEhcacheSerializer<LogMinerE
     }
 
     private void registerSerdesProviders() {
+        registerSerdes(new LogMinerRedoEventSerdesProvider<>());
         registerSerdes(new DmlEventSerdesProvider<>());
         registerSerdes(new LobEraseEventSerdesProvider<>());
         registerSerdes(new LobWriteEventSerdesProvider<>());

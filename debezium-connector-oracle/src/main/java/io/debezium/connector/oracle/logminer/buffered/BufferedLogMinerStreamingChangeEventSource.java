@@ -27,6 +27,7 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.DebeziumException;
 import io.debezium.annotation.VisibleForTesting;
 import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.OracleConnection;
@@ -53,6 +54,7 @@ import io.debezium.connector.oracle.logminer.events.DmlEvent;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
+import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.connector.oracle.logminer.events.RedoSqlDmlEvent;
 import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
 import io.debezium.connector.oracle.logminer.events.RowIdCodec;
@@ -427,6 +429,63 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     }
 
     @Override
+    protected void handleRowEvent(LogMinerEventRow event) throws InterruptedException {
+        switch (event.getEventType()) {
+            case INSERT, UPDATE, DELETE -> {
+                if (event.isRollbackFlag()) {
+                    enqueueEvent(event, new RollbackToSavepointEvent(event));
+                }
+                else if (Strings.isNullOrBlank(event.getRedoSql())) {
+                    LOGGER.trace("Data event in transaction {} with SCN {} has empty redo SQL: {}",
+                            event.getTransactionId(), event.getScn(), Loggings.maybeRedactSensitiveData(event));
+                }
+                else {
+                    storeForCommit(event);
+                }
+            }
+            case LOB_WRITE, EXTENDED_STRING_WRITE -> {
+                if (getConfig().isLobEnabled() && !Strings.isNullOrEmpty(event.getRedoSql())) {
+                    storeForCommit(event);
+                }
+            }
+            default -> {
+                if (getConfig().isLobEnabled()) {
+                    storeForCommit(event);
+                }
+            }
+        }
+    }
+
+    /**
+     * Stores the mined row with its transaction, unparsed. It is parsed when the transaction commits, so that a
+     * transaction that rolls back, or that is discarded because it was already handled, is never parsed.
+     *
+     * @param event the mined row, should not be {@code null}
+     * @throws InterruptedException if the thread is interrupted
+     */
+    private void storeForCommit(LogMinerEventRow event) throws InterruptedException {
+        enqueueEvent(event, new LogMinerRedoEvent(event));
+    }
+
+    /**
+     * Parses a stored row when its transaction commits, with the same row handlers that parse a row while mining.
+     *
+     * @param event the stored row, should not be {@code null}
+     * @param transactionId the transaction identifier
+     * @param receiver receives the parsed events, should not be {@code null}
+     * @throws InterruptedException if the thread is interrupted
+     */
+    private void resolveAtCommit(LogMinerRedoEvent event, String transactionId, RowEventReceiver receiver) throws InterruptedException {
+        final LogMinerEventRow row = LogMinerEventRow.fromRedoEvent(event, transactionId);
+        try {
+            resolveRowEvent(row, receiver);
+        }
+        catch (SQLException e) {
+            throw new DebeziumException("Failed to parse the " + row.getEventType() + " event with SCN " + row.getScn() + " at commit", e);
+        }
+    }
+
+    @Override
     protected void handleStartEvent(LogMinerEventRow event) {
         final String transactionId = event.getTransactionId();
         if (!isRecentlyProcessed(transactionId)) {
@@ -631,8 +690,16 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                     if (event.getEventType() == EventType.INTERNAL || event instanceof RollbackToSavepointEvent) {
                         return true;
                     }
-                    LOGGER.trace("Dispatching event {}", event.getEventType());
-                    commitConsumer.accept(event, transactionId, 0L);
+                    if (event instanceof LogMinerRedoEvent redoEvent) {
+                        resolveAtCommit(redoEvent, transactionId, resolved -> {
+                            LOGGER.trace("Dispatching event {}", resolved.getEventType());
+                            commitConsumer.accept(resolved, transactionId, 0L);
+                        });
+                    }
+                    else {
+                        LOGGER.trace("Dispatching event {}", event.getEventType());
+                        commitConsumer.accept(event, transactionId, 0L);
+                    }
                     return true;
                 });
             }
