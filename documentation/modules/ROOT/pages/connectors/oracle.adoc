@@ -1377,7 +1377,9 @@ For example, the following illustrates what an embedded configuration would look
 ----
 
 Looking at the configuration in-depth, the cache is configured to be persistent.
-All caches should be configured this way to avoid loss of transaction events across connector restarts if a transaction is in-progress.
+The connector does not reuse the buffer across restarts.
+When it starts, it clears whatever a previous run left in the caches, and mines the in-progress transactions again from its offsets.
+Which rows the buffer stores depends on the connector configuration, for example the table include list, so a buffer written by a previous run cannot be safely reused.
 Additionally, the location where the cache is kept is defined by the `path` attribute and this should be a shared location accessible all possible runtime environments.
 
 [IMPORTANT]
@@ -1413,7 +1415,6 @@ Another example, the following illustrates the same cache configured with an Inf
 ----
 
 Just like the embedded local-cache configuration from the previous example, this configuration is also defined to be persistent.
-All caches should be configured this way to avoid loss of transaction events across connector restarts if a transaction is in-progress.
 
 However, there are a few differences with noting.
 First, the cache is defined as a distributed cache rather than a local-cache.
@@ -1422,11 +1423,11 @@ And lastly, no `path` attribute is necessary on the file store definition since 
 
 [IMPORTANT]
 ====
-The Infinispan buffer type is considered incubating; the cache formats may change between versions and may require a re-snapshot.
-The migration notes will indicate whether this is needed.
+The Infinispan buffer type is considered incubating; the cache formats may change between versions.
+Because the connector clears the buffer when it starts, a format change does not require any action.
 
 Additionally, when removing a {prodname} Oracle connector that uses the Infinispan buffer, the persisted cache files are not removed from disk automatically.
-If the same buffer location will be used by a new connector deployment, the files should be removed manually before deploying the new connector.
+A connector that is deployed with the same buffer location clears them when it starts.
 ====
 
 ===== Infinispan Hotrod client integration
@@ -5121,14 +5122,15 @@ This property does not apply if `log.mining.strategy` is set to `redo_log_catalo
 
 `memory`:: Uses the JVM process' heap to buffer all transaction data.
 Set this option if you don't expect the connector to process a high number of long-running or large transactions.
-When this option is active, the buffer state is not persisted across restarts.
-Following a restart, recreate the buffer from the SCN value of the current offset.
 ifdef::community[]
 
-`infinispan_embedded`:: This option uses an embedded Infinispan cache to buffer transaction data and persist it to disk.
+`infinispan_embedded`:: This option uses an embedded Infinispan cache to buffer transaction data, which can overflow to disk.
 
-`infinispan_remote`:: This option uses a remote Infinispan cluster to buffer transaction data and persist it to disk.
+`infinispan_remote`:: This option uses a remote Infinispan cluster to buffer transaction data.
 endif::community[]
+
+With every buffer type, the buffer state is not reused across restarts.
+Following a restart, the connector recreates the buffer from the SCN value of the current offset.
 
 |[[oracle-property-log-mining-buffer-track-rs-id]]<<oracle-property-log-mining-buffer-track-rs-id, `+log.mining.buffer.track.rs_id+`>>
 |`true`
@@ -5216,8 +5218,9 @@ For more information, see xref:oracle-event-buffering-ehcache[Ehcache event buff
 |`false`
 |Specifies whether the buffer state is deleted after the connector stops in a graceful, expected way.
 
-This setting only impacts buffer implementations that persist state across restarts, such as `infinispan`.
-The default behavior is that the buffer state is always retained between restarts.
+This setting only impacts buffer implementations that store state outside the JVM heap, such as `infinispan`.
+When set to `false`, the buffer state is left in place when the connector stops, and the connector clears it when it starts again.
+The connector never reuses the buffer state of a previous run; it mines the in-progress transactions again from its offsets.
 
 Set to `true` only in testing or development environments.
 endif::community[]
