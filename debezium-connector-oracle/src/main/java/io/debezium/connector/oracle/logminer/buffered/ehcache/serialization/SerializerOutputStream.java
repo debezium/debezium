@@ -12,15 +12,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Objects;
 
-import io.debezium.connector.oracle.OracleValueConverters;
 import io.debezium.connector.oracle.Scn;
-import io.debezium.connector.oracle.logminer.parser.LogMinerDmlEntry;
 import io.debezium.relational.TableId;
 
 /**
  * @author Chris Cranford
  */
-public class SerializerOutputStream extends AbstractSerializerStream {
+public class SerializerOutputStream implements AutoCloseable {
 
     private final DataOutputStream delegate;
 
@@ -64,16 +62,6 @@ public class SerializerOutputStream extends AbstractSerializerStream {
     }
 
     /**
-     * Writes a boolean value to the stream.
-     *
-     * @param value the boolean value to write
-     * @throws IOException when a write operation fails
-     */
-    public void writeBoolean(boolean value) throws IOException {
-        delegate.writeBoolean(value);
-    }
-
-    /**
      * Write an integer value to the stream.
      *
      * @param value the integer value to write
@@ -94,88 +82,45 @@ public class SerializerOutputStream extends AbstractSerializerStream {
     }
 
     /**
-     * Write a string value to the stream.
+     * Write a boolean value to the stream.
+     *
+     * @param value the boolean value to write
+     * @throws IOException when a write operation fails
+     */
+    public void writeBoolean(boolean value) throws IOException {
+        delegate.writeBoolean(value);
+    }
+
+    /**
+     * Write a string value of any length to the stream. The value is written as its UTF-8 byte count plus one
+     * as an unsigned varint, where {@code 0} denotes {@code null}, followed by the UTF-8 bytes.
      *
      * @param value the string value to write, can be {@code null}
      * @throws IOException when a write operation fails
      */
     public void writeString(String value) throws IOException {
-        // When writing to a DataOutputStream, the writeUTF method does not accept a null string value.
-        // To account for this, Debezium will write a preceding boolean flag indicating nullability,
-        // and the string will only be written if the string is not null.
         if (value == null) {
-            delegate.writeBoolean(true);
-        }
-        else {
-            delegate.writeBoolean(false);
-            delegate.writeUTF(value);
-        }
-    }
-
-    /**
-     * Writes a string value of any length to the stream, unlike {@link #writeString(String)}, which is limited
-     * to 65535 encoded bytes.
-     *
-     * @param value the string value to be written, may be {@code null}
-     * @throws IOException when a write operation fails
-     */
-    public void writeText(String value) throws IOException {
-        if (value == null) {
-            delegate.writeInt(-1);
+            writeUnsignedVarInt(0);
         }
         else {
             final byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-            delegate.writeInt(bytes.length);
+            writeUnsignedVarInt(bytes.length + 1);
             delegate.write(bytes);
         }
     }
 
     /**
-     * Write an object array to the stream.
+     * Write an unsigned variable-length integer as groups of 7 bits with the lowest group first, where the high
+     * bit of each byte is set when another byte follows. Values below 128 need 1 byte, and an {@code int} at most 5.
      *
-     * @param values the object array to write, should not be {@code null}
+     * @param value the integer value to write, treated as unsigned
      * @throws IOException when a write operation fails
      */
-    public void writeObjectArray(Object[] values) throws IOException {
-        Objects.requireNonNull(values);
-        writeStringArray(objectArrayToStringArray(values));
-    }
-
-    /**
-     * Writes a string array to the stream.
-     *
-     * @param values the string array to write, should not be {@code null}
-     * @throws IOException when a write operation fails
-     */
-    protected void writeStringArray(String[] values) throws IOException {
-        Objects.requireNonNull(values);
-        writeInt(values.length);
-        for (String value : values) {
-            writeString(value);
+    private void writeUnsignedVarInt(int value) throws IOException {
+        while ((value & ~0x7F) != 0) {
+            delegate.writeByte((value & 0x7F) | 0x80);
+            value >>>= 7;
         }
-    }
-
-    /**
-     * Convert an array of object values to a string array for serialization. This is typically
-     * used when preparing the {@link LogMinerDmlEntry} values array for serialization.
-     *
-     * @param values the dml entry's new or old object values array
-     * @return string array of values prepared for serialization
-     */
-    protected String[] objectArrayToStringArray(Object[] values) {
-        Objects.requireNonNull(values);
-        String[] results = new String[values.length];
-        for (int i = 0; i < values.length; ++i) {
-            if (values[i] == null) {
-                results[i] = NULL_VALUE_SENTINEL;
-            }
-            else if (values[i] == OracleValueConverters.UNAVAILABLE_VALUE) {
-                results[i] = UNAVAILABLE_VALUE_SENTINEL;
-            }
-            else {
-                results[i] = (String) values[i];
-            }
-        }
-        return results;
+        delegate.writeByte(value);
     }
 }

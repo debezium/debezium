@@ -676,15 +676,11 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                         LOGGER.trace("Dispatching event {}", event.getEventType());
                         commitConsumer.acceptBarrier(event, transactionId, 0L);
                     }
-                    else if (event instanceof LogMinerRedoEvent redoEvent) {
-                        resolveAtCommit(redoEvent, transactionId, resolved -> {
+                    else {
+                        resolveAtCommit((LogMinerRedoEvent) event, transactionId, resolved -> {
                             LOGGER.trace("Dispatching event {}", resolved.getEventType());
                             commitConsumer.accept(resolved, transactionId, 0L);
                         });
-                    }
-                    else {
-                        LOGGER.trace("Dispatching event {}", event.getEventType());
-                        commitConsumer.accept(event, transactionId, 0L);
                     }
                     return true;
                 });

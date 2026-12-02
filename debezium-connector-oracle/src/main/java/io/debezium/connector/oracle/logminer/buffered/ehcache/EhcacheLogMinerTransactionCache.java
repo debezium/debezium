@@ -41,8 +41,6 @@ public class EhcacheLogMinerTransactionCache extends AbstractLogMinerTransaction
         this.transactionCache = transactionCache;
         this.eventCache = eventCache;
         this.evictionListener = evictionListener;
-
-        primeHeapCacheFromOffHeapCaches();
     }
 
     @Override
@@ -198,27 +196,6 @@ public class EhcacheLogMinerTransactionCache extends AbstractLogMinerTransaction
         // Necessary to synchronize state
         transactionCache.put(transaction.getTransactionId(), transaction);
         checkAndThrowIfEviction(CacheProvider.TRANSACTIONS_CACHE_NAME);
-    }
-
-    private void primeHeapCacheFromOffHeapCaches() {
-        // Primes the heap-based cache if the Ehcache persistence caches contained data on start-up
-        // A transaction may be persisted without any events, i.e. START mined with no captured DML yet
-        try (var stream = StreamSupport.stream(transactionCache.spliterator(), false)) {
-            stream.map(Cache.Entry::getKey).forEach(transactionId -> eventIdsByTransactionId.putIfAbsent(transactionId, new TreeSet<>()));
-        }
-
-        eventKeys(keyStream -> {
-            keyStream.map(k -> k.split("-", 2))
-                    .filter(parts -> parts.length == 2)
-                    .forEach(parts -> {
-                        final String transactionId = parts[0];
-                        final int eventId = Integer.parseInt(parts[1]);
-                        if (transactionCache.containsKey(transactionId)
-                                && eventIdsByTransactionId.computeIfAbsent(transactionId, k -> new TreeSet<>()).add(eventId)) {
-                            transactionEvents++;
-                        }
-                    });
-        });
     }
 
     private void checkAndThrowIfEviction(String cacheName) {
