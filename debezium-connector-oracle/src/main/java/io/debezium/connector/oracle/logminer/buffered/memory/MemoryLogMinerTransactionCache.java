@@ -19,7 +19,6 @@ import java.util.stream.Stream;
 import io.debezium.connector.oracle.logminer.buffered.AbstractLogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
-import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
 
 /**
  * A concrete implementation of the {@link LogMinerTransactionCache} that stores transactions and events
@@ -104,7 +103,7 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
         entries.add(new LogMinerEventEntry(eventKey, event));
         transactionEvents++;
 
-        if (event instanceof RollbackToSavepointEvent) {
+        if (event.isRollbackFlag()) {
             ListIterator<LogMinerEventEntry> it = entries.listIterator(entries.size());
             LogMinerEventEntryRange range = findRolledBackRange(transaction.getTransactionId(), reverseIterator(it));
             if (range != null) {

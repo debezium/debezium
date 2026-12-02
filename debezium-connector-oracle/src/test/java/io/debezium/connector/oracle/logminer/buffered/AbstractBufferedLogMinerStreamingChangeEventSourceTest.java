@@ -1220,6 +1220,38 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
 
     @Test
     @FixFor("debezium/dbz#2943")
+    void shouldStoreInternalAndRollbackRowsAsRedoEvents() throws Exception {
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
+        try (var source = getChangeEventSource(config)) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getUpdateLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'update'"));
+            source.processEvent(getInternalLogMinerEventRow(3, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", "TEST_TABLE"));
+            source.processEvent(getStartLogMinerEventRow(4, TRANSACTION_ID_2));
+            source.processEvent(getUpdateLogMinerEventRow(5, TRANSACTION_ID_2, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAC", "'update'"));
+            // Undoes the update, which leaves only the rollback row in the transaction
+            source.processEvent(getRollbackToSavepointLogMinerEventRow(6, TRANSACTION_ID_2, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAC", "'before'"));
+
+            final LogMinerTransactionCache<Transaction> cache = source.getTransactionCache();
+            final List<LogMinerEvent> first = new ArrayList<>();
+            cache.forEachEvent(cache.getTransaction(TRANSACTION_ID_1), event -> {
+                first.add(event);
+                return true;
+            });
+            final List<LogMinerEvent> second = new ArrayList<>();
+            cache.forEachEvent(cache.getTransaction(TRANSACTION_ID_2), event -> {
+                second.add(event);
+                return true;
+            });
+
+            assertThat(first).hasSize(2).allMatch(LogMinerRedoEvent.class::isInstance);
+            assertThat(first.get(1).getEventType()).isEqualTo(EventType.INTERNAL);
+            assertThat(second).hasSize(1).allMatch(LogMinerRedoEvent.class::isInstance);
+            assertThat(second.get(0).isRollbackFlag()).isTrue();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
     void shouldParseDataEventWithTableSchemaAtCommit() throws Exception {
         try (var source = getChangeEventSource(getConfig().build())) {
             source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));

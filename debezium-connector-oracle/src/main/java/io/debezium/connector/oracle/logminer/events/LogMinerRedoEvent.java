@@ -6,6 +6,7 @@
 package io.debezium.connector.oracle.logminer.events;
 
 import java.time.Instant;
+import java.util.Objects;
 
 import io.debezium.connector.oracle.Scn;
 import io.debezium.relational.TableId;
@@ -27,6 +28,7 @@ public class LogMinerRedoEvent extends LogMinerEvent {
     private final long objectId;
     private final long dataObjectId;
     private final short thread;
+    private final boolean rollbackFlag;
 
     public LogMinerRedoEvent(LogMinerEventRow row) {
         super(row);
@@ -39,11 +41,12 @@ public class LogMinerRedoEvent extends LogMinerEvent {
         this.objectId = row.getObjectId();
         this.dataObjectId = row.getDataObjectId();
         this.thread = (short) row.getThread();
+        this.rollbackFlag = row.isRollbackFlag();
     }
 
     public LogMinerRedoEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime,
                              String tableName, String tablespaceName, String redoSql, int status, String info,
-                             long transactionSequence, long objectId, long dataObjectId, int thread) {
+                             long transactionSequence, long objectId, long dataObjectId, int thread, boolean rollbackFlag) {
         super(eventType, scn, tableId, rowId, rsId, changeTime);
         this.tableName = tableName;
         this.tablespaceName = tablespaceName;
@@ -54,6 +57,7 @@ public class LogMinerRedoEvent extends LogMinerEvent {
         this.objectId = objectId;
         this.dataObjectId = dataObjectId;
         this.thread = (short) thread;
+        this.rollbackFlag = rollbackFlag;
     }
 
     public String getTableName() {
@@ -102,6 +106,35 @@ public class LogMinerRedoEvent extends LogMinerEvent {
     }
 
     @Override
+    public boolean isRollbackFlag() {
+        return rollbackFlag;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (!super.equals(o)) {
+            return false;
+        }
+        final LogMinerRedoEvent that = (LogMinerRedoEvent) o;
+        return status == that.status
+                && transactionSequence == that.transactionSequence
+                && objectId == that.objectId
+                && dataObjectId == that.dataObjectId
+                && thread == that.thread
+                && rollbackFlag == that.rollbackFlag
+                && Objects.equals(tableName, that.tableName)
+                && Objects.equals(tablespaceName, that.tablespaceName)
+                && Objects.equals(redoSql, that.redoSql)
+                && Objects.equals(info, that.info);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(super.hashCode(), tableName, tablespaceName, redoSql, status, info, transactionSequence, objectId, dataObjectId, thread,
+                rollbackFlag);
+    }
+
+    @Override
     public String toString() {
         return "LogMinerRedoEvent{" +
                 "tableName='" + tableName + '\'' +
@@ -113,6 +146,7 @@ public class LogMinerRedoEvent extends LogMinerEvent {
                 ", objectId=" + objectId +
                 ", dataObjectId=" + dataObjectId +
                 ", thread=" + thread +
+                ", rollbackFlag=" + rollbackFlag +
                 "} " + super.toString();
     }
 }
