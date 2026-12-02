@@ -129,6 +129,27 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
         }
     }
 
+    /**
+     * Dispatches an event that changes how the events after it are read, such as a schema change, in its
+     * place within the transaction.
+     * <p>
+     * The cached group is completed and dispatched first, and the barrier is then dispatched with its own
+     * sequence (see {@link SequenceSource}), so that a transaction resumed after a restart skips it like any
+     * other event. Nothing is grouped across a barrier, and what is known about the row's LOB values is
+     * discarded, as the table may change shape at the barrier.
+     *
+     * @param event the event, should not be {@code null}
+     * @param transactionId the transaction identifier
+     * @param transactionSequence the transaction sequence
+     * @throws InterruptedException if the thread is interrupted
+     */
+    public void acceptBarrier(LogMinerEvent event, String transactionId, long transactionSequence) throws InterruptedException {
+        totalEvents++;
+        resolvePendingLocator(null);
+        flush();
+        dispatch(event, transactionId, transactionSequence);
+    }
+
     public int getTotalEvents() {
         return totalEvents;
     }

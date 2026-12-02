@@ -648,6 +648,85 @@ public class StatementGroupCommitConsumerTest {
         }
     }
 
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void shouldDispatchGroupHeldBeforeBarrierFirst() throws Exception {
+        try (StatementGroupCommitConsumer consumer = createConsumer()) {
+            accept(consumer, insert());
+            accept(consumer, xmlBegin());
+            accept(consumer, xmlWrite("<row>a</row>"));
+            accept(consumer, xmlEnd());
+            acceptBarrier(consumer, schemaChange());
+        }
+
+        assertThat(dispatched).extracting(LogMinerEvent::getEventType).containsExactly(EventType.INSERT, EventType.DDL);
+        assertThat(((DmlEvent) dispatched.get(0)).getNewValues()[XML_INDEX]).isEqualTo("<row>a</row>");
+        switch (sequenceSource) {
+            case DISPATCH_ORDER -> assertThat(dispatchedSequences).containsExactly(1L, 2L);
+            case LOGMINER_SEQUENCE -> assertThat(dispatchedSequences).containsExactly(5L, 6L);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void shouldNotGroupEventsAcrossBarrier() throws Exception {
+        try (StatementGroupCommitConsumer consumer = createConsumer()) {
+            accept(consumer, insert());
+            acceptBarrier(consumer, schemaChange());
+            // Without the barrier, the document would be written into the insert
+            accept(consumer, xmlBegin());
+            accept(consumer, xmlWrite("<row>a</row>"));
+            accept(consumer, xmlEnd());
+        }
+
+        assertThat(dispatched).extracting(LogMinerEvent::getEventType).containsExactly(EventType.INSERT, EventType.DDL, EventType.XML_BEGIN);
+        assertThat(((DmlEvent) dispatched.get(0)).getNewValues()[XML_INDEX]).isNull();
+        assertThat(((DmlEvent) dispatched.get(2)).getNewValues()[XML_INDEX]).isEqualTo("<row>a</row>");
+        switch (sequenceSource) {
+            case DISPATCH_ORDER -> assertThat(dispatchedSequences).containsExactly(1L, 2L, 3L);
+            case LOGMINER_SEQUENCE -> assertThat(dispatchedSequences).containsExactly(2L, 3L, 6L);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void shouldResolveHeldLocatorBeforeBarrier() throws Exception {
+        final String statementRowId = "AAAAAAAAAAAAAAAAAA";
+        try (StatementGroupCommitConsumer consumer = createConsumer()) {
+            accept(consumer, insert());
+            accept(consumer, selectClobLocator("test3", statementRowId));
+            accept(consumer, lobWrite("insert value", 0));
+            // Held until the next event shows what it is for, which is the barrier
+            accept(consumer, selectClobLocator("test3", statementRowId));
+            acceptBarrier(consumer, schemaChange());
+        }
+
+        assertThat(dispatched).extracting(LogMinerEvent::getEventType).containsExactly(EventType.INSERT, EventType.DDL);
+        assertThat(((DmlEvent) dispatched.get(0)).getNewValues()[DOC_INDEX]).isEqualTo("insert value");
+        switch (sequenceSource) {
+            case DISPATCH_ORDER -> assertThat(dispatchedSequences).containsExactly(1L, 2L);
+            // The held locator joins the group, which then has its sequence
+            case LOGMINER_SEQUENCE -> assertThat(dispatchedSequences).containsExactly(5L, 6L);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void shouldDispatchBarrierInOrderWhenLobIsDisabled() throws Exception {
+        connectorConfig = new OracleConnectorConfig(TestHelper.defaultConfig().build());
+        try (StatementGroupCommitConsumer consumer = createConsumer()) {
+            accept(consumer, plainInsert("1"));
+            acceptBarrier(consumer, schemaChange());
+            accept(consumer, plainInsert("2"));
+        }
+
+        assertThat(dispatched).extracting(LogMinerEvent::getEventType).containsExactly(EventType.INSERT, EventType.DDL, EventType.INSERT);
+        switch (sequenceSource) {
+            case DISPATCH_ORDER -> assertThat(dispatchedSequences).containsExactly(1L, 2L, 3L);
+            case LOGMINER_SEQUENCE -> assertThat(dispatchedSequences).containsExactly(2L, 3L, 4L);
+        }
+    }
+
     private DmlEvent delete() {
         return new DmlEvent(EventType.DELETE, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(),
                 new Object[]{ "test3", "data", null, null }, new Object[0]);
@@ -678,6 +757,10 @@ public class StatementGroupCommitConsumerTest {
 
     private void accept(StatementGroupCommitConsumer consumer, LogMinerEvent event) throws InterruptedException {
         consumer.accept(event, TRANSACTION_ID, scn);
+    }
+
+    private void acceptBarrier(StatementGroupCommitConsumer consumer, LogMinerEvent event) throws InterruptedException {
+        consumer.acceptBarrier(event, TRANSACTION_ID, scn);
     }
 
     private DmlEvent insert() {
@@ -783,6 +866,10 @@ public class StatementGroupCommitConsumerTest {
 
     private XmlEndEvent xmlEnd() {
         return new XmlEndEvent(EventType.XML_END, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(), scn);
+    }
+
+    private LogMinerEvent schemaChange() {
+        return new LogMinerEvent(EventType.DDL, nextScn(), TABLE_ID, "AAAAAAAAAAAAAAAAAA", "rsId", Instant.now());
     }
 
     private Scn nextScn() {
