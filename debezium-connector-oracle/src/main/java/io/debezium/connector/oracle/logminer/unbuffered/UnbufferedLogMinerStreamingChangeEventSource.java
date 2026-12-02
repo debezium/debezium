@@ -236,7 +236,7 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
         getMetrics().calculateLagFromSource(event.getChangeTime());
         // Every event of the transaction carries its commit SCN, kept for LOB values that must be reselected
         eventCommitScn = event.getCommitScn();
-        accumulator.accept(dispatchedEvent, event.getTransactionId(), event.getTransactionSequence());
+        accumulator.accept(dispatchedEvent, event.getTransactionId());
     }
 
     @Override

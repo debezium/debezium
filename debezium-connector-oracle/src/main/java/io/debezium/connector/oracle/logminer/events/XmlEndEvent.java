@@ -12,15 +12,8 @@ package io.debezium.connector.oracle.logminer.events;
  */
 public class XmlEndEvent extends LogMinerEvent {
 
-    private final long transactionSequence;
-
     public XmlEndEvent(LogMinerEventRow row) {
         super(row);
-        this.transactionSequence = row.getTransactionSequence() == null ? 1L : row.getTransactionSequence();
-    }
-
-    public long getTransactionSequence() {
-        return transactionSequence;
     }
 
 }
