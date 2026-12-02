@@ -468,6 +468,13 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
             return;
         }
 
+        if (getOffsetContext().getCommitScn().hasEventScnBeenHandled(event)) {
+            final Scn commitScn = getOffsetContext().getCommitScn().getCommitScnForRedoThread(event.getThread());
+            LOGGER.trace("DDL skipped with SCN {} <= Commit SCN {} for thread {}: {}",
+                    event.getScn(), commitScn, event.getThread(), Loggings.maybeRedactSensitiveData(event));
+            return;
+        }
+
         if (!Strings.isNullOrBlank(event.getTableName())) {
             Loggings.logDebugAndTraceRecord(LOGGER, event, "Processing DDL event with SCN {}: {}",
                     event.getScn(), event.getRedoSql());
