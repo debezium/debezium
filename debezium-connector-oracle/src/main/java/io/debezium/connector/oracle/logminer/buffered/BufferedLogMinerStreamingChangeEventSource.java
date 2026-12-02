@@ -41,6 +41,7 @@ import io.debezium.connector.oracle.logminer.LogMinerChangeRecordEmitter;
 import io.debezium.connector.oracle.logminer.LogMinerStreamingChangeEventSourceMetrics;
 import io.debezium.connector.oracle.logminer.SqlUtils;
 import io.debezium.connector.oracle.logminer.StatementGroupCommitConsumer;
+import io.debezium.connector.oracle.logminer.StatementGroupCommitConsumer.SequenceSource;
 import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheCacheProvider;
 import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheTransactionFactory;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.EmbeddedInfinispanCacheProvider;
@@ -540,7 +541,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             final boolean skipEvents = isTransactionSkippedAtCommit(transaction);
             dispatchTransactionCommittedEvent = !skipEvents;
             final ZoneOffset databaseOffset = getMetrics().getDatabaseOffset();
-            StatementGroupCommitConsumer.Handler<LogMinerEvent> delegate = (event, eventIndex, eventTrxId, eventTrxSeq, eventsProcessed) -> {
+            StatementGroupCommitConsumer.Handler<LogMinerEvent> delegate = (event, eventTrxId, sequence) -> {
                 // Update SCN in offset context only if processed SCN less than SCN of other transactions
                 if (smallestScn.isNull() || commitScn.compareTo(smallestScn) < 0) {
                     getMetrics().setOldestScnDetails(event.getScn(), event.getChangeTime());
@@ -548,14 +549,14 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
                 if (Objects.equals(getOffsetContext().getTransactionId(), transactionId)) {
                     if (getOffsetContext().getTransactionSequence() != null) {
-                        if (getOffsetContext().getTransactionSequence() >= eventIndex) {
-                            LOGGER.info("Skipping event {} in transaction {} - has already been sent.", eventIndex, transactionId);
+                        if (getOffsetContext().getTransactionSequence() >= sequence) {
+                            LOGGER.info("Skipping event {} in transaction {} - has already been sent.", sequence, transactionId);
 
                             Loggings.logDebugAndTraceRecord(
                                     LOGGER,
                                     event,
                                     "Skipping event {} in transaction {} - has already been sent.",
-                                    eventIndex,
+                                    sequence,
                                     transactionId);
 
                             return;
@@ -566,7 +567,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                 getOffsetContext().setEventScn(event.getScn());
                 getOffsetContext().setEventCommitScn(row.getScn());
                 getOffsetContext().setTransactionId(transactionId);
-                getOffsetContext().setTransactionSequence(eventIndex);
+                getOffsetContext().setTransactionSequence(sequence);
                 getOffsetContext().setUserName(transaction.getUserName());
                 getOffsetContext().setSourceTime(event.getChangeTime().minusSeconds(databaseOffset.getTotalSeconds()));
                 getOffsetContext().setTableId(event.getTableId());
@@ -575,7 +576,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                 getOffsetContext().setRowId(event.getRowIdAsString());
                 getOffsetContext().setCommitTime(row.getChangeTime().minusSeconds(databaseOffset.getTotalSeconds()));
 
-                if (eventIndex == 1) {
+                if (sequence == 1) {
                     getOffsetContext().setStartScn(event.getScn());
                     getOffsetContext().setStartTime(event.getChangeTime().minusSeconds(databaseOffset.getTotalSeconds()));
                 }
@@ -619,7 +620,9 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                 // Clear redo SQL
                 getOffsetContext().setRedoSql(null);
             };
-            try (StatementGroupCommitConsumer commitConsumer = new StatementGroupCommitConsumer(delegate, getConfig(), getSchema(),
+
+            try (StatementGroupCommitConsumer commitConsumer = new StatementGroupCommitConsumer(delegate,
+                    SequenceSource.DISPATCH_ORDER, getConfig(), getSchema(),
                     (table, column, event) -> reselectLobValue(table, column, event, commitScn))) {
                 getTransactionCache().forEachEvent(transaction, event -> {
                     if (!getContext().isRunning()) {
@@ -629,7 +632,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                         return true;
                     }
                     LOGGER.trace("Dispatching event {}", event.getEventType());
-                    commitConsumer.accept(event, null, 0L);
+                    commitConsumer.accept(event, transactionId, 0L);
                     return true;
                 });
             }
