@@ -111,7 +111,7 @@ public class MongoDataConverter {
                              Map<Object, BsonType> unifiedSchema,
                              int index);
 
-        void finalizeSchema(Map<Object, BsonType> unifiedSchema);
+        void finalizeSchema(Map<Object, BsonType> unifiedSchema, boolean hasPrimitiveElements);
     }
 
     /**
@@ -120,17 +120,19 @@ public class MongoDataConverter {
     private class ArrayEncodingArrayStrategy implements ArrayEncodingStrategy {
         private final Map<String, Map<Object, BsonType>> mergedDocumentSchema = new LinkedHashMap<>();
         private final Map<String, Set<Schema>> fieldSchemas = new LinkedHashMap<>();
+        private boolean hasDocumentElement = false;
 
         @Override
         public void processDocument(Map<String, Map<Object, BsonType>> documentSchema,
                                     Map<Object, BsonType> unifiedSchema,
                                     int index) {
+            hasDocumentElement = true;
             mergeSchemas(mergedDocumentSchema, documentSchema, fieldSchemas);
         }
 
         @Override
-        public void finalizeSchema(Map<Object, BsonType> unifiedSchema) {
-            if (!mergedDocumentSchema.isEmpty()) {
+        public void finalizeSchema(Map<Object, BsonType> unifiedSchema, boolean hasPrimitiveElements) {
+            if (!mergedDocumentSchema.isEmpty() || (hasDocumentElement && !hasPrimitiveElements)) {
                 unifiedSchema.put(mergedDocumentSchema, BsonType.DOCUMENT);
             }
         }
@@ -152,7 +154,7 @@ public class MongoDataConverter {
         }
 
         @Override
-        public void finalizeSchema(Map<Object, BsonType> unifiedSchema) {
+        public void finalizeSchema(Map<Object, BsonType> unifiedSchema, boolean hasPrimitiveElements) {
             // No finalization needed for DOCUMENT encoding
         }
     }
@@ -190,7 +192,7 @@ public class MongoDataConverter {
         }
 
         // Finalize schema based on strategy
-        strategy.finalizeSchema(unifiedSchema);
+        strategy.finalizeSchema(unifiedSchema, !arrayElementList.isEmpty());
 
         // Handle primitive array elements
         if (!arrayElementList.isEmpty()) {
@@ -260,20 +262,70 @@ public class MongoDataConverter {
             Schema schema = getSchema(type);
             Object value = newValue.keySet().iterator().next();
 
+            if (type == BsonType.NULL) {
+                baseDocument.putIfAbsent(field, new LinkedHashMap<>(newValue));
+                continue;
+            }
+
             fieldSchemas.computeIfAbsent(field, k -> new LinkedHashSet<>()).add(schema);
 
             if (isNestedMapObject(value) && type == BsonType.DOCUMENT) {
-                baseDocument.merge(field, new LinkedHashMap<>(newValue), (existing, incoming) -> existing.equals(value) ? existing : incoming);
+                baseDocument.merge(field, new LinkedHashMap<>(newValue), this::unionFieldSchema);
             }
             else {
                 if (fieldSchemas.get(field).size() > 1) {
                     throw new DebeziumException("Array elements with different Bson types are not supported: " + fieldSchemas);
                 }
                 else {
-                    baseDocument.put(field, new LinkedHashMap<>(newValue));
+                    baseDocument.merge(field, new LinkedHashMap<>(newValue), this::unionFieldSchema);
                 }
             }
         }
+    }
+
+    private Map<Object, BsonType> unionFieldSchema(Map<Object, BsonType> existing, Map<Object, BsonType> incoming) {
+        Entry<Object, BsonType> existingEntry = existing.entrySet().iterator().next();
+        Entry<Object, BsonType> incomingEntry = incoming.entrySet().iterator().next();
+        if (existingEntry.getValue() != incomingEntry.getValue()) {
+            return incomingEntry.getValue() == BsonType.NULL ? existing : incoming;
+        }
+        Map<Object, BsonType> union = new LinkedHashMap<>();
+        union.put(unionValue(existingEntry.getKey(), incomingEntry.getKey(), incomingEntry.getValue()), incomingEntry.getValue());
+        return union;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Object unionValue(Object existing, Object incoming, BsonType type) {
+        if (!(existing instanceof Map<?, ?> existingMap) || !(incoming instanceof Map<?, ?> incomingMap)) {
+            return incoming;
+        }
+        if (type == BsonType.DOCUMENT) {
+            Map<String, Map<Object, BsonType>> union = new LinkedHashMap<>((Map<String, Map<Object, BsonType>>) existingMap);
+            mergeSchemas(union, (Map<String, Map<Object, BsonType>>) incomingMap, new LinkedHashMap<>());
+            return union;
+        }
+        if (type == BsonType.ARRAY) {
+            if (incomingMap.isEmpty()) {
+                return existingMap;
+            }
+            Map<Object, BsonType> union = new LinkedHashMap<>((Map<Object, BsonType>) existingMap);
+            for (Entry<Object, BsonType> element : ((Map<Object, BsonType>) incomingMap).entrySet()) {
+                Object sameKind = union.entrySet().stream()
+                        .filter(e -> e.getValue() == element.getValue() && e.getKey() instanceof Map && element.getKey() instanceof Map)
+                        .map(Entry::getKey)
+                        .findFirst()
+                        .orElse(null);
+                if (sameKind != null) {
+                    union.remove(sameKind);
+                    union.put(unionValue(sameKind, element.getKey(), element.getValue()), element.getValue());
+                }
+                else {
+                    union.put(element.getKey(), element.getValue());
+                }
+            }
+            return union;
+        }
+        return incoming;
     }
 
     public void buildSchema(Map<String, Map<Object, BsonType>> map, SchemaBuilder builder) {
@@ -399,6 +451,9 @@ public class MongoDataConverter {
                                 else if (object instanceof List<?> list) {
                                     handleSimpleArray(key, list, builder, false);
                                 }
+                            }
+                            if (builder.field(key) == null && ((Map<?, ?>) obj).get(Map.of()) == BsonType.DOCUMENT) {
+                                builder.field(key, SchemaBuilder.array(SchemaBuilder.struct().name(builder.name() + "." + key).optional().build()).optional().build());
                             }
                             break;
                         case DOCUMENT:
@@ -550,6 +605,9 @@ public class MongoDataConverter {
                 else if (docValue.equals(BsonType.DOCUMENT)) {
                     SchemaBuilder documentArrayBuilder = SchemaBuilder.struct().optional();
                     handleNestedArray(key, nestedMap, builder, documentArrayBuilder, true);
+                    if (nestedMap.isEmpty() && builder.field(key) == null) {
+                        builder.field(key, SchemaBuilder.array(SchemaBuilder.array(documentArrayBuilder.build()).optional().build()).optional().build());
+                    }
                 }
             }
             else if (docValue instanceof Map<?, ?> nestedMap) {
