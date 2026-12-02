@@ -22,7 +22,6 @@ public abstract class AbstractCacheProvider<T extends Transaction> implements Ca
         LOGGER.info("Overall Cache Statistics:");
         LOGGER.info("\tTransactions        : {}", getTransactionCache().getTransactionCount());
         LOGGER.info("\tRecent Transactions : {}", getProcessedTransactionsCache().size());
-        LOGGER.info("\tSchema Changes      : {}", getSchemaChangesCache().size());
         LOGGER.info("\tEvents              : {}", getTransactionCache().getTransactionEvents());
         if (!getTransactionCache().isEmpty() && LOGGER.isDebugEnabled()) {
             getTransactionCache().eventKeys(stream -> stream.forEach(eventKey -> LOGGER.debug("\t\tFound Key: {}", eventKey)));
