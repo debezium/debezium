@@ -640,4 +640,73 @@ public class MongoDataConverterTest {
         assertThat(itemsStruct.getStruct("_1").get("title")).isEqualTo("Product");
         assertThat(itemsStruct.getStruct("_1").get("price")).isEqualTo(899);
     }
+
+    @Test
+    public void shouldMergeNestedDocumentArraySchemaWhenLaterElementHasEmptyArray() {
+        final Struct struct = convertWithArrayEncoding("{\"h\": [{\"c\": [{\"x\": \"a\"}]}, {\"c\": []}]}");
+
+        final List<Struct> history = struct.getArray("h");
+        assertThat(history).hasSize(2);
+        assertThat(history.get(0).<Struct> getArray("c").get(0).get("x")).isEqualTo("a");
+        assertThat(history.get(1).getArray("c")).isEmpty();
+    }
+
+    @Test
+    public void shouldMergeNestedDocumentArraySchemaWhenLaterElementHasFewerFields() {
+        final Struct struct = convertWithArrayEncoding("{\"h\": [{\"c\": [{\"x\": \"a\", \"y\": \"b\"}]}, {\"c\": [{\"x\": \"a\"}]}]}");
+
+        final List<Struct> history = struct.getArray("h");
+        assertThat(history.get(0).<Struct> getArray("c").get(0).get("y")).isEqualTo("b");
+        assertThat(history.get(1).<Struct> getArray("c").get(0).get("y")).isNull();
+    }
+
+    @Test
+    public void shouldMergeDocumentArraySchemaWithDifferentNestedFields() {
+        final Struct struct = convertWithArrayEncoding("{\"a\": [{\"b\": [{\"d\": 1}]}, {\"b\": [{\"e\": \"s\"}]}]}");
+
+        final List<Struct> elements = struct.getArray("a");
+        assertThat(elements.get(0).<Struct> getArray("b").get(0).get("d")).isEqualTo(1);
+        assertThat(elements.get(1).<Struct> getArray("b").get(0).get("e")).isEqualTo("s");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "{\"a\": [{}]}", "{\"a\": [{}, {}]}" })
+    public void shouldConvertArrayOfEmptyDocuments(String document) {
+        final Struct struct = convertWithArrayEncoding(document);
+
+        final Schema elementSchema = struct.schema().field("a").schema().valueSchema();
+        assertThat(elementSchema.type()).isEqualTo(Schema.Type.STRUCT);
+        assertThat(elementSchema.fields()).isEmpty();
+        assertThat(struct.getArray("a")).hasSize(BsonDocument.parse(document).getArray("a").size());
+    }
+
+    @Test
+    public void shouldConvertNestedArrayOfEmptyDocuments() {
+        final Struct struct = convertWithArrayEncoding("{\"a\": [[{}]]}");
+
+        final Schema elementSchema = struct.schema().field("a").schema().valueSchema().valueSchema();
+        assertThat(elementSchema.type()).isEqualTo(Schema.Type.STRUCT);
+        assertThat(elementSchema.fields()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "{\"a\": [{\"n\": 1}, {\"n\": null}]}", "{\"a\": [{\"n\": null}, {\"n\": 1}]}" })
+    public void shouldConvertDocumentArrayWithNullAndNumberInSameField(String document) {
+        final Struct struct = convertWithArrayEncoding(document);
+
+        assertThat(struct.schema().field("a").schema().valueSchema().field("n").schema()).isEqualTo(Schema.OPTIONAL_INT32_SCHEMA);
+        assertThat(struct.<Struct> getArray("a")).extracting(element -> element.get("n")).containsExactlyInAnyOrder(1, null);
+    }
+
+    private Struct convertWithArrayEncoding(String json) {
+        final BsonDocument document = BsonDocument.parse(json);
+        final MongoDataConverter arrayConverter = new MongoDataConverter(ArrayEncoding.ARRAY);
+        final SchemaBuilder schemaBuilder = SchemaBuilder.struct().name("test");
+        arrayConverter.buildSchema(arrayConverter.parseBsonDocument(document), schemaBuilder);
+        final Schema schema = schemaBuilder.build();
+        final Struct struct = new Struct(schema);
+        document.entrySet().forEach(entry -> arrayConverter.buildStruct(entry, schema, struct));
+        struct.validate();
+        return struct;
+    }
 }
