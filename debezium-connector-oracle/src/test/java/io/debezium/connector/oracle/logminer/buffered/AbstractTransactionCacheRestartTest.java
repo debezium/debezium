@@ -9,6 +9,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
+import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.doc.FixFor;
 import io.debezium.relational.TableId;
 
@@ -104,6 +107,67 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
 
         assertThat(cache.getTransactionEventCount(restoredWithoutEvents)).isEqualTo(1);
         assertThat(cache.getTransactionEvents()).isEqualTo(3);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void shouldRestoreRedoEventsAfterRestart() throws Exception {
+        openProvider();
+
+        // Redo SQL over 64KB, beyond what DataOutput.writeUTF can store
+        final String largeRedoSql = "insert into \"SCHEMA\".\"TABLE\"(\"DATA\") values ('" + "x".repeat(70_000) + "');";
+
+        final T transaction = createTransaction("0a000100aa000000");
+        cacheProvider.getTransactionCache().addTransaction(transaction);
+        cacheProvider.getTransactionCache().addTransactionEvent(transaction, transaction.getNextEventId(),
+                new LogMinerRedoEvent(EventType.INSERT, Scn.valueOf(100), TABLE, "AAAPmLAAMAAAAMdAAA", "1", CHANGE_TIME,
+                        "TABLE", "USERS", largeRedoSql, 0, "info", 5L, 1234L, 5678L, 1055));
+        cacheProvider.getTransactionCache().addTransactionEvent(transaction, transaction.getNextEventId(),
+                new LogMinerRedoEvent(EventType.XML_BEGIN, Scn.valueOf(101), TABLE, "AAAAAAAAAAAAAAAAAB", "2", CHANGE_TIME,
+                        null, null, null, 2, null, 6L, 0L, 0L, 1));
+        cacheProvider.getTransactionCache().syncTransaction(transaction);
+
+        closeProvider();
+        openProvider();
+
+        final LogMinerTransactionCache<T> cache = cacheProvider.getTransactionCache();
+        final T restored = cache.getTransaction(transaction.getTransactionId());
+        assertThat(cache.getTransactionEventCount(restored)).isEqualTo(2);
+
+        final List<LogMinerEvent> events = new ArrayList<>();
+        cache.forEachEvent(restored, event -> {
+            events.add(event);
+            return true;
+        });
+
+        assertThat(events).hasSize(2);
+        assertThat(events.get(0)).isInstanceOf(LogMinerRedoEvent.class);
+        final LogMinerRedoEvent first = (LogMinerRedoEvent) events.get(0);
+        assertThat(first.getEventType()).isEqualTo(EventType.INSERT);
+        assertThat(first.getScn()).isEqualTo(Scn.valueOf(100));
+        assertThat(first.getTableId()).isEqualTo(TABLE);
+        assertThat(first.getRowIdAsString()).isEqualTo("AAAPmLAAMAAAAMdAAA");
+        assertThat(first.getRsId()).isEqualTo("1");
+        assertThat(first.getTableName()).isEqualTo("TABLE");
+        assertThat(first.getTablespaceName()).isEqualTo("USERS");
+        assertThat(first.getRedoSql()).isEqualTo(largeRedoSql);
+        assertThat(first.getStatus()).isEqualTo(0);
+        assertThat(first.getInfo()).isEqualTo("info");
+        assertThat(first.getTransactionSequence()).isEqualTo(5L);
+        assertThat(first.getObjectId()).isEqualTo(1234L);
+        assertThat(first.getDataObjectId()).isEqualTo(5678L);
+        assertThat(first.getThread()).isEqualTo(1055);
+
+        assertThat(events.get(1)).isInstanceOf(LogMinerRedoEvent.class);
+        final LogMinerRedoEvent second = (LogMinerRedoEvent) events.get(1);
+        assertThat(second.getEventType()).isEqualTo(EventType.XML_BEGIN);
+        assertThat(second.getTableName()).isNull();
+        assertThat(second.getTablespaceName()).isNull();
+        assertThat(second.getRedoSql()).isNull();
+        assertThat(second.getStatus()).isEqualTo(2);
+        assertThat(second.getInfo()).isNull();
+        assertThat(second.getTransactionSequence()).isEqualTo(6L);
+        assertThat(second.getThread()).isEqualTo(1);
     }
 
     protected abstract CacheProvider<T> createCacheProvider();

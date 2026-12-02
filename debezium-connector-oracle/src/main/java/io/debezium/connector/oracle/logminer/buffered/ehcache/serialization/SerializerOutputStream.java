@@ -8,6 +8,7 @@ package io.debezium.connector.oracle.logminer.buffered.ehcache.serialization;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Objects;
 
@@ -108,6 +109,24 @@ public class SerializerOutputStream extends AbstractSerializerStream {
         else {
             delegate.writeBoolean(false);
             delegate.writeUTF(value);
+        }
+    }
+
+    /**
+     * Writes a string value of any length to the stream, unlike {@link #writeString(String)}, which is limited
+     * to 65535 encoded bytes.
+     *
+     * @param value the string value to be written, may be {@code null}
+     * @throws IOException when a write operation fails
+     */
+    public void writeText(String value) throws IOException {
+        if (value == null) {
+            delegate.writeInt(-1);
+        }
+        else {
+            final byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+            delegate.writeInt(bytes.length);
+            delegate.write(bytes);
         }
     }
 

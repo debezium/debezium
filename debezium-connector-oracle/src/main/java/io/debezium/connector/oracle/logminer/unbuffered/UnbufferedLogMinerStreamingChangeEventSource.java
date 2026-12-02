@@ -227,6 +227,11 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
     }
 
     @Override
+    protected void handleRowEvent(LogMinerEventRow event) throws SQLException, InterruptedException {
+        resolveRowEvent(event, resolved -> enqueueEvent(event, resolved));
+    }
+
+    @Override
     protected void enqueueEvent(LogMinerEventRow event, LogMinerEvent dispatchedEvent) throws InterruptedException {
         getMetrics().calculateLagFromSource(event.getChangeTime());
         // Every event of the transaction carries its commit SCN, kept for LOB values that must be reselected

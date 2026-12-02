@@ -8,6 +8,7 @@ package io.debezium.connector.oracle.logminer.buffered.ehcache.serialization;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Objects;
@@ -109,6 +110,22 @@ public class SerializerInputStream extends AbstractSerializerStream {
             return null;
         }
         return delegate.readUTF();
+    }
+
+    /**
+     * Reads a string value written by {@link SerializerOutputStream#writeText(String)}.
+     *
+     * @return the string value or {@code null} when null
+     * @throws IOException when a read operation fails
+     */
+    public String readText() throws IOException {
+        final int length = delegate.readInt();
+        if (length < 0) {
+            return null;
+        }
+        final byte[] bytes = new byte[length];
+        delegate.readFully(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     /**
