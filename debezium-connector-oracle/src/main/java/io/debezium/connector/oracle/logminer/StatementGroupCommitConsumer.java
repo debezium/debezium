@@ -67,6 +67,9 @@ import oracle.sql.RAW;
  * of it. Otherwise, the column is emitted with the unavailable value placeholder.
  * <p>
  * When LOB support isn't enabled, events are passed through to the delegate.
+ * <p>
+ * Each event is handed to the delegate with the sequence that the offsets record and that a resumed
+ * transaction is compared against, see {@link SequenceSource}.
  *
  * @author Chris Cranford
  */
@@ -75,6 +78,7 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger(StatementGroupCommitConsumer.class);
 
     private final Handler<LogMinerEvent> delegate;
+    private final SequenceSource sequenceSource;
     private final OracleConnectorConfig connectorConfig;
     private final OracleDatabaseSchema schema;
     private final LobValueResolver lobValueResolver;
@@ -88,9 +92,10 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
     private long dispatchEventIndex = 0;
     private int totalEvents = 0;
 
-    public StatementGroupCommitConsumer(Handler<LogMinerEvent> delegate, OracleConnectorConfig connectorConfig, OracleDatabaseSchema schema,
-                                        LobValueResolver lobValueResolver) {
+    public StatementGroupCommitConsumer(Handler<LogMinerEvent> delegate, SequenceSource sequenceSource, OracleConnectorConfig connectorConfig,
+                                        OracleDatabaseSchema schema, LobValueResolver lobValueResolver) {
         this.delegate = delegate;
+        this.sequenceSource = sequenceSource;
         this.connectorConfig = connectorConfig;
         this.schema = schema;
         this.lobValueResolver = lobValueResolver;
@@ -413,8 +418,9 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
     private void dispatch(LogMinerEvent event, String transactionId, long transactionSequence) throws InterruptedException {
         // Must be one based so that START_SCN/START_SCN_TS assignment works in delegate
         final long eventIndex = ++dispatchEventIndex;
-        LOGGER.trace("\tEmitting event #{}: {} {}", eventIndex, event.getEventType(), event);
-        delegate.accept(event, eventIndex, transactionId, transactionSequence, totalEvents);
+        final long sequence = sequenceSource == SequenceSource.DISPATCH_ORDER ? eventIndex : transactionSequence;
+        LOGGER.trace("\tEmitting event #{} with sequence {}: {} {}", eventIndex, sequence, event.getEventType(), event);
+        delegate.accept(event, transactionId, sequence);
     }
 
     private Set<Integer> getLobColumnPositions(Table table) {
@@ -1018,10 +1024,33 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
     }
 
     /**
+     * Where the sequence handed to the delegate with each event comes from.
+     */
+    public enum SequenceSource {
+        /**
+         * The position of the event among the events the consumer dispatches for the transaction, starting at one.
+         * A group of events squashed into one counts once.
+         */
+        DISPATCH_ORDER,
+
+        /**
+         * The transaction sequence supplied with the event, the row's {@code SEQUENCE#}. A group of events squashed
+         * into one has the sequence of its last event, so a resumed transaction skips the whole group.
+         */
+        LOGMINER_SEQUENCE
+    }
+
+    /**
      * Receives the events emitted by the consumer.
      */
     @FunctionalInterface
     public interface Handler<T> {
-        void accept(T event, long eventIndex, String eventTrxId, long eventTrxSeq, long eventsProcessed) throws InterruptedException;
+        /**
+         * @param event the event, never {@code null}
+         * @param transactionId the transaction identifier supplied with the event
+         * @param sequence the event's sequence within the transaction, see {@link SequenceSource}
+         * @throws InterruptedException if the thread is interrupted
+         */
+        void accept(T event, String transactionId, long sequence) throws InterruptedException;
     }
 }
