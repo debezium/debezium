@@ -10,7 +10,6 @@ import org.slf4j.LoggerFactory;
 
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.logminer.buffered.AbstractCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.LogMinerCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.buffered.PackedLogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.buffered.packed.HeapChunkStore;
@@ -26,7 +25,6 @@ public class MemoryCacheProvider extends AbstractCacheProvider {
     private static final Logger LOGGER = LoggerFactory.getLogger(MemoryCacheProvider.class);
 
     private final PackedLogMinerTransactionCache transactionCache;
-    private final MemoryBasedLogMinerCache<String, String> processedTransactionsCache;
 
     public MemoryCacheProvider(OracleConnectorConfig connectorConfig) {
         LOGGER.info("Using Java heap to buffer transactions (chunk size {} bytes, compression {}, growth cap {} events)",
@@ -38,18 +36,13 @@ public class MemoryCacheProvider extends AbstractCacheProvider {
                 new HeapChunkStore(),
                 connectorConfig.getLogMiningBufferChunkSize(),
                 connectorConfig.getLogMiningBufferGrowthMax(),
-                connectorConfig.isLogMiningBufferCompression());
-        this.processedTransactionsCache = new MemoryBasedLogMinerCache<>();
+                connectorConfig.isLogMiningBufferCompression(),
+                connectorConfig.getLogMiningBufferProcessedTransactionsMax());
     }
 
     @Override
     public LogMinerTransactionCache getTransactionCache() {
         return transactionCache;
-    }
-
-    @Override
-    public LogMinerCache<String, String> getProcessedTransactionsCache() {
-        return processedTransactionsCache;
     }
 
     @Override

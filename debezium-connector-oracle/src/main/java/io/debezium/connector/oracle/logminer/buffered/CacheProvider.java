@@ -11,11 +11,6 @@ package io.debezium.connector.oracle.logminer.buffered;
 public interface CacheProvider extends AutoCloseable {
 
     /**
-     * The name for the recently processed transactions cache
-     */
-    String PROCESSED_TRANSACTIONS_CACHE_NAME = "processed-transactions";
-
-    /**
      * The name for the LogMiner events cache
      */
     String EVENTS_CACHE_NAME = "events";
@@ -27,15 +22,4 @@ public interface CacheProvider extends AutoCloseable {
      */
     LogMinerTransactionCache getTransactionCache();
 
-    /**
-     * Get the processed transactions cache
-     *
-     * <ul>
-     *     <li>Key - The unique transaction id</li>
-     *     <li>Value - The transaction's commit or rollback system change number</li>
-     * </ul>
-     *
-     * @return the processed transactions cache, never {@code null}
-     */
-    LogMinerCache<String, String> getProcessedTransactionsCache();
 }

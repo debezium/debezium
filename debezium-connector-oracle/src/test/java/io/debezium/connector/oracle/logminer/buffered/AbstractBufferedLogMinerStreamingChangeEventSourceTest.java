@@ -494,6 +494,39 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
+    @FixFor("debezium/dbz#2935")
+    public void testRereadOfCommittedTransactionsForgottenByTheProcessedCapDoesNotDuplicateEvents() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        final Configuration config = getConfig()
+                .with(OracleConnectorConfig.LOB_ENABLED, true)
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_PROCESSED_TRANSACTIONS_MAX, 1)
+                .build();
+        try (var source = getChangeEventSource(config)) {
+            // The open transaction keeps the re-read window at its start, so the two committed transactions are
+            // mined again; the cap forgets the first of them when the second commits
+            final byte[] xid3 = new byte[]{ 2, 4, 6, 8, 1, 3, 5, 7 };
+            final List<MinedRow> rows = List.of(
+                    insertRow(101, XID_1),
+                    insertRow(102, XID_2), commitRow(103, XID_2),
+                    insertRow(104, xid3), commitRow(105, xid3));
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source, rows, rows);
+
+            final ProcessResult first = mock.process(Scn.valueOf(100), Scn.valueOf(150));
+            assertThat(source.getTransactionCache().getProcessedTransactionCount()).isEqualTo(1);
+            mock.process(first.readStartScn(), Scn.valueOf(150));
+
+            // The forgotten transaction is buffered again, and discarded when its commit is recognized, so each of the
+            // committed transactions is dispatched once, and only the open transaction stays buffered
+            Mockito.verify(dispatcher, Mockito.times(2)).dispatchTransactionCommittedEvent(any(), any(), any());
+            assertThat(source.getTransactionCache().getTransactionCount()).isEqualTo(1);
+            assertThat(source.getTransactionCache().getProcessedTransactionCount()).isEqualTo(1);
+        }
+    }
+
+    @Test
     @FixFor("debezium/dbz#3039")
     public void testReadPositionAdvancesWhenWindowMaxAdvancesPastEldestTransaction() throws Exception {
         if (!isTransactionAbandonmentSupported()) {
@@ -2185,7 +2218,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             final LocalDateTime changeTime = rows.get(index[0]).changeTime();
             return Timestamp.valueOf(changeTime == null ? LocalDateTime.now() : changeTime);
         });
-        // Every mined row carries an XID, and the Ehcache processed-transactions cache rejects a null key
+        // Every mined row carries an XID
         Mockito.when(rs.getBytes(5)).thenAnswer(invocation -> rows.get(index[0]).xid());
         Mockito.when(rs.getString(7)).thenAnswer(invocation -> rows.get(index[0]).eventType() == EventType.COMMIT ? null : "ABC");
         Mockito.when(rs.getString(8)).thenAnswer(invocation -> rows.get(index[0]).eventType() == EventType.COMMIT ? null : "DEBEZIUM");

@@ -52,7 +52,6 @@ public class EhcacheTransactionCacheRestartTest extends AbstractTransactionCache
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_DROP_ON_STOP, Boolean.FALSE)
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG, "<persistence directory=\"" + dataDir + "\"/>")
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG, CACHE_CONFIG)
-                .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG, CACHE_CONFIG)
                 .build();
         return new EhcacheCacheProvider(new OracleConnectorConfig(config));
     }

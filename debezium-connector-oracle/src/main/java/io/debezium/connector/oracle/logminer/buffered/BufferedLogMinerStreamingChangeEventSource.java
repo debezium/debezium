@@ -311,13 +311,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         return cacheProvider.getTransactionCache();
     }
 
-    @VisibleForTesting
-    protected LogMinerCache<String, String> getProcessedTransactionsCache() {
-        return cacheProvider.getProcessedTransactionsCache();
-    }
-
     private boolean isRecentlyProcessed(String transactionId) {
-        return getProcessedTransactionsCache().containsKey(transactionId);
+        return getTransactionCache().isTransactionProcessed(transactionId);
     }
 
     private int getTransactionEventCount(Transaction transaction) {
@@ -930,7 +925,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         }
 
         if (!minCacheScn.isNull()) {
-            getProcessedTransactionsCache().removeIf(entry -> Scn.valueOf(entry.getValue()).compareTo(minCacheScn) < 0);
+            getTransactionCache().removeProcessedTransactionsBefore(minCacheScn);
         }
 
         if (!lastProcessedScn.isNull() && lastProcessedScn.compareTo(endScn) < 0) {
@@ -1267,7 +1262,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         getTransactionCache().removeAbandonedTransaction(transactionId);
 
         if (getConfig().isLobEnabled()) {
-            getProcessedTransactionsCache().put(transactionId, eventScn.toString());
+            getTransactionCache().markTransactionProcessed(transactionId, eventScn);
         }
     }
 

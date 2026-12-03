@@ -51,8 +51,6 @@ public class EmbeddedInfinispanTransactionCacheRestartTest extends AbstractTrans
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_DROP_ON_STOP, Boolean.FALSE)
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_GLOBAL, cacheConfig("global"))
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS, cacheConfig(CacheProvider.EVENTS_CACHE_NAME))
-                .with(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_PROCESSED_TRANSACTIONS,
-                        cacheConfig(CacheProvider.PROCESSED_TRANSACTIONS_CACHE_NAME))
                 .build();
         return new EmbeddedInfinispanCacheProvider(new OracleConnectorConfig(config));
     }
