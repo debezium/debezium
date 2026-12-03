@@ -26,7 +26,7 @@ import io.debezium.relational.TableId;
  *
  * @author Chris Cranford
  */
-public abstract class AbstractTransactionCacheRestartTest<T extends Transaction> {
+public abstract class AbstractTransactionCacheRestartTest {
 
     private static final TableId TABLE = TableId.parse("db.schema.table");
     private static final Instant CHANGE_TIME = Instant.now();
@@ -34,7 +34,7 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
     @TempDir
     protected Path dataDir;
 
-    private CacheProvider<T> cacheProvider;
+    private CacheProvider cacheProvider;
 
     @AfterEach
     void afterEach() throws Exception {
@@ -46,8 +46,8 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
     public void shouldClearBufferLeftByPreviousRunAfterRestart() throws Exception {
         openProvider();
 
-        final T withoutEvents = createTransaction("0a000100aa000000");
-        final T withEvents = createTransaction("0a000200bb000000");
+        final Transaction withoutEvents = createTransaction("0a000100aa000000");
+        final Transaction withEvents = createTransaction("0a000200bb000000");
         cacheProvider.getTransactionCache().addTransaction(withoutEvents);
         cacheProvider.getTransactionCache().addTransaction(withEvents);
         cacheProvider.getTransactionCache().addTransactionEvent(withEvents, withEvents.getNextEventId(), event("1"));
@@ -59,23 +59,21 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
         closeProvider();
         openProvider();
 
-        final LogMinerTransactionCache<T> cache = cacheProvider.getTransactionCache();
+        final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
         assertThat(cache.isEmpty()).isTrue();
         assertThat(cache.getTransactionCount()).isEqualTo(0);
         assertThat(cache.getTransactionEvents()).isEqualTo(0);
         assertThat(cacheProvider.getProcessedTransactionsCache().isEmpty()).isTrue();
 
         // Re-mining the in-progress transaction rebuilds it from its first event
-        final T transaction = createTransaction(withEvents.getTransactionId());
+        final Transaction transaction = createTransaction(withEvents.getTransactionId());
         cache.addTransaction(transaction);
         cache.addTransactionEvent(transaction, transaction.getNextEventId(), event("1"));
         assertThat(cache.getTransactionEventCount(transaction)).isEqualTo(1);
         assertThat(cache.getTransactionEvents()).isEqualTo(1);
     }
 
-    protected abstract CacheProvider<T> createCacheProvider();
-
-    protected abstract TransactionFactory<T> getTransactionFactory();
+    protected abstract CacheProvider createCacheProvider();
 
     private void openProvider() {
         cacheProvider = createCacheProvider();
@@ -88,8 +86,8 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
         }
     }
 
-    private T createTransaction(String transactionId) {
-        return getTransactionFactory().createTransaction(transactionId, Scn.ONE, CHANGE_TIME, "userName", 1, "clientId");
+    private Transaction createTransaction(String transactionId) {
+        return new Transaction(transactionId, Scn.ONE, CHANGE_TIME, "userName", 1, "clientId");
     }
 
     private static LogMinerEvent event(String rsId) {

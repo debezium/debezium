@@ -23,18 +23,16 @@ import io.debezium.doc.FixFor;
 import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.relational.TableId;
 
-public abstract class AbstractPartialRollbackFilterTest<T extends Transaction> {
+public abstract class AbstractPartialRollbackFilterTest {
     protected static final TableId TABLE = TableId.parse("db.schema.table");
     protected static final TableId OTHER_TABLE = TableId.parse("db.schema.other");
     protected static final Instant CHANGE_TIME = Instant.now();
 
-    private CacheProvider<T> cacheProvider;
-    private TransactionFactory<T> transactionFactory;
+    private CacheProvider cacheProvider;
 
     @BeforeEach
     void beforeEach() {
         cacheProvider = getCacheProvider();
-        transactionFactory = getTransactionFactory();
     }
 
     @AfterEach
@@ -43,7 +41,6 @@ public abstract class AbstractPartialRollbackFilterTest<T extends Transaction> {
             cacheProvider.close();
             cacheProvider = null;
         }
-        transactionFactory = null;
     }
 
     // INSERT
@@ -583,9 +580,9 @@ public abstract class AbstractPartialRollbackFilterTest<T extends Transaction> {
     @FixFor("debezium/dbz#1960")
     public void testRollbacksAreScopedToTheirOwnTransaction() throws Exception {
         LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
-        LogMinerTransactionCache<T> cache = cacheProvider.getTransactionCache();
-        T first = transaction("1");
-        T second = transaction("2");
+        LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+        Transaction first = transaction("1");
+        Transaction second = transaction("2");
 
         // Two concurrent transactions on the same table with interleaved redo. Each undo must only walk the
         // events of its own transaction; a walk across both would hit the other transaction's row first.
@@ -1573,31 +1570,29 @@ public abstract class AbstractPartialRollbackFilterTest<T extends Transaction> {
     }
 
     private LogMinerEvent[] cache(LogMinerEvent[] events) throws InterruptedException {
-        LogMinerTransactionCache<T> cache = cacheProvider.getTransactionCache();
-        T transaction = transaction("1");
+        LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+        Transaction transaction = transaction("1");
         for (LogMinerEvent event : events) {
             addEvent(cache, transaction, event);
         }
         return events(cache, transaction);
     }
 
-    private T transaction(String transactionId) {
-        T transaction = transactionFactory.createTransaction(transactionId, Scn.ONE, CHANGE_TIME, "userName", 1, "clientId");
+    private Transaction transaction(String transactionId) {
+        Transaction transaction = new Transaction(transactionId, Scn.ONE, CHANGE_TIME, "userName", 1, "clientId");
         cacheProvider.getTransactionCache().addTransaction(transaction);
         return transaction;
     }
 
-    private void addEvent(LogMinerTransactionCache<T> cache, T transaction, LogMinerEvent event) {
+    private void addEvent(LogMinerTransactionCache cache, Transaction transaction, LogMinerEvent event) {
         cache.addTransactionEvent(transaction, transaction.getNextEventId(), event);
     }
 
-    private LogMinerEvent[] events(LogMinerTransactionCache<T> cache, T transaction) throws InterruptedException {
+    private LogMinerEvent[] events(LogMinerTransactionCache cache, Transaction transaction) throws InterruptedException {
         List<LogMinerEvent> result = new ArrayList<>(transaction.getNumberOfEvents());
         cache.forEachEventFiltered(transaction, PartialRollbackFilter.forTransaction(cache, transaction), result::add);
         return result.toArray(new LogMinerEvent[result.size()]);
     }
 
-    protected abstract CacheProvider<T> getCacheProvider();
-
-    protected abstract TransactionFactory<T> getTransactionFactory();
+    protected abstract CacheProvider getCacheProvider();
 }
