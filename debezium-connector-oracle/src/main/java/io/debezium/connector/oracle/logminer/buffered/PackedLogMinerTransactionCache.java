@@ -114,9 +114,8 @@ public class PackedLogMinerTransactionCache extends AbstractLogMinerTransactionC
     }
 
     @Override
-    public EventMetadataColumns getEventMetadata(Transaction transaction) {
-        final OracleEventFormat format = events.format(transaction.getTransactionId());
-        return format == null ? null : format.metadata();
+    public OracleEventFormat getEventFormat(Transaction transaction) {
+        return events.format(transaction.getTransactionId());
     }
 
     @Override
