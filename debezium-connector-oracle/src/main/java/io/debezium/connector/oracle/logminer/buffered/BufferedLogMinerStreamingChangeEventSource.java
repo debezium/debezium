@@ -300,6 +300,11 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
             final ProcessResult result = calculateNewStartScn(startScn, endScn, getOffsetContext().getCommitScn().getMaxCheckpointScn());
 
+            // Only a transaction that ended at or after the next read position can be mined again
+            if (!result.readStartScn().isNull()) {
+                getTransactionCache().removeProcessedTransactionsBefore(result.readStartScn());
+            }
+
             dispatchHeartbeatEvent();
 
             return result;
@@ -924,10 +929,6 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             minCacheScnChangeTime = null;
         }
 
-        if (!minCacheScn.isNull()) {
-            getTransactionCache().removeProcessedTransactionsBefore(minCacheScn);
-        }
-
         if (!lastProcessedScn.isNull() && lastProcessedScn.compareTo(endScn) < 0) {
             // The last processed SCN is before the end SCN for this mining step, so the next read position
             // should start at this SCN position.
@@ -1261,9 +1262,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         getTransactionCache().removeAbandonedTransaction(transactionId);
 
-        if (getConfig().isLobEnabled()) {
-            getTransactionCache().markTransactionProcessed(transactionId, eventScn);
-        }
+        getTransactionCache().markTransactionProcessed(transactionId, eventScn);
     }
 
     @Override
