@@ -6,8 +6,7 @@
 package io.debezium.connector.oracle.logminer.buffered;
 
 import java.util.BitSet;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
 
 import org.slf4j.Logger;
@@ -63,9 +62,10 @@ public final class PartialRollbackFilter implements IntPredicate {
 
     private final String transactionId;
     private final EventMetadataColumns tx;
+    private final IntFunction<LogMinerEvent> eventLoader;
     private final BitSet skipped;
 
-    // The rollback row being resolved, used by the warnings
+    // The rollback row being resolved, loaded from the cache only when a warning needs it
     private LogMinerEvent marker;
 
     // The walk of the rollback row being resolved, reset for each rollback row
@@ -77,16 +77,18 @@ public final class PartialRollbackFilter implements IntPredicate {
     private int lobStartEntry;
     private boolean lobStmt;
 
-    private PartialRollbackFilter(String transactionId, EventMetadataColumns metadata) {
+    private PartialRollbackFilter(String transactionId, EventMetadataColumns metadata, IntFunction<LogMinerEvent> eventLoader) {
         this.transactionId = transactionId;
         this.tx = metadata;
+        this.eventLoader = eventLoader;
         this.skipped = new BitSet(metadata.count());
     }
 
     /**
      * Creates the filter of a transaction's event positions. A transaction without rollback events accepts
-     * every position without reading the cache; otherwise the transaction's events are read once to collect
-     * the metadata from which the undone events are resolved.
+     * every position without reading the cache; otherwise the undone events are resolved from the metadata
+     * that the cache keeps for the transaction, or that is collected from a first read of its events when the
+     * cache keeps none.
      *
      * @param cache the transaction cache, should not be {@code null}
      * @param transaction the transaction, should not be {@code null}
@@ -99,26 +101,25 @@ public final class PartialRollbackFilter implements IntPredicate {
             return ACCEPT_ALL;
         }
 
-        // The caches do not keep the events' metadata yet, so it is collected from a first read of the
-        // transaction and held only while the transaction commits. Once a cache maintains the metadata
-        // as events are added, it can be taken from the cache and this read goes away. Until then, caches
-        // that serialize events, such as Ehcache and Infinispan, unmarshal the events of a transaction with
-        // rollback events twice at commit, here and again when they are dispatched; only the undone events,
-        // which are not dispatched, are unmarshalled once.
-        final EventMetadataColumns metadata = new EventMetadataColumns(cache.getTransactionEventCount(transaction));
-        final Map<Integer, LogMinerEvent> rollbackEvents = new HashMap<>();
-        cache.forEachEvent(transaction, event -> {
-            final int id = metadata.append(event);
-            if (event.isRollbackFlag()) {
-                rollbackEvents.put(id, event);
-            }
-            return true;
-        });
+        EventMetadataColumns metadata = cache.getEventMetadata(transaction);
+        if (metadata == null) {
+            // Caches that do not keep the events' metadata, such as Ehcache and Infinispan, have it collected from
+            // a first read of the transaction, held only while the transaction commits. Such caches serialize their
+            // events, so the events of a transaction with rollback events are unmarshalled twice at commit, here and
+            // again when they are dispatched; only the undone events, which are not dispatched, are unmarshalled once.
+            final int count = cache.getTransactionEventCount(transaction);
+            final EventMetadataColumns collected = new EventMetadataColumns(new TableDictionary(), count, count);
+            cache.forEachEvent(transaction, event -> {
+                collected.append(event);
+                return true;
+            });
+            metadata = collected;
+        }
 
-        final PartialRollbackFilter filter = new PartialRollbackFilter(transaction.getTransactionId(), metadata);
+        final PartialRollbackFilter filter = new PartialRollbackFilter(transaction.getTransactionId(), metadata,
+                position -> cache.getTransactionEvent(transaction, position));
         for (int id = 0; id < metadata.count(); id++) {
             if (metadata.isRollback(id)) {
-                filter.marker = rollbackEvents.get(id);
                 filter.skipRolledBackRange(id);
             }
         }
@@ -144,6 +145,7 @@ public final class PartialRollbackFilter implements IntPredicate {
      */
     private void skipRolledBackRange(int markerId) {
         rollbackEvent = markerId;
+        marker = null;
         rollbackType = tx.eventType(markerId);
         end = markerId;
         cursor = previousLive(markerId);
@@ -400,26 +402,33 @@ public final class PartialRollbackFilter implements IntPredicate {
     }
 
     private void logCannotApplyRollbackToSavepointWarning(String fieldName, Object fieldValue) {
-        Loggings.logWarningAndTraceRecord(LOGGER, marker,
+        Loggings.logWarningAndTraceRecord(LOGGER, marker(),
                 "Cannot apply the undo change in transaction '{}' with SCN '{}' on table '{}' by row-id '{}' since the preceding event in the transaction cache has a different {} '{}'. Manual investigation is required.",
-                transactionId, marker.getScn(), marker.getTableId(), marker.getRowIdAsString(), fieldName, fieldValue);
+                transactionId, marker().getScn(), marker().getTableId(), marker().getRowIdAsString(), fieldName, fieldValue);
     }
 
     private void logCannotApplyRollbackToSavepointWarning(EventType rolledBackType) {
-        Loggings.logWarningAndTraceRecord(LOGGER, marker,
+        Loggings.logWarningAndTraceRecord(LOGGER, marker(),
                 "Cannot apply the undo change in transaction '{}' with SCN '{}' on table '{}' by row-id '{}' since '{}' was not expected before '{}'. Manual investigation is required.",
-                transactionId, marker.getScn(), marker.getTableId(), marker.getRowIdAsString(), rolledBackType, marker.getEventType());
+                transactionId, marker().getScn(), marker().getTableId(), marker().getRowIdAsString(), rolledBackType, marker().getEventType());
     }
 
     private void logUnexpectedEventBeforeRollbackWarning(String fieldName, Object fieldValue) {
-        Loggings.logWarningAndTraceRecord(LOGGER, marker,
+        Loggings.logWarningAndTraceRecord(LOGGER, marker(),
                 "An event with an unexpected {} '{}' is followed by the rollback event in transaction '{}' with SCN '{}' on table '{}' by row-id '{}'. Please enable 'log.mining.include.internal.events'.",
-                fieldName, fieldValue, transactionId, marker.getScn(), marker.getTableId(), marker.getRowIdAsString());
+                fieldName, fieldValue, transactionId, marker().getScn(), marker().getTableId(), marker().getRowIdAsString());
     }
 
     private void logUnexpectedEventWithEmptyRowIdWarning(String fieldName, Object fieldValue) {
-        Loggings.logWarningAndTraceRecord(LOGGER, marker,
+        Loggings.logWarningAndTraceRecord(LOGGER, marker(),
                 "An event with an empty ROW_ID and an unexpected {} '{}' was detected while applying the undo change in transaction '{}' with SCN '{}' on table '{}' by row-id '{}'. Please enable 'log.mining.include.internal.events'.",
-                fieldName, fieldValue, transactionId, marker.getScn(), marker.getTableId(), marker.getRowIdAsString());
+                fieldName, fieldValue, transactionId, marker().getScn(), marker().getTableId(), marker().getRowIdAsString());
+    }
+
+    private LogMinerEvent marker() {
+        if (marker == null) {
+            marker = eventLoader.apply(rollbackEvent);
+        }
+        return marker;
     }
 }

@@ -49,6 +49,11 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
     }
 
     @Override
+    public EventMetadataColumns getEventMetadata(T transaction) {
+        return null;
+    }
+
+    @Override
     public void removeTransactionEvents(T transaction) {
         transactionsWithRollbacks.remove(transaction.getTransactionId());
     }
@@ -103,14 +108,5 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
             return scnComparison;
         }
         return first.getChangeTime().compareTo(second.getChangeTime());
-    }
-
-    /**
-     * An event record used to map event-id and event.
-     *
-     * @param eventId the event's unique identifier
-     * @param event the event object
-     */
-    public record LogMinerEventEntry(int eventId, LogMinerEvent event) {
     }
 }

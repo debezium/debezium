@@ -134,6 +134,24 @@ public interface LogMinerTransactionCache<T extends Transaction> {
     void forEachEventFiltered(T transaction, IntPredicate positionFilter, InterruptiblePredicate<LogMinerEvent> predicate) throws InterruptedException;
 
     /**
+     * Reads one event of a transaction.
+     *
+     * @param transaction the transaction, should not be {@code null}
+     * @param eventKey the event key, which is the event's insertion position
+     * @return the event, or {@code null} if the transaction has no event with the key
+     */
+    LogMinerEvent getTransactionEvent(T transaction, int eventKey);
+
+    /**
+     * Returns the metadata of the transaction's events that the cache keeps as events are added, which
+     * {@link PartialRollbackFilter} resolves the undone events from.
+     *
+     * @param transaction the transaction, should not be {@code null}
+     * @return the metadata, or {@code null} if the cache keeps none
+     */
+    EventMetadataColumns getEventMetadata(T transaction);
+
+    /**
      * Add a transaction event to the cache.
      *
      * @param transaction the transaction, should not be {@code null}
