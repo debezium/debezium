@@ -27,20 +27,22 @@ public class LogMinerEvent {
     private final long transactionSequence;
 
     public LogMinerEvent(LogMinerEventRow row) {
-        this(row.getEventType(), row.getScn(), row.getTableId(), row.getRowId(), row.getRsId(), row.getChangeTime(),
+        this(row.getEventType(), row.getScn(), row.getTableId(), RowIdCodec.encode(row.getRowId()), row.getRsId(), row.getChangeTime().toEpochMilli(),
                 row.getTransactionSequence() == null ? 0L : row.getTransactionSequence());
     }
 
     /**
-     * Creates an event from its stored values, when a {@link LogMinerRedoEvent} is read back from a buffer.
+     * Creates an event from its stored values, when a {@link LogMinerRedoEvent} is read back from a buffer, with the row id
+     * in its packed form and the change time in epoch milliseconds as the event holds them.
      */
-    protected LogMinerEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime, long transactionSequence) {
+    protected LogMinerEvent(EventType eventType, Scn scn, TableId tableId, RowIdCodec.Packed rowId, String rsId, long changeTime,
+                            long transactionSequence) {
         this.eventType = eventType;
         this.scn = scn;
         this.tableId = tableId;
-        this.rowId = RowIdCodec.encode(rowId);
+        this.rowId = rowId;
         this.rsId = rsId;
-        this.changeTime = changeTime.toEpochMilli();
+        this.changeTime = changeTime;
         this.transactionSequence = transactionSequence;
     }
 
