@@ -118,6 +118,11 @@ public class InfinispanLogMinerTransactionCache extends AbstractLogMinerTransact
     }
 
     @Override
+    public LogMinerEvent getTransactionEvent(InfinispanTransaction transaction, int eventKey) {
+        return eventCache.get(transaction.getEventId(eventKey));
+    }
+
+    @Override
     public InfinispanTransaction getAndRemoveTransaction(String transactionId) {
         // Intentionally blocking
         return transactionCache.remove(transactionId);
