@@ -6,7 +6,7 @@
 package io.debezium.connector.oracle;
 
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_ARCHIVE_LOG_ONLY_MODE;
-import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS;
+import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_TYPE;
 import static io.debezium.connector.oracle.OracleConnectorConfig.SIGNAL_DATA_COLLECTION;
 import static io.debezium.connector.oracle.OracleConnectorConfig.validateEhCacheGlobalConfigField;
@@ -338,7 +338,7 @@ public class OracleConnectorConfigTest {
     @FixFor("DBZ-8886")
     public void shouldReturnDefaultValueForInvalidLogMiningBufferWhenValidateLogMiningInfinispanCache() {
         Configuration configuration = Configuration.create()
-                .with(LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS.name(), "aValue")
+                .with(LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS.name(), "aValue")
                 .with(LOG_MINING_BUFFER_TYPE.name(), "null")
                 .build();
 
@@ -374,7 +374,7 @@ public class OracleConnectorConfigTest {
     @FixFor("DBZ-8886")
     public void shouldReturnValidValueForLogMiningBufferWhenValidateLogMiningBufferType() {
         final Configuration configuration = Configuration.create()
-                .with(LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS.name(), "A_CORRECT_VALUE")
+                .with(LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS.name(), "A_CORRECT_VALUE")
                 .with(LOG_MINING_BUFFER_TYPE.name(), "infinispan_embedded")
                 .build();
 
