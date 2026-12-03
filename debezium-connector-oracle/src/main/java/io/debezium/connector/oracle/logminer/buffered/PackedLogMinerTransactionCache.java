@@ -3,7 +3,7 @@
  *
  * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
  */
-package io.debezium.connector.oracle.logminer.buffered.packed;
+package io.debezium.connector.oracle.logminer.buffered;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -15,11 +15,9 @@ import java.util.function.Function;
 import java.util.function.IntPredicate;
 import java.util.stream.Stream;
 
-import io.debezium.connector.oracle.logminer.buffered.AbstractLogMinerTransactionCache;
-import io.debezium.connector.oracle.logminer.buffered.EventMetadataColumns;
-import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
-import io.debezium.connector.oracle.logminer.buffered.TableDictionary;
-import io.debezium.connector.oracle.logminer.buffered.Transaction;
+import io.debezium.connector.oracle.logminer.buffered.packed.ChunkStore;
+import io.debezium.connector.oracle.logminer.buffered.packed.PackedTransactionCache;
+import io.debezium.connector.oracle.logminer.buffered.packed.TableDictionary;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 
@@ -27,24 +25,20 @@ import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
  * A {@link LogMinerTransactionCache} that keeps transactions and the per-event arrays of their events on the
  * JVM heap, and the sealed payload chunks of the events in a {@link ChunkStore}.
  * <p>
- * The events of a transaction are kept in a {@link PackedTransaction}: primitive arrays for the fields the
- * partial rollback filter reads, and shared, optionally compressed, chunks for the rest, instead of an object
- * per event. An event's key is its position in the transaction.
+ * The events of a transaction are kept by a {@link PackedTransactionCache} in the {@link OracleEventFormat}:
+ * primitive arrays for the fields the partial rollback filter reads, and shared, optionally compressed, chunks
+ * for the rest, instead of an object per event. An event's key is its position in the transaction.
  *
  * @author Chris Cranford
  */
 public class PackedLogMinerTransactionCache extends AbstractLogMinerTransactionCache {
 
     private final Map<String, Transaction> transactionsByTransactionId = new HashMap<>();
-    private final Map<String, PackedTransaction> eventsByTransactionId = new HashMap<>();
+    private final PackedTransactionCache<LogMinerRedoEvent, OracleEventFormat> events;
 
-    // Shared by the packed transactions of the cache
+    // Shared by the event formats of the cache's transactions
     private final TableDictionary tables = new TableDictionary();
     private final OraclePayloadCodec codec = new OraclePayloadCodec();
-    private final ChunkStore store;
-    private final int chunkSize;
-    private final int growthMax;
-    private final ChunkCompressor compressor;
 
     /**
      * Creates the packed transaction cache.
@@ -55,10 +49,7 @@ public class PackedLogMinerTransactionCache extends AbstractLogMinerTransactionC
      * @param compression whether a payload chunk is compressed when it is sealed
      */
     public PackedLogMinerTransactionCache(ChunkStore store, int chunkSize, int growthMax, boolean compression) {
-        this.store = store;
-        this.chunkSize = chunkSize;
-        this.growthMax = growthMax;
-        this.compressor = compression ? ChunkCompressor.lz4() : null;
+        this.events = new PackedTransactionCache<>(store, chunkSize, growthMax, compression);
     }
 
     @Override
@@ -104,8 +95,8 @@ public class PackedLogMinerTransactionCache extends AbstractLogMinerTransactionC
     @Override
     public void eventKeys(Consumer<Stream<String>> consumer) {
         final List<String> keys = new ArrayList<>();
-        eventsByTransactionId.forEach((transactionId, events) -> {
-            for (int id = 0; id < events.count(); id++) {
+        events.forEachTransaction((transactionId, count) -> {
+            for (int id = 0; id < count; id++) {
                 keys.add(transactionId + "-" + id);
             }
         });
@@ -120,10 +111,7 @@ public class PackedLogMinerTransactionCache extends AbstractLogMinerTransactionC
     @Override
     public void forEachEventFiltered(Transaction transaction, IntPredicate positionFilter, InterruptiblePredicate<LogMinerEvent> predicate)
             throws InterruptedException {
-        final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
-        if (events != null) {
-            events.forEach(positionFilter, predicate);
-        }
+        events.forEach(transaction.getTransactionId(), positionFilter, predicate::test);
     }
 
     @Override
@@ -133,61 +121,54 @@ public class PackedLogMinerTransactionCache extends AbstractLogMinerTransactionC
 
     @Override
     public LogMinerEvent getTransactionEvent(Transaction transaction, int eventKey) {
-        final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
-        return events == null || eventKey >= events.count() ? null : events.get(eventKey);
+        return events.get(transaction.getTransactionId(), eventKey);
     }
 
     @Override
     public EventMetadataColumns getEventMetadata(Transaction transaction) {
-        final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
-        return events == null ? null : events.metadata();
+        final OracleEventFormat format = events.format(transaction.getTransactionId());
+        return format == null ? null : format.metadata();
     }
 
     @Override
     public void addTransactionEvent(Transaction transaction, int eventKey, LogMinerEvent event) {
-        final PackedTransaction events = eventsByTransactionId.computeIfAbsent(transaction.getTransactionId(),
-                id -> new PackedTransaction(id, transaction.getStartScn(), tables, codec, store, chunkSize, growthMax, compressor));
-        if (eventKey < events.count()) {
+        final int count = events.count(transaction.getTransactionId());
+        if (eventKey < count) {
             // Already stored, as containsTransactionEvent reports by position
             return;
         }
-        if (eventKey > events.count()) {
+        if (eventKey > count) {
             throw new IllegalArgumentException("Event key " + eventKey + " is not the next position of transaction " + transaction.getTransactionId());
         }
         super.addTransactionEvent(transaction, eventKey, event);
-        events.append((LogMinerRedoEvent) event);
+        events.append(transaction.getTransactionId(),
+                () -> new OracleEventFormat(transaction.getStartScn(), tables, codec, events.getGrowthMax()),
+                (LogMinerRedoEvent) event);
         transactionEvents++;
     }
 
     @Override
     public void removeTransactionEvents(Transaction transaction) {
         super.removeTransactionEvents(transaction);
-        final PackedTransaction events = eventsByTransactionId.remove(transaction.getTransactionId());
-        if (events != null) {
-            transactionEvents -= events.count();
-            events.release();
-        }
+        transactionEvents -= events.remove(transaction.getTransactionId());
     }
 
     @Override
     public boolean containsTransactionEvent(Transaction transaction, int eventKey) {
         // Positions are never reused, so an event is present when its position was assigned
-        final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
-        return events != null && events.count() > eventKey;
+        return events.count(transaction.getTransactionId()) > eventKey;
     }
 
     @Override
     public int getTransactionEventCount(Transaction transaction) {
-        final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
-        return events == null ? 0 : events.count();
+        return events.count(transaction.getTransactionId());
     }
 
     @Override
     public void clear() {
         super.clear();
         transactionsByTransactionId.clear();
-        eventsByTransactionId.clear();
-        store.clear();
+        events.clear();
         tables.clear();
         transactionEvents = 0;
     }
