@@ -8,7 +8,6 @@ package io.debezium.connector.oracle.logminer.parser;
 import java.util.Arrays;
 import java.util.Objects;
 
-import io.debezium.connector.oracle.logminer.buffered.infinispan.marshalling.VisibleForMarshalling;
 import io.debezium.connector.oracle.logminer.events.EventType;
 
 /**
@@ -22,15 +21,6 @@ public class LogMinerDmlEntryImpl implements LogMinerDmlEntry {
     private final Object[] oldValues;
     private String objectOwner;
     private String objectName;
-
-    @VisibleForMarshalling
-    public LogMinerDmlEntryImpl(int eventType, Object[] newValues, Object[] oldValues, String owner, String name) {
-        this.eventType = EventType.from(eventType);
-        this.newValues = newValues;
-        this.oldValues = oldValues;
-        this.objectOwner = owner;
-        this.objectName = name;
-    }
 
     private LogMinerDmlEntryImpl(EventType eventType, Object[] newValues, Object[] oldValues) {
         this.eventType = eventType;

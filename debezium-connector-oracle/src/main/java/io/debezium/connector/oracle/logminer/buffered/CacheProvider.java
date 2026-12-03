@@ -11,11 +11,6 @@ package io.debezium.connector.oracle.logminer.buffered;
 public interface CacheProvider<T extends Transaction> extends AutoCloseable {
 
     /**
-     * The name for the transaction cache
-     */
-    String TRANSACTIONS_CACHE_NAME = "transactions";
-
-    /**
      * The name for the recently processed transactions cache
      */
     String PROCESSED_TRANSACTIONS_CACHE_NAME = "processed-transactions";
