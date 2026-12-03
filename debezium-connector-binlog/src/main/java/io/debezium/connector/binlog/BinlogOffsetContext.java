@@ -111,8 +111,10 @@ public class BinlogOffsetContext<T extends BinlogSourceInfo> extends CommonOffse
         this.restartRowsToSkip = restartRowsToSkip;
     }
 
-    // A resumed stream can replay ROTATE, format and GTID events before returning to the saved row.
-    // Keep reporting its durable coordinates while rebuilding the live transaction state from those events.
+    // Events replayed before BEGIN can change the live position and counters.
+    // BEGIN resets the event and row counters, and skipped events still advance
+    // the event counter. Keep reporting the saved offset until replay catches up
+    // so heartbeats persist the original resume point throughout replay.
     void beginReplay() {
         if (restartEventsToSkip != 0 || restartRowsToSkip != 0) {
             replayPosition = restartPosition();
