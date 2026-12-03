@@ -27,6 +27,30 @@ import io.debezium.util.Loggings;
  * undone; the events from the matched change up to the run of rollback rows that ends at the visited one are
  * marked. Because the undo is resolved at commit time rather than as each rollback row is read, nothing is ever
  * removed from an open transaction.
+ * <p>
+ * The walks rely on how statements are laid out in the buffer. An {@code INSERT} or {@code UPDATE} with LOB or
+ * XML columns is stored as the following events, in order, each step being optional except the last:
+ * <ol>
+ * <li>an {@code INSERT} or {@code UPDATE} with an empty row id, holding the regular column values and the
+ * initial LOB and XML values;</li>
+ * <li>one group per out-of-line LOB value, with an empty row id: a {@code SELECT_LOB_LOCATOR} followed by one or
+ * more {@code LOB_WRITE}, or an {@code EXTENDED_STRING_BEGIN} followed by one or more {@code EXTENDED_STRING_WRITE};
+ * the closing {@code LOB_TRIM} and {@code EXTENDED_STRING_END} are not stored;</li>
+ * <li>one group per out-of-line XML value, with an empty row id: {@code XML_BEGIN}, one or more {@code XML_WRITE}
+ * and {@code XML_END};</li>
+ * <li>a final event with the real row id: an {@code UPDATE} holding the inline LOB and XML values, or an
+ * {@code INTERNAL} event with a sequence greater than one.</li>
+ * </ol>
+ * The {@code INSERT}, {@code UPDATE}, {@code SELECT_LOB_LOCATOR} and {@code EXTENDED_STRING_BEGIN} events of one
+ * statement share the same rs id. When a statement writes out-of-line LOB and XML values together, its final
+ * {@code INTERNAL} event has a sequence of one; when it updates only XML values, its first {@code XML_BEGIN} has a
+ * sequence greater than one.
+ * <p>
+ * A {@code DBMS_LOB} procedure is stored as a {@code SELECT_LOB_LOCATOR} with the real row id, then one or more
+ * {@code LOB_WRITE} or {@code LOB_ERASE} with the real or an empty row id ({@code LOB_TRIM} is not stored), then an
+ * {@code INTERNAL} marker row with the real row id and the table, followed by the {@code INTERNAL} row-piece update
+ * with the real row id and no table. With {@code lob.enabled=false} both {@code INTERNAL} rows are stored and are
+ * the only trace of the procedure; otherwise only the marker row is stored.
  *
  * @author Chris Cranford
  */
@@ -43,6 +67,15 @@ public final class PartialRollbackFilter implements IntPredicate {
 
     // The rollback row being resolved, used by the warnings
     private LogMinerEvent marker;
+
+    // The walk of the rollback row being resolved, reset for each rollback row
+    private int rollbackEvent;
+    private EventType rollbackType;
+    private int end;
+    private int cursor;
+    private int rolledBackEntry;
+    private int lobStartEntry;
+    private boolean lobStmt;
 
     private PartialRollbackFilter(String transactionId, EventMetadataColumns metadata) {
         this.transactionId = transactionId;
@@ -110,34 +143,26 @@ public final class PartialRollbackFilter implements IntPredicate {
      * excluding, the first rollback row of the run that ends at it.
      */
     private void skipRolledBackRange(int markerId) {
-        // INSERT/UPDATE statements containing LOB/XML columns are stored in the cache as a sequence:
-        // 1. (optional) INSERT or UPDATE with an empty ROW_ID, containing regular column values and initial LOB/XML column values
-        // 2. (optional) LOB operation groups with an empty ROW_ID, one group per out-of-line LOB value:
-        // 2.1. SELECT_LOB_LOCATOR + one or more LOB_WRITE (optional LOB_TRIM is not stored) or
-        // 2.2. EXTENDED_STRING_BEGIN + one or more EXTENDED_STRING_WRITE (EXTENDED_STRING_END is not stored)
-        // 3. (optional) XML operation groups with an empty ROW_ID, one group per out-of-line XML value:
-        // 3.1. XML_BEGIN + one or more XML_WRITE + XML_END
-        // 4. Final operation with a real ROW_ID: UPDATE containing inline LOB/XML values or INTERNAL with SEQUENCE# > 1
-        //
-        // INSERT, UPDATE, SELECT_LOB_LOCATOR and EXTENDED_STRING_BEGIN of the same statement share the same RS_ID.
-        //
-        // When out-of-line LOB and XML values are inserted/updated in one statement, the final INTERNAL event has SEQUENCE# = 1.
-        // When XML values are updated without others in a statement, the first XML_BEGIN event has SEQUENCE# > 1.
-        //
-        // DBMS_LOB procedures are stored in the cache as:
-        // 1. SELECT_LOB_LOCATOR with a real ROW_ID
-        // 2. one or more LOB_WRITE/LOB_ERASE (LOB_TRIM is not stored) with a real or empty ROW_ID
-        // 3. INTERNAL marker row with a real ROW_ID and the table, followed by the INTERNAL row-piece update
-        // with a real ROW_ID and no table; with lob.enabled=false both are stored, and they are the only
-        // trace of the procedure, otherwise only the marker row is stored
-        final int rollbackEvent = markerId;
-        final EventType rollbackType = tx.eventType(rollbackEvent);
-        int end = rollbackEvent;
-        int cursor = previousLive(rollbackEvent);
-        int rolledBackEntry = NONE;
-        int lobStartEntry = NONE;
-        boolean lobStmt = false;
+        rollbackEvent = markerId;
+        rollbackType = tx.eventType(markerId);
+        end = markerId;
+        cursor = previousLive(markerId);
+        rolledBackEntry = NONE;
+        lobStartEntry = NONE;
+        lobStmt = false;
 
+        if (findChangeOfRow() && extendOverStatement()) {
+            skipRolledBackStatement();
+        }
+    }
+
+    /**
+     * Steps back from the rollback row, over the rollback rows directly before it, to the change it undoes:
+     * an event of the same row, or one with an empty row id that starts the statement.
+     *
+     * @return {@code true} if the walk goes on over the rest of the statement, {@code false} if it is resolved
+     */
+    private boolean findChangeOfRow() {
         while (cursor >= 0) {
             final int entry = cursor;
             cursor = previousLive(cursor);
@@ -147,91 +172,123 @@ public final class PartialRollbackFilter implements IntPredicate {
                 end = entry;
                 continue;
             }
-            else if (tx.tableId(entry) != null && !tx.sameTable(entry, rollbackEvent)) {
+            else if (isOtherTable(entry)) {
                 logCannotApplyRollbackToSavepointWarning("TABLE_NAME", tx.tableId(entry));
-                return;
+                return false;
             }
             else if (tx.sameRowId(entry, rollbackEvent)) {
-                if (eventType == EventType.INSERT && rollbackType == EventType.DELETE) {
+                if (isInverse(eventType, rollbackType)) {
                     skipped.set(entry, end);
-                    return;
-                }
-                else if (eventType == EventType.DELETE && rollbackType == EventType.INSERT) {
-                    skipped.set(entry, end);
-                    return;
+                    return false;
                 }
                 else if (eventType == EventType.SELECT_LOB_LOCATOR && rollbackType == EventType.UPDATE) {
                     logUnexpectedEventBeforeRollbackWarning("OPERATION", eventType);
                     skipped.set(entry, end);
-                    return;
+                    return false;
                 }
-                else if ((eventType == EventType.LOB_WRITE || eventType == EventType.LOB_TRIM || eventType == EventType.LOB_ERASE)
-                        && rollbackType == EventType.UPDATE) {
+                else if (isLobOperation(eventType) && rollbackType == EventType.UPDATE) {
                     logUnexpectedEventBeforeRollbackWarning("OPERATION", eventType);
                     lobStmt = true;
-                    break;
+                    return true;
                 }
                 else if ((eventType == EventType.UPDATE || eventType == EventType.INTERNAL)
                         && (rollbackType == EventType.DELETE || rollbackType == EventType.UPDATE)) {
                     rolledBackEntry = entry;
                     lobStmt = eventType == EventType.INTERNAL && rollbackType == EventType.UPDATE;
-                    break;
+                    return true;
                 }
                 logCannotApplyRollbackToSavepointWarning(eventType);
-                return;
+                return false;
             }
             else if (tx.hasEmptyRowId(entry)) {
                 logUnexpectedEventBeforeRollbackWarning("ROW_ID", tx.rowIdAsString(entry));
                 if (eventType == EventType.INSERT) {
                     if (rollbackType == EventType.DELETE) {
                         skipped.set(entry, end);
-                        return;
+                        return false;
                     }
                     logCannotApplyRollbackToSavepointWarning(eventType);
-                    return;
+                    return false;
                 }
                 else if (eventType == EventType.UPDATE) {
                     if (rollbackType == EventType.UPDATE) {
                         skipped.set(entry, end);
-                        return;
+                        return false;
                     }
                     logCannotApplyRollbackToSavepointWarning(eventType);
-                    return;
+                    return false;
                 }
-                else if (eventType == EventType.LOB_WRITE || eventType == EventType.LOB_TRIM || eventType == EventType.LOB_ERASE) {
+                else if (isLobOperation(eventType)) {
                     lobStmt = true;
                 }
-                break;
+                return true;
             }
             else if (eventType == EventType.INSERT && rollbackType == EventType.DELETE) {
-                final int row = findRowOfMultiRowInsert(entry, rollbackEvent);
+                final int row = findRowOfMultiRowInsert(entry);
                 if (row != NONE) {
                     skipped.set(row);
-                    return;
+                    return false;
                 }
             }
             logCannotApplyRollbackToSavepointWarning("ROW_ID", tx.rowIdAsString(entry));
-            return;
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Finds the row the rollback row reverts among the rows of a multi-row insert.
+     * <p>
+     * An INSERT of several rows in one statement, such as an array insert or an insert from a subquery, is a single
+     * redo record, so its rows share an RS_ID. Rolling it back to a savepoint is a single undo record too, whose
+     * DELETE rows come in the order the rows were inserted rather than in reverse. The row a rollback row reverts is
+     * then not the event directly before it, but one of the rows of the same statement further back.
+     *
+     * @param last the position of the last row of the statement, the event directly before the rollback rows
+     * @return the position of the reverted row, or {@link #NONE} if it is not a row of the statement
+     */
+    private int findRowOfMultiRowInsert(int last) {
+        if (tx.rsId(last) == null) {
+            return NONE;
         }
 
+        for (int entry = previousLive(last); entry >= 0; entry = previousLive(entry)) {
+            if (tx.isRollback(entry) || tx.eventType(entry) != EventType.INSERT || !tx.sameRsId(entry, last) || !tx.sameTable(entry, rollbackEvent)) {
+                return NONE;
+            }
+
+            if (tx.sameRowId(entry, rollbackEvent)) {
+                // Only this row is reverted, the rows inserted after it are reverted by the rollback rows that follow
+                return entry;
+            }
+        }
+        return NONE;
+    }
+
+    /**
+     * Steps back over the LOB, extended string and XML groups of the statement whose last event was found.
+     *
+     * @return {@code true} if the statement's first event is to be checked, {@code false} if it is resolved
+     */
+    private boolean extendOverStatement() {
         while (cursor >= 0) {
             final int entry = cursor;
             cursor = previousLive(cursor);
 
             final EventType eventType = tx.eventType(entry);
-            if (tx.tableId(entry) != null && !tx.sameTable(entry, rollbackEvent)) {
+            if (isOtherTable(entry)) {
                 logUnexpectedEventWithEmptyRowIdWarning("TABLE_NAME", tx.tableId(entry));
-                break;
+                return true;
             }
 
             if (lobStmt) {
                 if (eventType == EventType.SELECT_LOB_LOCATOR) {
                     if (tx.sameRowId(entry, rollbackEvent)) {
                         skipped.set(entry, end);
-                        return;
+                        return false;
                     }
                 }
-                else if (eventType == EventType.LOB_WRITE || eventType == EventType.LOB_TRIM || eventType == EventType.LOB_ERASE) {
+                else if (isLobOperation(eventType)) {
                     if (tx.sameRowId(entry, rollbackEvent) || tx.hasEmptyRowId(entry)) {
                         continue;
                     }
@@ -249,43 +306,43 @@ public final class PartialRollbackFilter implements IntPredicate {
                 else if (rolledBackEntry != NONE
                         && tx.eventType(rolledBackEntry) == EventType.INTERNAL
                         && tx.tableId(rolledBackEntry) != null) {
-                    break;
+                    return true;
                 }
                 lobStmt = false;
             }
 
             if (!tx.hasEmptyRowId(entry)) {
-                break;
+                return true;
             }
 
             if (eventType == EventType.INSERT || eventType == EventType.UPDATE) {
                 if (lobStartEntry != NONE && !tx.sameRsId(lobStartEntry, entry)) {
                     logUnexpectedEventWithEmptyRowIdWarning("RS_ID", tx.rsId(entry));
-                    break;
+                    return true;
                 }
                 else if (eventType == EventType.INSERT && rollbackType == EventType.DELETE) {
                     skipped.set(entry, end);
-                    return;
+                    return false;
                 }
                 else if (eventType == EventType.UPDATE && rollbackType == EventType.UPDATE) {
                     skipped.set(entry, end);
-                    return;
+                    return false;
                 }
                 lobStartEntry = NONE;
                 logUnexpectedEventWithEmptyRowIdWarning("OPERATION", eventType);
-                break;
+                return true;
             }
             else if (eventType == EventType.SELECT_LOB_LOCATOR || eventType == EventType.EXTENDED_STRING_BEGIN) {
                 if (lobStartEntry != NONE && !tx.sameRsId(lobStartEntry, entry)) {
                     logUnexpectedEventWithEmptyRowIdWarning("RS_ID", tx.rsId(entry));
-                    break;
+                    return true;
                 }
                 lobStartEntry = entry;
             }
             else if (eventType == EventType.XML_BEGIN) {
                 if (lobStartEntry != NONE) {
                     logUnexpectedEventWithEmptyRowIdWarning("OPERATION", eventType);
-                    break;
+                    return true;
                 }
                 rolledBackEntry = entry;
             }
@@ -294,10 +351,16 @@ public final class PartialRollbackFilter implements IntPredicate {
                     && rolledBackEntry != NONE
                     && tx.eventType(rolledBackEntry) == EventType.XML_BEGIN
                     && tx.sequence(rolledBackEntry) > 1) {
-                break;
+                return true;
             }
         }
+        return true;
+    }
 
+    /**
+     * Marks the statement found by the walk, unless its first event cannot be undone by the rollback row's operation.
+     */
+    private void skipRolledBackStatement() {
         if (lobStartEntry != NONE) {
             rolledBackEntry = lobStartEntry;
         }
@@ -317,33 +380,23 @@ public final class PartialRollbackFilter implements IntPredicate {
     }
 
     /**
-     * Finds the row an undo row reverts among the rows of a multi-row insert.
-     * <p>
-     * An INSERT of several rows in one statement, such as an array insert or an insert from a subquery, is a single
-     * redo record, so its rows share an RS_ID. Rolling it back to a savepoint is a single undo record too, whose
-     * DELETE rows come in the order the rows were inserted rather than in reverse. The row an undo row reverts is
-     * then not the event directly before it, but one of the rows of the same statement further back.
-     *
-     * @param last the position of the last row of the statement, the event directly before the undo rows
-     * @param rollbackEvent the position of the undo row
-     * @return the position of the reverted row, or {@link #NONE} if it is not a row of the statement
+     * @return whether the event is of another table than the rollback row; an event without a table, such as the
+     *         row-piece update of an out-of-line LOB statement, is of no other table
      */
-    private int findRowOfMultiRowInsert(int last, int rollbackEvent) {
-        if (tx.rsId(last) == null) {
-            return NONE;
-        }
+    private boolean isOtherTable(int entry) {
+        return tx.tableId(entry) != null && !tx.sameTable(entry, rollbackEvent);
+    }
 
-        for (int entry = previousLive(last); entry >= 0; entry = previousLive(entry)) {
-            if (tx.isRollback(entry) || tx.eventType(entry) != EventType.INSERT || !tx.sameRsId(entry, last) || !tx.sameTable(entry, rollbackEvent)) {
-                return NONE;
-            }
+    /**
+     * @return whether a rollback row of {@code rollbackType} undoes a change of {@code eventType} by itself
+     */
+    private static boolean isInverse(EventType eventType, EventType rollbackType) {
+        return (eventType == EventType.INSERT && rollbackType == EventType.DELETE)
+                || (eventType == EventType.DELETE && rollbackType == EventType.INSERT);
+    }
 
-            if (tx.sameRowId(entry, rollbackEvent)) {
-                // Only this row is reverted, the rows inserted after it are reverted by the undo rows that follow
-                return entry;
-            }
-        }
-        return NONE;
+    private static boolean isLobOperation(EventType eventType) {
+        return eventType == EventType.LOB_WRITE || eventType == EventType.LOB_TRIM || eventType == EventType.LOB_ERASE;
     }
 
     private void logCannotApplyRollbackToSavepointWarning(String fieldName, Object fieldValue) {
