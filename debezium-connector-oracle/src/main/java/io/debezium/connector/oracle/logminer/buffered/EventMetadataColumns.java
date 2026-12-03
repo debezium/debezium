@@ -10,6 +10,8 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
+import io.debezium.connector.oracle.logminer.buffered.packed.PackedTransaction;
+import io.debezium.connector.oracle.logminer.buffered.packed.TableDictionary;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.RowIdCodec;
@@ -69,14 +71,6 @@ public final class EventMetadataColumns {
     }
 
     /**
-     * The capacity to grow to for {@code needed} positions: doubling until the step reaches {@code growthMax},
-     * then growing by {@code growthMax} each time.
-     */
-    static int grownCapacity(int capacity, int needed, int growthMax) {
-        return Math.max(needed, capacity + Math.min(capacity, growthMax));
-    }
-
-    /**
      * Appends an event's fields.
      *
      * @param event the event, should not be {@code null}
@@ -84,7 +78,7 @@ public final class EventMetadataColumns {
      */
     public int append(LogMinerEvent event) {
         if (count == type.length) {
-            final int capacity = grownCapacity(type.length, count + 1, growthMax);
+            final int capacity = PackedTransaction.grownCapacity(type.length, count + 1, growthMax);
             type = Arrays.copyOf(type, capacity);
             rowIdHigh = Arrays.copyOf(rowIdHigh, capacity);
             rowIdLow = Arrays.copyOf(rowIdLow, capacity);

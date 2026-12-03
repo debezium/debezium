@@ -12,8 +12,8 @@ import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.logminer.buffered.AbstractCacheProvider;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
+import io.debezium.connector.oracle.logminer.buffered.PackedLogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.buffered.packed.HeapChunkStore;
-import io.debezium.connector.oracle.logminer.buffered.packed.PackedLogMinerTransactionCache;
 
 /**
  * Provides access to various transaction-focused caches to store transaction details in memory
