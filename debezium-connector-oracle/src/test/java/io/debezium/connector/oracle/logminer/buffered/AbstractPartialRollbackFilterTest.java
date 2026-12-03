@@ -22,6 +22,9 @@ import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.doc.FixFor;
 import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.relational.TableId;
+import io.debezium.util.Loggings;
+
+import ch.qos.logback.classic.Level;
 
 public abstract class AbstractPartialRollbackFilterTest {
     protected static final TableId TABLE = TableId.parse("db.schema.table");
@@ -1214,6 +1217,34 @@ public abstract class AbstractPartialRollbackFilterTest {
         assertThat(logInterceptor.containsWarnMessage("has a different TABLE_NAME '" + OTHER_TABLE + "'")).isTrue();
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
         assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void testRollbackWarningTracesTheRollbackEventWhenTraceIsEnabled() throws Exception {
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogInterceptor traceInterceptor = new LogInterceptor(Loggings.class);
+        traceInterceptor.setLoggerLevel(Loggings.class, Level.TRACE);
+        cache(new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "2", OTHER_TABLE),
+                event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), });
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
+        assertThat(traceInterceptor.containsMessage("Source of warning is record")).isTrue();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void testRollbackWarningDoesNotTraceTheRollbackEventWhenTraceIsDisabled() throws Exception {
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogInterceptor traceInterceptor = new LogInterceptor(Loggings.class);
+        traceInterceptor.setLoggerLevel(Loggings.class, Level.DEBUG);
+        cache(new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "2", OTHER_TABLE),
+                event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), });
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
+        assertThat(traceInterceptor.containsMessage("Source of warning is record")).isFalse();
     }
 
     @Test

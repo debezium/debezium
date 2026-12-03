@@ -56,6 +56,8 @@ import io.debezium.util.Loggings;
 public final class PartialRollbackFilter implements IntPredicate {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(PartialRollbackFilter.class);
+    // The logger Loggings traces the source of a warning with
+    private static final Logger RECORD_LOGGER = LoggerFactory.getLogger(Loggings.class);
 
     private static final int NONE = -1;
     private static final IntPredicate ACCEPT_ALL = position -> true;
@@ -65,7 +67,7 @@ public final class PartialRollbackFilter implements IntPredicate {
     private final IntFunction<LogMinerEvent> eventLoader;
     private final BitSet skipped;
 
-    // The rollback row being resolved, loaded from the cache only when a warning needs it
+    // The rollback row being resolved, loaded from the cache only when a warning traces it
     private LogMinerEvent marker;
 
     // The walk of the rollback row being resolved, reset for each rollback row
@@ -390,27 +392,38 @@ public final class PartialRollbackFilter implements IntPredicate {
     }
 
     private void logCannotApplyRollbackToSavepointWarning(String fieldName, Object fieldValue) {
-        Loggings.logWarningAndTraceRecord(LOGGER, marker(),
-                "Cannot apply the undo change in transaction '{}' with SCN '{}' on table '{}' by row-id '{}' since the preceding event in the transaction cache has a different {} '{}'. Manual investigation is required.",
-                transactionId, marker().getScn(), marker().getTableId(), marker().getRowIdAsString(), fieldName, fieldValue);
+        warn("Cannot apply the undo change in transaction '{}' with SCN '{}' on table '{}' by row-id '{}' since the preceding event in the transaction cache has a different {} '{}'. Manual investigation is required.",
+                transactionId, tx.scn(rollbackEvent), tx.tableId(rollbackEvent), tx.rowIdAsString(rollbackEvent), fieldName, fieldValue);
     }
 
     private void logCannotApplyRollbackToSavepointWarning(EventType rolledBackType) {
-        Loggings.logWarningAndTraceRecord(LOGGER, marker(),
-                "Cannot apply the undo change in transaction '{}' with SCN '{}' on table '{}' by row-id '{}' since '{}' was not expected before '{}'. Manual investigation is required.",
-                transactionId, marker().getScn(), marker().getTableId(), marker().getRowIdAsString(), rolledBackType, marker().getEventType());
+        warn("Cannot apply the undo change in transaction '{}' with SCN '{}' on table '{}' by row-id '{}' since '{}' was not expected before '{}'. Manual investigation is required.",
+                transactionId, tx.scn(rollbackEvent), tx.tableId(rollbackEvent), tx.rowIdAsString(rollbackEvent), rolledBackType, rollbackType);
     }
 
     private void logUnexpectedEventBeforeRollbackWarning(String fieldName, Object fieldValue) {
-        Loggings.logWarningAndTraceRecord(LOGGER, marker(),
-                "An event with an unexpected {} '{}' is followed by the rollback event in transaction '{}' with SCN '{}' on table '{}' by row-id '{}'. Please enable 'log.mining.include.internal.events'.",
-                fieldName, fieldValue, transactionId, marker().getScn(), marker().getTableId(), marker().getRowIdAsString());
+        warn("An event with an unexpected {} '{}' is followed by the rollback event in transaction '{}' with SCN '{}' on table '{}' by row-id '{}'. Please enable 'log.mining.include.internal.events'.",
+                fieldName, fieldValue, transactionId, tx.scn(rollbackEvent), tx.tableId(rollbackEvent), tx.rowIdAsString(rollbackEvent));
     }
 
     private void logUnexpectedEventWithEmptyRowIdWarning(String fieldName, Object fieldValue) {
-        Loggings.logWarningAndTraceRecord(LOGGER, marker(),
-                "An event with an empty ROW_ID and an unexpected {} '{}' was detected while applying the undo change in transaction '{}' with SCN '{}' on table '{}' by row-id '{}'. Please enable 'log.mining.include.internal.events'.",
-                fieldName, fieldValue, transactionId, marker().getScn(), marker().getTableId(), marker().getRowIdAsString());
+        warn("An event with an empty ROW_ID and an unexpected {} '{}' was detected while applying the undo change in transaction '{}' with SCN '{}' on table '{}' by row-id '{}'. Please enable 'log.mining.include.internal.events'.",
+                fieldName, fieldValue, transactionId, tx.scn(rollbackEvent), tx.tableId(rollbackEvent), tx.rowIdAsString(rollbackEvent));
+    }
+
+    /**
+     * Logs a warning about the rollback row being resolved; the row itself is only loaded from the cache when it is
+     * traced as the source of the warning.
+     */
+    private void warn(String message, Object... arguments) {
+        // Only load the rollback row when Loggings traces it, since reading it from a sealed chunk
+        // decompresses the whole chunk.
+        if (RECORD_LOGGER.isTraceEnabled()) {
+            Loggings.logWarningAndTraceRecord(LOGGER, marker(), message, arguments);
+        }
+        else {
+            LOGGER.warn(message, arguments);
+        }
     }
 
     private LogMinerEvent marker() {
