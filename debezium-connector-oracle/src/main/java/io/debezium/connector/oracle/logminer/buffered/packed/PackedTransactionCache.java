@@ -7,7 +7,6 @@ package io.debezium.connector.oracle.logminer.buffered.packed;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.function.BiConsumer;
 import java.util.function.IntPredicate;
 import java.util.function.Supplier;
 
@@ -116,13 +115,6 @@ public final class PackedTransactionCache<E, F extends EventFormat<E>> {
         }
         transaction.release();
         return transaction.count();
-    }
-
-    /**
-     * Visits the event count of every transaction.
-     */
-    public void forEachTransaction(BiConsumer<String, Integer> consumer) {
-        transactions.forEach((transactionId, transaction) -> consumer.accept(transactionId, transaction.count()));
     }
 
     /**

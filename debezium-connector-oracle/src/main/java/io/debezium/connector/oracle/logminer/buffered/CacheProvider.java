@@ -21,11 +21,6 @@ public interface CacheProvider extends AutoCloseable {
     String EVENTS_CACHE_NAME = "events";
 
     /**
-     * Displays cache statistics
-     */
-    void displayCacheStatistics();
-
-    /**
      * Get the transaction and transaction event cache.
      *
      * @return the transaction cache, never {@code null}
