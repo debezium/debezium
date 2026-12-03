@@ -23,11 +23,9 @@ import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.OracleConnectorConfig.LogMiningBufferType;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.EmbeddedInfinispanCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.infinispan.InfinispanTransaction;
-import io.debezium.connector.oracle.logminer.buffered.infinispan.InfinispanTransactionFactory;
 import io.debezium.doc.FixFor;
 
-public class EmbeddedInfinispanTransactionCacheRestartTest extends AbstractTransactionCacheRestartTest<InfinispanTransaction> {
+public class EmbeddedInfinispanTransactionCacheRestartTest extends AbstractTransactionCacheRestartTest {
 
     @Test
     @FixFor("debezium/dbz#2935")
@@ -41,13 +39,13 @@ public class EmbeddedInfinispanTransactionCacheRestartTest extends AbstractTrans
             previousRun.<String, LegacyEvent> getCache(events).put("0a000100aa000000-0", new LegacyEvent("event"));
         }
 
-        try (CacheProvider<InfinispanTransaction> provider = createCacheProvider()) {
+        try (CacheProvider provider = createCacheProvider()) {
             assertThat(provider.getTransactionCache().isEmpty()).isTrue();
         }
     }
 
     @Override
-    protected CacheProvider<InfinispanTransaction> createCacheProvider() {
+    protected CacheProvider createCacheProvider() {
         final Configuration config = Configuration.create()
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, LogMiningBufferType.INFINISPAN_EMBEDDED.getValue())
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_DROP_ON_STOP, Boolean.FALSE)
@@ -57,11 +55,6 @@ public class EmbeddedInfinispanTransactionCacheRestartTest extends AbstractTrans
                         cacheConfig(CacheProvider.PROCESSED_TRANSACTIONS_CACHE_NAME))
                 .build();
         return new EmbeddedInfinispanCacheProvider(new OracleConnectorConfig(config));
-    }
-
-    @Override
-    protected TransactionFactory<InfinispanTransaction> getTransactionFactory() {
-        return new InfinispanTransactionFactory();
     }
 
     private String cacheConfig(String cacheName) {

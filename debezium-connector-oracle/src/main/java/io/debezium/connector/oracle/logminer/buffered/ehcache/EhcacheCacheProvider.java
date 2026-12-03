@@ -49,7 +49,7 @@ import io.debezium.connector.oracle.logminer.buffered.packed.PackedLogMinerTrans
  *
  * @author Chris Cranford
  */
-public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransaction> {
+public class EhcacheCacheProvider extends AbstractCacheProvider {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EhcacheCacheProvider.class);
 
@@ -62,7 +62,7 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
 
     private final boolean dropBufferOnStop;
     private final CacheManager cacheManager;
-    private final PackedLogMinerTransactionCache<EhcacheTransaction> transactionCache;
+    private final PackedLogMinerTransactionCache transactionCache;
     private final EhcacheLogMinerCache<String, String> processedTransactionsCache;
 
     public EhcacheCacheProvider(OracleConnectorConfig connectorConfig) {
@@ -78,7 +78,7 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
     }
 
     @Override
-    public LogMinerTransactionCache<EhcacheTransaction> getTransactionCache() {
+    public LogMinerTransactionCache getTransactionCache() {
         return transactionCache;
     }
 
@@ -199,10 +199,10 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
         return cache;
     }
 
-    private PackedLogMinerTransactionCache<EhcacheTransaction> createTransactionCache(OracleConnectorConfig connectorConfig,
-                                                                                      EhcacheEvictionListener evictionListener) {
+    private PackedLogMinerTransactionCache createTransactionCache(OracleConnectorConfig connectorConfig,
+                                                                  EhcacheEvictionListener evictionListener) {
         final Cache<String, byte[]> events = getCache(EVENTS_CACHE_NAME, String.class, byte[].class, evictionListener);
-        return new PackedLogMinerTransactionCache<>(
+        return new PackedLogMinerTransactionCache(
                 new EhcacheChunkStore(events, evictionListener),
                 connectorConfig.getLogMiningBufferMemoryChunkSize(),
                 connectorConfig.getLogMiningBufferMemoryGrowthMax(),

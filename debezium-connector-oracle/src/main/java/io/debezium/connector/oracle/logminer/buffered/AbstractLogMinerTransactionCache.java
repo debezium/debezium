@@ -16,11 +16,9 @@ import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 /**
  * An abstract implementation of {@link LogMinerTransactionCache}.
  *
- * @param <T> the transaction type
- *
  * @author Chris Cranford
  */
-public abstract class AbstractLogMinerTransactionCache<T extends Transaction> implements LogMinerTransactionCache<T> {
+public abstract class AbstractLogMinerTransactionCache implements LogMinerTransactionCache {
 
     private final Set<String> abandonedTransactions = new HashSet<>();
     private final Map<String, LogMinerEvent> lastEnqueuedEventByTransactionId = new HashMap<>();
@@ -37,24 +35,24 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
     }
 
     @Override
-    public void addTransactionEvent(T transaction, int eventKey, LogMinerEvent event) {
+    public void addTransactionEvent(Transaction transaction, int eventKey, LogMinerEvent event) {
         if (event.isRollbackFlag()) {
             transactionsWithRollbacks.add(transaction.getTransactionId());
         }
     }
 
     @Override
-    public boolean hasRollbackEvents(T transaction) {
+    public boolean hasRollbackEvents(Transaction transaction) {
         return transactionsWithRollbacks.contains(transaction.getTransactionId());
     }
 
     @Override
-    public EventMetadataColumns getEventMetadata(T transaction) {
+    public EventMetadataColumns getEventMetadata(Transaction transaction) {
         return null;
     }
 
     @Override
-    public void removeTransactionEvents(T transaction) {
+    public void removeTransactionEvents(Transaction transaction) {
         transactionsWithRollbacks.remove(transaction.getTransactionId());
     }
 
@@ -64,7 +62,7 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
     }
 
     @Override
-    public void abandon(T transaction) {
+    public void abandon(Transaction transaction) {
         abandonedTransactions.add(transaction.getTransactionId());
     }
 
@@ -89,7 +87,7 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
     }
 
     @Override
-    public void resetTransactionToStart(T transaction) {
+    public void resetTransactionToStart(Transaction transaction) {
         transaction.start();
     }
 
@@ -102,7 +100,7 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
                 .map(transaction -> new ScnDetails(transaction.getStartScn(), transaction.getChangeTime())));
     }
 
-    protected int compareTransactionScnDetails(T first, T second) {
+    protected int compareTransactionScnDetails(Transaction first, Transaction second) {
         int scnComparison = first.getStartScn().compareTo(second.getStartScn());
         if (scnComparison != 0) {
             return scnComparison;

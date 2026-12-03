@@ -39,13 +39,13 @@ import io.debezium.connector.oracle.logminer.buffered.packed.PackedLogMinerTrans
  *
  * @author Chris Cranford
  */
-public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider<InfinispanTransaction> {
+public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EmbeddedInfinispanCacheProvider.class);
 
     private final boolean dropBufferOnStop;
     private final EmbeddedCacheManager cacheManager;
-    private final PackedLogMinerTransactionCache<InfinispanTransaction> transactionCache;
+    private final PackedLogMinerTransactionCache transactionCache;
     private final InfinispanLogMinerCache<String, String> processedTransactionsCache;
 
     public EmbeddedInfinispanCacheProvider(OracleConnectorConfig connectorConfig) {
@@ -61,7 +61,7 @@ public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider<Infin
     }
 
     @Override
-    public LogMinerTransactionCache<InfinispanTransaction> getTransactionCache() {
+    public LogMinerTransactionCache getTransactionCache() {
         return transactionCache;
     }
 
@@ -93,12 +93,12 @@ public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider<Infin
         }
     }
 
-    private PackedLogMinerTransactionCache<InfinispanTransaction> createTransactionCache(OracleConnectorConfig connectorConfig) {
+    private PackedLogMinerTransactionCache createTransactionCache(OracleConnectorConfig connectorConfig) {
         final BasicCache<String, byte[]> events = createCache(EVENTS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS);
 
         clearBufferLeftByPreviousRun(processedTransactionsCache, new InfinispanLogMinerCache<>(events));
 
-        return new PackedLogMinerTransactionCache<>(
+        return new PackedLogMinerTransactionCache(
                 new InfinispanChunkStore(events),
                 connectorConfig.getLogMiningBufferMemoryChunkSize(),
                 connectorConfig.getLogMiningBufferMemoryGrowthMax(),

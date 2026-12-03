@@ -8,7 +8,7 @@ package io.debezium.connector.oracle.logminer.buffered;
 /**
  * @author Chris Cranford
  */
-public interface CacheProvider<T extends Transaction> extends AutoCloseable {
+public interface CacheProvider extends AutoCloseable {
 
     /**
      * The name for the recently processed transactions cache
@@ -30,7 +30,7 @@ public interface CacheProvider<T extends Transaction> extends AutoCloseable {
      *
      * @return the transaction cache, never {@code null}
      */
-    LogMinerTransactionCache<T> getTransactionCache();
+    LogMinerTransactionCache getTransactionCache();
 
     /**
      * Get the processed transactions cache

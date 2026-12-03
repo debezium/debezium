@@ -18,11 +18,9 @@ import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.OracleConnectorConfig.LogMiningBufferType;
 import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheTransaction;
-import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheTransactionFactory;
 import io.debezium.doc.FixFor;
 
-public class EhcacheTransactionCacheRestartTest extends AbstractTransactionCacheRestartTest<EhcacheTransaction> {
+public class EhcacheTransactionCacheRestartTest extends AbstractTransactionCacheRestartTest {
 
     private static final String CACHE_CONFIG = "<resources>" +
             "<heap unit=\"entries\">512</heap>" +
@@ -42,13 +40,13 @@ public class EhcacheTransactionCacheRestartTest extends AbstractTransactionCache
             previousRun.getCache("transactions", String.class, String.class).put("0a000100aa000000", "transaction");
         }
 
-        try (CacheProvider<EhcacheTransaction> provider = createCacheProvider()) {
+        try (CacheProvider provider = createCacheProvider()) {
             assertThat(provider.getTransactionCache().isEmpty()).isTrue();
         }
     }
 
     @Override
-    protected CacheProvider<EhcacheTransaction> createCacheProvider() {
+    protected CacheProvider createCacheProvider() {
         final Configuration config = Configuration.create()
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, LogMiningBufferType.EHCACHE.getValue())
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_DROP_ON_STOP, Boolean.FALSE)
@@ -57,11 +55,6 @@ public class EhcacheTransactionCacheRestartTest extends AbstractTransactionCache
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG, CACHE_CONFIG)
                 .build();
         return new EhcacheCacheProvider(new OracleConnectorConfig(config));
-    }
-
-    @Override
-    protected TransactionFactory<EhcacheTransaction> getTransactionFactory() {
-        return new EhcacheTransactionFactory();
     }
 
     private static CacheConfigurationBuilder<String, String> persistentStringCache() {
