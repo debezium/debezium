@@ -73,7 +73,7 @@ public class OracleEventFormatTest {
             append(ANCHOR, insert(i));
         }
 
-        assertThat(cache.format(TRANSACTION_ID).metadata().capacity()).isEqualTo(64);
+        assertThat(cache.format(TRANSACTION_ID).capacity()).isEqualTo(64);
         assertThat(read()).hasSize(49);
     }
 
@@ -121,7 +121,7 @@ public class OracleEventFormatTest {
         append(ANCHOR, event(EventType.UPDATE, "1", TABLE));
 
         assertThat(read().subList(0, 3)).containsExactly(unpacked, nullRsId, packed);
-        final EventMetadataColumns metadata = cache.format(TRANSACTION_ID).metadata();
+        final OracleEventFormat metadata = cache.format(TRANSACTION_ID);
         assertThat(metadata.sameRsId(0, 3)).isTrue();
         assertThat(metadata.sameRsId(0, 2)).isFalse();
         assertThat(metadata.sameRsId(1, 2)).isFalse();
@@ -138,7 +138,7 @@ public class OracleEventFormatTest {
         append(ANCHOR, event(EventType.INSERT, RS_ID, TableId.parse("ORCLPDB1.DEBEZIUM.CUSTOMERS")));
 
         assertThat(tables.size()).isEqualTo(2);
-        final EventMetadataColumns metadata = cache.format(TRANSACTION_ID).metadata();
+        final OracleEventFormat metadata = cache.format(TRANSACTION_ID);
         assertThat(metadata.tableId(0)).isNull();
         assertThat(metadata.sameTable(1, 3)).isTrue();
         assertThat(metadata.sameTable(1, 2)).isFalse();
