@@ -5,9 +5,7 @@
  */
 package io.debezium.connector.oracle.logminer.buffered;
 
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -90,17 +88,6 @@ public class PackedLogMinerTransactionCache extends AbstractLogMinerTransactionC
     @Override
     public void transactions(Consumer<Stream<Transaction>> consumer) {
         consumer.accept(transactionsByTransactionId.values().stream());
-    }
-
-    @Override
-    public void eventKeys(Consumer<Stream<String>> consumer) {
-        final List<String> keys = new ArrayList<>();
-        events.forEachTransaction((transactionId, count) -> {
-            for (int id = 0; id < count; id++) {
-                keys.add(transactionId + "-" + id);
-            }
-        });
-        consumer.accept(keys.stream());
     }
 
     @Override

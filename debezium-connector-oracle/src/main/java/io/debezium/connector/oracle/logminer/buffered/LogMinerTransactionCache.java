@@ -104,14 +104,6 @@ public interface LogMinerTransactionCache {
     void transactions(Consumer<Stream<Transaction>> consumer);
 
     /**
-     * Applies a consumer to all event keys in the cache.
-     * No assumptions should be made about the order of the event keys.
-     *
-     * @param consumer the consumer to be applied, should not be {@code null}
-     */
-    void eventKeys(Consumer<Stream<String>> consumer);
-
-    /**
      * Apply a predicate over all cached events associated with the specified transaction.
      * The events will be supplied in insertion order.
      *

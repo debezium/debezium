@@ -59,8 +59,6 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider {
 
         this.processedTransactionsCache = createProcessedTransactionCache(connectorConfig);
         this.transactionCache = createTransactionCache(connectorConfig);
-
-        displayCacheStatistics();
     }
 
     @Override
