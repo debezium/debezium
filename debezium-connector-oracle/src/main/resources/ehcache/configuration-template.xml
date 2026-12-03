@@ -1,32 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <config xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xmlns='http://www.ehcache.org/v3' xsi:schemaLocation="http://www.ehcache.org/v3 http://www.ehcache.org/schema/ehcache-core-3.0.xsd">
 
-    <default-serializers>
-        <serializer type="io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheTransaction">
-            io.debezium.connector.oracle.logminer.buffered.ehcache.serialization.EhcacheTransactionSerializer
-        </serializer>
-        <serializer type="io.debezium.connector.oracle.logminer.events.LogMinerEvent">
-            io.debezium.connector.oracle.logminer.buffered.ehcache.serialization.LogMinerEventSerializer
-        </serializer>
-    </default-serializers>
-
     <!--
         Defines the ehcache global configuration
 
         Caches should not be defined in this configuration but instead things like
         services, persistence, etc.
 
-        NOTE: this configuration cannot contain the "<default-serializers>" tag.
+        NOTE: this configuration cannot contain any "<cache>" tags.
     -->
     ${log.mining.buffer.ehcache.global.config}
-
-    <!-- Setup transactions cache -->
-    <cache alias="transactions">
-        <!-- Debezium specifically sets the key/value types -->
-        <key-type>java.lang.String</key-type>
-        <value-type>io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheTransaction</value-type>
-        ${log.mining.buffer.ehcache.transactions.config}
-    </cache>
 
     <!-- Setup processed transactions cache -->
     <cache alias="processed-transactions">
@@ -36,11 +19,11 @@
         ${log.mining.buffer.ehcache.processedtransactions.config}
     </cache>
 
-    <!-- Setup events cache -->
+    <!-- Setup events cache, which holds the sealed payload chunks of the buffered transactions -->
     <cache alias="events">
         <!-- Debezium specifically sets the key/value types -->
         <key-type>java.lang.String</key-type>
-        <value-type>io.debezium.connector.oracle.logminer.events.LogMinerEvent</value-type>
+        <value-type>[B</value-type>
         ${log.mining.buffer.ehcache.events.config}
     </cache>
 

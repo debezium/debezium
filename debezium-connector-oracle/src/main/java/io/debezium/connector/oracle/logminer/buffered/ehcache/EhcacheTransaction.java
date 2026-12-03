@@ -8,39 +8,17 @@ package io.debezium.connector.oracle.logminer.buffered.ehcache;
 import java.time.Instant;
 
 import io.debezium.connector.oracle.Scn;
-import io.debezium.connector.oracle.logminer.buffered.AbstractTransaction;
+import io.debezium.connector.oracle.logminer.buffered.memory.MemoryTransaction;
 
 /**
- * A {@link AbstractTransaction} implementation for Ehcache off-heap caches.
+ * A transaction buffered with Ehcache. Transactions are kept on the heap, like those of the memory buffer;
+ * only the sealed payload chunks of their events are stored in Ehcache.
  *
  * @author Chris Cranford
  */
-public class EhcacheTransaction extends AbstractTransaction {
-
-    private int numberOfEvents;
+public class EhcacheTransaction extends MemoryTransaction {
 
     public EhcacheTransaction(String transactionId, Scn startScn, Instant changeTime, String userName, Integer redoThread, String clientId) {
         super(transactionId, startScn, changeTime, userName, redoThread, clientId);
-        start();
-    }
-
-    public EhcacheTransaction(String transactionId, Scn startScn, Instant changeTime, String userName, Integer redoThread, int numberOfEvents, String clientId) {
-        super(transactionId, startScn, changeTime, userName, redoThread, clientId);
-        this.numberOfEvents = numberOfEvents;
-    }
-
-    @Override
-    public int getNumberOfEvents() {
-        return numberOfEvents;
-    }
-
-    @Override
-    public int getNextEventId() {
-        return numberOfEvents++;
-    }
-
-    @Override
-    public void start() {
-        numberOfEvents = 0;
     }
 }

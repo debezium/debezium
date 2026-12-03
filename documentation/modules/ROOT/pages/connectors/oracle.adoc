@@ -1453,6 +1453,11 @@ Specifies the list of Infinispan server hostname and port combinations, using `<
 You can configure a {prodname} Oracle connector to use Ehcache as its cache provider so that the connector buffers event data in a locally embedded cache store.
 To enable the connector to use Ehcache, set the value of the `log.mining.buffer.type` to `ehcache`.
 
+With Ehcache, the connector keeps the buffered transactions in the same compact form as the `memory` buffer type, and stores the full chunks of their redo SQL and other values in the Ehcache `events` cache.
+The transactions themselves, the per-event fields that the connector reads while a transaction is open, and the most recent chunk of each transaction remain on the heap.
+Each entry of the `events` cache is therefore a chunk of up to xref:oracle-property-log-mining-buffer-memory-chunk-size[`log.mining.buffer.memory.chunk.size`] bytes rather than a single event, which you should take into account when you size the cache by entries.
+When the connector starts, it removes any data that a persistent cache still holds from a previous run.
+
 You can customize the Ehcache configuration through a set of cache configuration properties.
 For details about the available properties, see the xref:oracle-connector-properties[configuration properties] in the `log.mining.buffer.ehcache` namespace.
 
@@ -1474,7 +1479,7 @@ Additionally, the following example shows some settings that you might configure
     <disk unit="B">1024000000</disk>
 </resources>
 ----
-The following example shows an Ehcache configuration that includes both a global setting and specific settings for the `transactions`, `processedtransactions`, and `events` caches.
+The following example shows an Ehcache configuration that includes both a global setting and specific settings for the `processedtransactions` and `events` caches.
 
 .Example configuration
 [source,json]
@@ -1482,7 +1487,6 @@ The following example shows an Ehcache configuration that includes both a global
 {
   "log.mining.buffer.type": "ehcache",
   "log.mining.buffer.ehcache.global.config": "<persistence directory=\"./data\"/>",
-  "log.mining.buffer.ehcache.transactions.config": "<resources><heap unit=\"entries\">512</entries><disk unit=\"B\">1024000000</disk></resources>",
   "log.mining.buffer.ehcache.processedtransactions.config": "<resources><heap unit=\"entries\">512</entries><disk unit=\"B\">1024000000</disk></resources>",
   "log.mining.buffer.ehcache.events.config": "<resources><heap unit=\"entries\">512</entries><disk unit=\"B\">1024000000</disk></resources>"
 }
@@ -5227,11 +5231,6 @@ For more information, see xref:oracle-event-buffering-infinispan[Infinispan even
 |The XML configuration for the Ehcache global configuration.
 For more information, see xref:oracle-event-buffering-ehcache[Ehcache event buffering].
 
-|[[oracle-property-log-mining-buffer-ehcache-transactions-config]]<<oracle-property-log-mining-buffer-ehcache-transactions-config, `+log.mining.buffer.ehcache.transactions.config+`>>
-|No default
-|The XML configuration for the Ehcache transactions configuration.
-For more information, see xref:oracle-event-buffering-ehcache[Ehcache event buffering].
-
 |[[oracle-property-log-mining-buffer-ehcache-processedtransactions-config]]<<oracle-property-log-mining-buffer-ehcache-processedtransactions-config, `+log.mining.buffer.ehcache.processedtransactions.config+`>>
 |No default
 |The XML configuration for the Ehcache processed/emitted transactions configuration.
@@ -5240,6 +5239,7 @@ For more information, see xref:oracle-event-buffering-ehcache[Ehcache event buff
 |[[oracle-property-log-mining-buffer-ehcache-events-config]]<<oracle-property-log-mining-buffer-ehcache-events-config, `+log.mining.buffer.ehcache.events.config+`>>
 |No default
 |The XML configuration for the Ehcache events configuration.
+Each entry of this cache is a chunk of the redo SQL and other values of consecutive events of a transaction.
 For more information, see xref:oracle-event-buffering-ehcache[Ehcache event buffering].
 
 |[[oracle-property-log-mining-buffer-drop-on-stop]]<<oracle-property-log-mining-buffer-drop-on-stop, `+log.mining.buffer.drop.on.stop+`>>
