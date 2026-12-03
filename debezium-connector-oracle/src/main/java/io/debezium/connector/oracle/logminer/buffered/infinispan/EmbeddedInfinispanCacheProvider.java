@@ -56,8 +56,6 @@ public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider {
 
         this.processedTransactionsCache = createProcessedTransactionsCache(connectorConfig);
         this.transactionCache = createTransactionCache(connectorConfig);
-
-        displayCacheStatistics();
     }
 
     @Override
