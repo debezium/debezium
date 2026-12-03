@@ -204,9 +204,9 @@ public class EhcacheCacheProvider extends AbstractCacheProvider {
         final Cache<String, byte[]> events = getCache(EVENTS_CACHE_NAME, String.class, byte[].class, evictionListener);
         return new PackedLogMinerTransactionCache(
                 new EhcacheChunkStore(events, evictionListener),
-                connectorConfig.getLogMiningBufferMemoryChunkSize(),
-                connectorConfig.getLogMiningBufferMemoryGrowthMax(),
-                connectorConfig.isLogMiningBufferMemoryCompression());
+                connectorConfig.getLogMiningBufferChunkSize(),
+                connectorConfig.getLogMiningBufferGrowthMax(),
+                connectorConfig.isLogMiningBufferCompression());
     }
 
     private EhcacheLogMinerCache<String, String> createProcessedTransactionCache(EhcacheEvictionListener evictionListener) {
