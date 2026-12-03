@@ -12,7 +12,6 @@ import java.util.function.IntPredicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import io.debezium.connector.oracle.logminer.buffered.packed.TableDictionary;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.util.Loggings;
@@ -22,7 +21,7 @@ import io.debezium.util.Loggings;
  * rollbacks to a savepoint, undo; the rollback events themselves are accepted. It is meant to be passed to
  * {@link LogMinerTransactionCache#forEachEventFiltered} at commit time.
  * <p>
- * The undone events are resolved from the transaction's {@link EventMetadataColumns}. The rollback rows are
+ * The undone events are resolved from the fields kept by the transaction's {@link OracleEventFormat}. The rollback rows are
  * visited in order, and each walks backward over the events that the rollback rows before it have not already
  * undone; the events from the matched change up to the run of rollback rows that ends at the visited one are
  * marked. Because the undo is resolved at commit time rather than as each rollback row is read, nothing is ever
@@ -62,7 +61,7 @@ public final class PartialRollbackFilter implements IntPredicate {
     private static final IntPredicate ACCEPT_ALL = position -> true;
 
     private final String transactionId;
-    private final EventMetadataColumns tx;
+    private final OracleEventFormat tx;
     private final IntFunction<LogMinerEvent> eventLoader;
     private final BitSet skipped;
 
@@ -78,7 +77,7 @@ public final class PartialRollbackFilter implements IntPredicate {
     private int lobStartEntry;
     private boolean lobStmt;
 
-    private PartialRollbackFilter(String transactionId, EventMetadataColumns metadata, IntFunction<LogMinerEvent> eventLoader) {
+    private PartialRollbackFilter(String transactionId, OracleEventFormat metadata, IntFunction<LogMinerEvent> eventLoader) {
         this.transactionId = transactionId;
         this.tx = metadata;
         this.eventLoader = eventLoader;
@@ -87,9 +86,8 @@ public final class PartialRollbackFilter implements IntPredicate {
 
     /**
      * Creates the filter of a transaction's event positions. A transaction without rollback events accepts
-     * every position without reading the cache; otherwise the undone events are resolved from the metadata
-     * that the cache keeps for the transaction, or that is collected from a first read of its events when the
-     * cache keeps none.
+     * every position without reading the cache; otherwise the undone events are resolved from the fields that
+     * the cache keeps for the transaction's events.
      *
      * @param cache the transaction cache, should not be {@code null}
      * @param transaction the transaction, should not be {@code null}
@@ -101,25 +99,15 @@ public final class PartialRollbackFilter implements IntPredicate {
             return ACCEPT_ALL;
         }
 
-        EventMetadataColumns metadata = cache.getEventMetadata(transaction);
-        if (metadata == null) {
-            // Caches that do not keep the events' metadata, such as Ehcache and Infinispan, have it collected from
-            // a first read of the transaction, held only while the transaction commits. Such caches serialize their
-            // events, so the events of a transaction with rollback events are unmarshalled twice at commit, here and
-            // again when they are dispatched; only the undone events, which are not dispatched, are unmarshalled once.
-            final int count = cache.getTransactionEventCount(transaction);
-            final EventMetadataColumns collected = new EventMetadataColumns(new TableDictionary(), count, count);
-            cache.forEachEvent(transaction, event -> {
-                collected.append(event);
-                return true;
-            });
-            metadata = collected;
+        final OracleEventFormat format = cache.getEventFormat(transaction);
+        if (format == null) {
+            return ACCEPT_ALL;
         }
 
-        final PartialRollbackFilter filter = new PartialRollbackFilter(transaction.getTransactionId(), metadata,
+        final PartialRollbackFilter filter = new PartialRollbackFilter(transaction.getTransactionId(), format,
                 position -> cache.getTransactionEvent(transaction, position));
-        for (int id = 0; id < metadata.count(); id++) {
-            if (metadata.isRollback(id)) {
+        for (int id = 0; id < format.count(); id++) {
+            if (format.isRollback(id)) {
                 filter.skipRolledBackRange(id);
             }
         }

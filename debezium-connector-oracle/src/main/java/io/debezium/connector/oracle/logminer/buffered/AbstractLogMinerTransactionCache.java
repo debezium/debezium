@@ -56,11 +56,6 @@ public abstract class AbstractLogMinerTransactionCache implements LogMinerTransa
     }
 
     @Override
-    public EventMetadataColumns getEventMetadata(Transaction transaction) {
-        return null;
-    }
-
-    @Override
     public void removeTransactionEvents(Transaction transaction) {
         transactionsWithRollbacks.remove(transaction.getTransactionId());
     }
