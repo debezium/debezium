@@ -3,7 +3,7 @@
  *
  * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
  */
-package io.debezium.connector.oracle.logminer.buffered.memory;
+package io.debezium.connector.oracle.logminer.buffered.packed;
 
 import java.util.Arrays;
 
@@ -11,15 +11,17 @@ import java.util.Arrays;
  * An append-only byte buffer that holds the encoded payloads of consecutive events of one transaction.
  * <p>
  * A chunk is open while events are appended to it and grows up to its capacity; once an event no longer
- * fits, the transaction seals it and starts another. Sealing compresses the bytes in use and drops the
- * buffer, so a sealed chunk costs only its compressed size until it is read at commit. Without a compressor
- * a chunk is never sealed and keeps its buffer as it is.
+ * fits, the transaction seals it and starts another. Sealing hands the bytes in use to the {@link ChunkStore},
+ * compressed first when a compressor is given, and drops the chunk's own buffer, so a sealed chunk costs only
+ * what the store keeps until it is read at commit.
  *
  * @author Chris Cranford
  */
 final class PayloadChunk {
 
+    private final String key;
     private final int capacity;
+    private final ChunkStore store;
     private final ChunkCompressor compressor;
 
     private byte[] data;
@@ -27,12 +29,16 @@ final class PayloadChunk {
     private boolean sealed;
 
     /**
+     * @param key the chunk's key in the store
      * @param capacity the most bytes the chunk accepts
      * @param initialSize the size of the first buffer, grown as needed up to the capacity
-     * @param compressor the compressor that seals the chunk, or {@code null} to keep every chunk raw
+     * @param store the store that keeps the chunk once it is sealed
+     * @param compressor the compressor applied when the chunk is sealed, or {@code null} to store it raw
      */
-    PayloadChunk(int capacity, int initialSize, ChunkCompressor compressor) {
+    PayloadChunk(String key, int capacity, int initialSize, ChunkStore store, ChunkCompressor compressor) {
+        this.key = key;
         this.capacity = capacity;
+        this.store = store;
         this.compressor = compressor;
         this.data = new byte[Math.min(capacity, initialSize)];
     }
@@ -61,21 +67,42 @@ final class PayloadChunk {
     }
 
     /**
-     * Compresses the bytes in use and releases the buffer; a no-op without a compressor or when already sealed.
+     * Hands the bytes in use to the store, compressed when a compressor is given, and releases the buffer;
+     * a no-op when already sealed.
      */
     void seal() {
-        if (compressor != null && !sealed) {
-            data = compressor.compress(data, length);
+        if (!sealed) {
+            if (compressor != null) {
+                final byte[] compressed = compressor.compress(data, length);
+                store.put(key, compressed, compressed.length);
+            }
+            else {
+                store.put(key, data, length);
+            }
+            data = null;
             sealed = true;
         }
     }
 
     /**
      * @return the chunk's bytes, of which the first {@link #length()} are in use; the chunk's own buffer when
-     *         it is open, or a restored copy when it is sealed
+     *         it is open, or the bytes restored from the store when it is sealed
      */
     byte[] open() {
-        return sealed ? compressor.decompress(data, length) : data;
+        if (!sealed) {
+            return data;
+        }
+        final byte[] stored = store.get(key);
+        return compressor != null ? compressor.decompress(stored, length) : stored;
+    }
+
+    /**
+     * Removes the chunk from the store when it was sealed.
+     */
+    void release() {
+        if (sealed) {
+            store.remove(key);
+        }
     }
 
     int length() {

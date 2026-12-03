@@ -12,6 +12,8 @@ import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.logminer.buffered.AbstractCacheProvider;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
+import io.debezium.connector.oracle.logminer.buffered.packed.HeapChunkStore;
+import io.debezium.connector.oracle.logminer.buffered.packed.PackedLogMinerTransactionCache;
 
 /**
  * Provides access to various transaction-focused caches to store transaction details in memory
@@ -23,7 +25,7 @@ public class MemoryCacheProvider extends AbstractCacheProvider<MemoryTransaction
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MemoryCacheProvider.class);
 
-    private final MemoryLogMinerTransactionCache transactionCache;
+    private final PackedLogMinerTransactionCache<MemoryTransaction> transactionCache;
     private final MemoryBasedLogMinerCache<String, String> processedTransactionsCache;
 
     public MemoryCacheProvider(OracleConnectorConfig connectorConfig) {
@@ -32,7 +34,8 @@ public class MemoryCacheProvider extends AbstractCacheProvider<MemoryTransaction
                 connectorConfig.isLogMiningBufferMemoryCompression() ? "on" : "off",
                 connectorConfig.getLogMiningBufferMemoryGrowthMax());
 
-        this.transactionCache = new MemoryLogMinerTransactionCache(
+        this.transactionCache = new PackedLogMinerTransactionCache<>(
+                new HeapChunkStore(),
                 connectorConfig.getLogMiningBufferMemoryChunkSize(),
                 connectorConfig.getLogMiningBufferMemoryGrowthMax(),
                 connectorConfig.isLogMiningBufferMemoryCompression());
