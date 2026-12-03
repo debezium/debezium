@@ -92,11 +92,10 @@ public final class PartialRollbackFilter implements IntPredicate {
      *
      * @param cache the transaction cache, should not be {@code null}
      * @param transaction the transaction, should not be {@code null}
-     * @param <T> the transaction type
      * @return the filter, accepting the positions of the events to supply, never {@code null}
      * @throws InterruptedException thrown if the thread is interrupted
      */
-    public static <T extends Transaction> IntPredicate forTransaction(LogMinerTransactionCache<T> cache, T transaction) throws InterruptedException {
+    public static IntPredicate forTransaction(LogMinerTransactionCache cache, Transaction transaction) throws InterruptedException {
         if (!cache.hasRollbackEvents(transaction)) {
             return ACCEPT_ALL;
         }

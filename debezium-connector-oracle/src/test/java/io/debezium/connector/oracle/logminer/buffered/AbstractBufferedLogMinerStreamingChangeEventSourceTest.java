@@ -1204,7 +1204,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
             source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1));
 
-            final LogMinerTransactionCache<Transaction> cache = source.getTransactionCache();
+            final LogMinerTransactionCache cache = source.getTransactionCache();
             final List<LogMinerEvent> events = new ArrayList<>();
             cache.forEachEvent(cache.getTransaction(TRANSACTION_ID_1), event -> {
                 events.add(event);
@@ -1232,7 +1232,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             // Undoes the update, which stays stored alongside the rollback row until commit time
             source.processEvent(getRollbackToSavepointLogMinerEventRow(6, TRANSACTION_ID_2, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAC", "'before'"));
 
-            final LogMinerTransactionCache<Transaction> cache = source.getTransactionCache();
+            final LogMinerTransactionCache cache = source.getTransactionCache();
             final List<LogMinerEvent> first = new ArrayList<>();
             cache.forEachEvent(cache.getTransaction(TRANSACTION_ID_1), event -> {
                 first.add(event);
@@ -1395,7 +1395,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     @FixFor({ "dbz#2777", "debezium/dbz#2935" })
     void testTransactionEventsCountTracksCachedEvents() throws Exception {
         try (var source = getChangeEventSource(getConfig().build())) {
-            final LogMinerTransactionCache<Transaction> cache = source.getTransactionCache();
+            final LogMinerTransactionCache cache = source.getTransactionCache();
             assertTransactionEvents(cache, 0);
 
             source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
@@ -1786,7 +1786,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         }
     }
 
-    private static void assertTransactionEvents(LogMinerTransactionCache<Transaction> cache, int expected) {
+    private static void assertTransactionEvents(LogMinerTransactionCache cache, int expected) {
         // The running count must always match the events of the cached transactions
         final int cachedEvents = cache.streamTransactionsAndReturn(stream -> stream.mapToInt(cache::getTransactionEventCount).sum());
         assertThat(cachedEvents).isEqualTo(expected);

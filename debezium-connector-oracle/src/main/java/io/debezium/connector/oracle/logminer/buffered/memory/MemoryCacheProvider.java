@@ -21,11 +21,11 @@ import io.debezium.connector.oracle.logminer.buffered.packed.PackedLogMinerTrans
  *
  * @author Chris Cranford
  */
-public class MemoryCacheProvider extends AbstractCacheProvider<MemoryTransaction> {
+public class MemoryCacheProvider extends AbstractCacheProvider {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MemoryCacheProvider.class);
 
-    private final PackedLogMinerTransactionCache<MemoryTransaction> transactionCache;
+    private final PackedLogMinerTransactionCache transactionCache;
     private final MemoryBasedLogMinerCache<String, String> processedTransactionsCache;
 
     public MemoryCacheProvider(OracleConnectorConfig connectorConfig) {
@@ -34,7 +34,7 @@ public class MemoryCacheProvider extends AbstractCacheProvider<MemoryTransaction
                 connectorConfig.isLogMiningBufferMemoryCompression() ? "on" : "off",
                 connectorConfig.getLogMiningBufferMemoryGrowthMax());
 
-        this.transactionCache = new PackedLogMinerTransactionCache<>(
+        this.transactionCache = new PackedLogMinerTransactionCache(
                 new HeapChunkStore(),
                 connectorConfig.getLogMiningBufferMemoryChunkSize(),
                 connectorConfig.getLogMiningBufferMemoryGrowthMax(),
@@ -43,7 +43,7 @@ public class MemoryCacheProvider extends AbstractCacheProvider<MemoryTransaction
     }
 
     @Override
-    public LogMinerTransactionCache<MemoryTransaction> getTransactionCache() {
+    public LogMinerTransactionCache getTransactionCache() {
         return transactionCache;
     }
 

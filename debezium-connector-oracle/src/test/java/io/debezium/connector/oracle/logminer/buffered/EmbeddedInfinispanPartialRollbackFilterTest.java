@@ -9,22 +9,15 @@ import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.OracleConnectorConfig.LogMiningBufferType;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.EmbeddedInfinispanCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.infinispan.InfinispanTransaction;
-import io.debezium.connector.oracle.logminer.buffered.infinispan.InfinispanTransactionFactory;
 import io.debezium.connector.oracle.util.TestHelper;
 
-public class EmbeddedInfinispanPartialRollbackFilterTest extends AbstractPartialRollbackFilterTest<InfinispanTransaction> {
+public class EmbeddedInfinispanPartialRollbackFilterTest extends AbstractPartialRollbackFilterTest {
 
     private static final Configuration CONFIG = getConfiguration();
 
     @Override
-    protected CacheProvider<InfinispanTransaction> getCacheProvider() {
+    protected CacheProvider getCacheProvider() {
         return new EmbeddedInfinispanCacheProvider(new OracleConnectorConfig(CONFIG));
-    }
-
-    @Override
-    protected TransactionFactory<InfinispanTransaction> getTransactionFactory() {
-        return new InfinispanTransactionFactory();
     }
 
     private static Configuration getConfiguration() {
