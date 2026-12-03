@@ -1337,6 +1337,14 @@ When the connector first reads the stream of changes, because it cannot immediat
 After a change is committed, the connector writes the change event from the buffer to Kafka.
 The connector drops change events that are discarded by a rollback.
 
+Every buffer type keeps the events of a transaction in a compact form rather than as one object per event.
+The transactions themselves, and the fields that the connector reads to resolve a `ROLLBACK TO SAVEPOINT`, together with the SCN and the change time of each event, are held on the heap, in primitive arrays that are indexed by the event's position in the transaction.
+These arrays grow by doubling until a growth step reaches xref:oracle-property-log-mining-buffer-growth-max[`log.mining.buffer.growth.max`] events, and by that many events at a time from then on, so that a very large transaction holds few unused slots.
+The redo SQL and the remaining values of consecutive events are written into shared chunks of xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes.
+When xref:oracle-property-log-mining-buffer-compression[`log.mining.buffer.compression`] is enabled, the connector compresses a chunk with LZ4 as soon as it is full, and decompresses it when the transaction commits.
+The LZ4 library is provided by the Kafka clients; if it cannot be loaded, the connector logs a warning and stores the chunks uncompressed.
+The most recent chunk of each transaction stays on the heap, and the buffer type determines where the full chunks are stored.
+
 You can configure the buffering mechanism that the connector uses by setting the property xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`].
 
 // Type: concept
@@ -1348,13 +1356,7 @@ The heap buffer stores in-progress transaction data in the JVM process memory, m
 The default buffer type is configured using `memory`.
 Under the default `memory` setting, the connector uses the heap memory of the JVM process to allocate and manage buffered event records.
 If you use the `memory` buffer setting, be sure that the amount of memory that you allocate to the Java process can accommodate long-running and large transactions in your environment.
-
-The heap buffer keeps the events of a transaction in a compact form rather than as one object per event.
-The fields that the connector reads to resolve a `ROLLBACK TO SAVEPOINT`, together with the SCN and the change time of each event, are held in primitive arrays that are indexed by the event's position in the transaction.
-These arrays grow by doubling until a growth step reaches xref:oracle-property-log-mining-buffer-memory-growth-max[`log.mining.buffer.memory.growth.max`] events, and by that many events at a time from then on, so that a very large transaction holds few unused slots.
-The redo SQL and the remaining values of consecutive events are written into shared chunks of xref:oracle-property-log-mining-buffer-memory-chunk-size[`log.mining.buffer.memory.chunk.size`] bytes.
-When xref:oracle-property-log-mining-buffer-memory-compression[`log.mining.buffer.memory.compression`] is enabled, the connector compresses a chunk with LZ4 as soon as it is full, and decompresses it when the transaction commits.
-The LZ4 library is provided by the Kafka clients; if it cannot be loaded, the connector logs a warning and stores the chunks uncompressed.
+With the `memory` buffer type, the full chunks of the buffered transactions are kept on the heap as well.
 
 When you set xref:oracle-property-log-mining-buffer-deferred-transaction-start[`log.mining.buffer.deferred.transaction.start`] to `true`, the connector retains lightweight metadata for transactions that emit only a `START` event until a DML event promotes the transaction into the main cache.
 To limit how long the connector retains metadata for transactions that never emit DML, set xref:oracle-property-log-mining-buffer-deferred-transaction-retention-ms[`log.mining.buffer.deferred.transaction.retention.ms`].
@@ -1365,9 +1367,8 @@ ifdef::community[]
 The {prodname} Oracle connector can also be configured to use Infinispan as its cache provider, supporting cache stores both locally with embedded mode or remotely on a server cluster.
 In order to use Infinispan, the xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`] must be configured using either `infinispan_embedded` or `infinispan_remote`.
 
-With Infinispan, the connector keeps the buffered transactions in the same compact form as the `memory` buffer type, and stores the full chunks of their redo SQL and other values in the Infinispan `events` cache.
-The transactions themselves, the per-event fields that the connector reads while a transaction is open, and the most recent chunk of each transaction remain on the heap.
-Each entry of the `events` cache is therefore a chunk of up to xref:oracle-property-log-mining-buffer-memory-chunk-size[`log.mining.buffer.memory.chunk.size`] bytes rather than a single event.
+With Infinispan, the connector stores the full chunks of the buffered transactions in the Infinispan `events` cache.
+Each entry of the `events` cache is therefore a chunk of up to xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes rather than a single event.
 
 In order to allow flexibility with Infinispan cache configurations, the connector expects a series of cache configuration properties to be supplied when using Infinispan to buffer event data.
 See the xref:oracle-connector-properties[configuration properties] in the `log.mining.buffer.infinispan.cache` namespace.
@@ -1460,9 +1461,8 @@ Specifies the list of Infinispan server hostname and port combinations, using `<
 You can configure a {prodname} Oracle connector to use Ehcache as its cache provider so that the connector buffers event data in a locally embedded cache store.
 To enable the connector to use Ehcache, set the value of the `log.mining.buffer.type` to `ehcache`.
 
-With Ehcache, the connector keeps the buffered transactions in the same compact form as the `memory` buffer type, and stores the full chunks of their redo SQL and other values in the Ehcache `events` cache.
-The transactions themselves, the per-event fields that the connector reads while a transaction is open, and the most recent chunk of each transaction remain on the heap.
-Each entry of the `events` cache is therefore a chunk of up to xref:oracle-property-log-mining-buffer-memory-chunk-size[`log.mining.buffer.memory.chunk.size`] bytes rather than a single event, which you should take into account when you size the cache by entries.
+With Ehcache, the connector stores the full chunks of the buffered transactions in the Ehcache `events` cache.
+Each entry of the `events` cache is therefore a chunk of up to xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes rather than a single event, which you should take into account when you size the cache by entries.
 When the connector starts, it removes any data that a persistent cache still holds from a previous run.
 
 You can customize the Ehcache configuration through a set of cache configuration properties.
@@ -5193,24 +5193,22 @@ Transactions with event counts that exceed this threshold not be emitted and wil
 Changes that a `ROLLBACK TO SAVEPOINT` undoes count toward the threshold, because they are only left out when the transaction commits.
 The default behavior is there is no transaction event threshold.
 
-|[[oracle-property-log-mining-buffer-memory-chunk-size]]<<oracle-property-log-mining-buffer-memory-chunk-size, `+log.mining.buffer.memory.chunk.size+`>>
+|[[oracle-property-log-mining-buffer-chunk-size]]<<oracle-property-log-mining-buffer-chunk-size, `+log.mining.buffer.chunk.size+`>>
 |`65536`
-|The size in bytes of the chunks in which the heap transaction buffer stores the redo SQL and other values of the consecutive events of a transaction.
-A full chunk is compressed when xref:oracle-property-log-mining-buffer-memory-compression[`log.mining.buffer.memory.compression`] is enabled.
-Applies when xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`] is `memory`.
+|The size in bytes of the chunks in which the transaction buffer stores the redo SQL and other values of the consecutive events of a transaction.
+A full chunk is compressed when xref:oracle-property-log-mining-buffer-compression[`log.mining.buffer.compression`] is enabled, and stored on the heap for the `memory` buffer type, or in the `events` cache for the Ehcache and Infinispan buffer types.
 
-|[[oracle-property-log-mining-buffer-memory-compression]]<<oracle-property-log-mining-buffer-memory-compression, `+log.mining.buffer.memory.compression+`>>
+|[[oracle-property-log-mining-buffer-compression]]<<oracle-property-log-mining-buffer-compression, `+log.mining.buffer.compression+`>>
 |`true`
-|Specifies whether the heap transaction buffer compresses a payload chunk with LZ4 once it is full.
-Compression reduces the heap that the redo SQL of a transaction occupies, at the cost of compressing each chunk while mining and decompressing it when the transaction commits.
-Disable it where heap is plentiful or the stored data does not compress well.
-Applies when xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`] is `memory`.
+|Specifies whether the transaction buffer compresses a payload chunk with LZ4 once it is full.
+Compression reduces the space that the redo SQL of a transaction occupies, on the heap or in the `events` cache, at the cost of compressing each chunk while mining and decompressing it when the transaction commits.
+Disable it where space is plentiful or the stored data does not compress well.
 
-|[[oracle-property-log-mining-buffer-memory-growth-max]]<<oracle-property-log-mining-buffer-memory-growth-max, `+log.mining.buffer.memory.growth.max+`>>
+|[[oracle-property-log-mining-buffer-growth-max]]<<oracle-property-log-mining-buffer-growth-max, `+log.mining.buffer.growth.max+`>>
 |`65536`
-|The most event slots by which the heap transaction buffer grows the per-event arrays of a transaction at a time.
+|The most event slots by which the transaction buffer grows the per-event arrays of a transaction at a time.
 The arrays double until a growth step reaches this value, and grow by this value from then on, which bounds the unused slots of a large transaction.
-Applies when xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`] is `memory`.
+Every buffer type keeps these arrays on the heap.
 
 ifdef::community[]
 |[[oracle-property-log-mining-buffer-infinispan-cache-global]]<<oracle-property-log-mining-buffer-infinispan-cache-global, `+log.mining.buffer.infinispan.cache.global+`>>

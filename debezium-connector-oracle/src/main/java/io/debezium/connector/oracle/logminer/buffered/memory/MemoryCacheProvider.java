@@ -30,15 +30,15 @@ public class MemoryCacheProvider extends AbstractCacheProvider {
 
     public MemoryCacheProvider(OracleConnectorConfig connectorConfig) {
         LOGGER.info("Using Java heap to buffer transactions (chunk size {} bytes, compression {}, growth cap {} events)",
-                connectorConfig.getLogMiningBufferMemoryChunkSize(),
-                connectorConfig.isLogMiningBufferMemoryCompression() ? "on" : "off",
-                connectorConfig.getLogMiningBufferMemoryGrowthMax());
+                connectorConfig.getLogMiningBufferChunkSize(),
+                connectorConfig.isLogMiningBufferCompression() ? "on" : "off",
+                connectorConfig.getLogMiningBufferGrowthMax());
 
         this.transactionCache = new PackedLogMinerTransactionCache(
                 new HeapChunkStore(),
-                connectorConfig.getLogMiningBufferMemoryChunkSize(),
-                connectorConfig.getLogMiningBufferMemoryGrowthMax(),
-                connectorConfig.isLogMiningBufferMemoryCompression());
+                connectorConfig.getLogMiningBufferChunkSize(),
+                connectorConfig.getLogMiningBufferGrowthMax(),
+                connectorConfig.isLogMiningBufferCompression());
         this.processedTransactionsCache = new MemoryBasedLogMinerCache<>();
     }
 
