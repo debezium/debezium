@@ -527,6 +527,76 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
+    @FixFor("debezium/dbz#2935")
+    public void testRereadWithoutLobRemembersCommittedTransactions() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        final Configuration config = getConfig()
+                .with(OracleConnectorConfig.LOB_ENABLED, false)
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_REREAD_TRANSACTIONS, true)
+                .build();
+        try (var source = getChangeEventSource(config)) {
+            // The open transaction keeps the re-read window at its start, so the committed transaction is mined again
+            final List<MinedRow> rows = List.of(insertRow(101, XID_1), insertRow(102, XID_2), commitRow(103, XID_2));
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source, rows, rows);
+
+            final ProcessResult first = mock.process(Scn.valueOf(100), Scn.valueOf(150));
+            assertThat(first.readStartScn()).isEqualTo(Scn.valueOf(100));
+            assertThat(source.getTransactionCache().getProcessedTransactionCount()).isEqualTo(1);
+
+            mock.process(first.readStartScn(), Scn.valueOf(150));
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchTransactionCommittedEvent(any(), any(), any());
+            assertThat(source.getTransactionCache().getTransactionCount()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void testProcessedTransactionsAreForgottenWhenTheReadPositionMovesPastThem() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        final Configuration config = getConfig()
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_REREAD_TRANSACTIONS, false)
+                .build();
+        try (var source = getChangeEventSource(config)) {
+            // Without re-reading, the next step starts at the last row read, so only the transaction that committed
+            // there can be mined again
+            final byte[] xid3 = new byte[]{ 2, 4, 6, 8, 1, 3, 5, 7 };
+            final BufferedStreamingChangeEventSource mock = spyWithMinedRows(source,
+                    insertRow(101, XID_1), insertRow(102, XID_2), commitRow(103, XID_2), insertRow(104, xid3), commitRow(105, xid3));
+
+            final ProcessResult result = mock.process(Scn.valueOf(100), Scn.valueOf(150));
+            assertThat(result.readStartScn()).isEqualTo(Scn.valueOf(105));
+            assertThat(source.getTransactionCache().getProcessedTransactionCount()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void testProcessedTransactionsAreForgottenWhenNoTransactionIsBuffered() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOB_ENABLED, true).build();
+        try (var source = getChangeEventSource(config)) {
+            // With nothing buffered, the next step starts at the last row read, so only the transaction that committed
+            // there can be mined again
+            final BufferedStreamingChangeEventSource mock = spyWithMinedRows(source,
+                    insertRow(101, XID_1), commitRow(102, XID_1), insertRow(103, XID_2), commitRow(104, XID_2));
+
+            final ProcessResult result = mock.process(Scn.valueOf(100), Scn.valueOf(150));
+            assertThat(result.readStartScn()).isEqualTo(Scn.valueOf(104));
+            assertThat(source.getTransactionCache().isEmpty()).isTrue();
+            assertThat(source.getTransactionCache().getProcessedTransactionCount()).isEqualTo(1);
+        }
+    }
+
+    @Test
     @FixFor("debezium/dbz#3039")
     public void testReadPositionAdvancesWhenWindowMaxAdvancesPastEldestTransaction() throws Exception {
         if (!isTransactionAbandonmentSupported()) {
