@@ -53,7 +53,6 @@ public abstract class AbstractTransactionCacheRestartTest {
         cacheProvider.getTransactionCache().addTransactionEvent(withEvents, withEvents.getNextEventId(), event("1"));
         cacheProvider.getTransactionCache().addTransactionEvent(withEvents, withEvents.getNextEventId(), event("2"));
         cacheProvider.getTransactionCache().syncTransaction(withEvents);
-        cacheProvider.getProcessedTransactionsCache().put("0a000300cc000000", "100");
 
         // Graceful stop and restart over the same persisted buffer
         closeProvider();
@@ -63,7 +62,6 @@ public abstract class AbstractTransactionCacheRestartTest {
         assertThat(cache.isEmpty()).isTrue();
         assertThat(cache.getTransactionCount()).isEqualTo(0);
         assertThat(cache.getTransactionEvents()).isEqualTo(0);
-        assertThat(cacheProvider.getProcessedTransactionsCache().isEmpty()).isTrue();
 
         // Re-mining the in-progress transaction rebuilds it from its first event
         final Transaction transaction = createTransaction(withEvents.getTransactionId());

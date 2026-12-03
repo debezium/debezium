@@ -240,6 +240,36 @@ public interface LogMinerTransactionCache {
     void clear();
 
     /**
+     * Remembers a transaction that committed or rolled back, so that its rows are skipped when they are mined again.
+     *
+     * @param transactionId the transaction identifier
+     * @param endScn the system change number at which the transaction committed or rolled back, should not be {@code null}
+     */
+    void markTransactionProcessed(String transactionId, Scn endScn);
+
+    /**
+     * Returns whether a transaction is remembered as having committed or rolled back. A transaction may be forgotten
+     * early when the cap on remembered transactions is reached, which only costs buffering its rows again until its
+     * commit or rollback is recognized.
+     *
+     * @param transactionId the transaction identifier
+     * @return {@code true} if the transaction is remembered as processed, {@code false} otherwise
+     */
+    boolean isTransactionProcessed(String transactionId);
+
+    /**
+     * Forgets the processed transactions that committed or rolled back before the given system change number.
+     *
+     * @param scn the system change number, should not be {@code null}
+     */
+    void removeProcessedTransactionsBefore(Scn scn);
+
+    /**
+     * @return the number of processed transactions remembered
+     */
+    int getProcessedTransactionCount();
+
+    /**
      * Resets the transaction state as if it has no transaction events.
      *
      * @param transaction the transaction to reset, should not be {@code null}

@@ -72,6 +72,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
 
     public static final int DEFAULT_LOG_MINING_BUFFER_CHUNK_SIZE = 64 * 1024;
     public static final int DEFAULT_LOG_MINING_BUFFER_GROWTH_MAX = 64 * 1024;
+    public static final int DEFAULT_LOG_MINING_BUFFER_PROCESSED_TRANSACTIONS_MAX = 1_000_000;
 
     public static final Field PORT = RelationalDatabaseConnectorConfig.PORT
             .withDefault(DEFAULT_PORT);
@@ -480,14 +481,15 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withValidation(OracleConnectorConfig::validateRemovedTransactionsCacheOption)
             .withDescription("No longer used; transactions are kept on the heap and the 'transactions' cache has been removed.");
 
+    @Deprecated
     public static final Field LOG_MINING_BUFFER_INFINISPAN_CACHE_PROCESSED_TRANSACTIONS = Field.create("log.mining.buffer.infinispan.cache.processed_transactions")
             .withDisplayName("Infinispan 'processed-transactions' cache configuration")
             .withType(Type.STRING)
             .withWidth(Width.LONG)
             .withImportance(Importance.LOW)
             .withGroup(Field.createGroupEntry(Field.Group.CONNECTION_ADVANCED))
-            .withValidation(OracleConnectorConfig::validateLogMiningInfinispanCacheConfiguration)
-            .withDescription("Specifies the XML configuration for the Infinispan 'processed-transactions' cache");
+            .withValidation(OracleConnectorConfig::validateRemovedProcessedTransactionsCacheOption)
+            .withDescription("No longer used; recently processed transactions are kept on the heap and the 'processed-transactions' cache has been removed.");
 
     public static final Field LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS = Field.create("log.mining.buffer.infinispan.cache.events")
             .withDisplayName("Infinispan 'events' cache configurations")
@@ -700,14 +702,14 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withValidation(OracleConnectorConfig::validateRemovedTransactionsCacheOption)
             .withDescription("No longer used; transactions are kept on the heap and the 'transactions' cache has been removed.");
 
+    @Deprecated
     public static final Field LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG = Field.create("log.mining.buffer.ehcache.processedtransactions.config")
             .withDisplayName("Defines the partial ehcache configuration for the processed transaction cache")
             .withType(Type.STRING)
             .withWidth(Width.LONG)
             .withImportance(Importance.LOW)
-            .withValidation(OracleConnectorConfig::validateEhcacheCacheConfigField)
-            .withDescription("Specifies the inner body the Ehcache <cache/> tag for the processed transaction cache, but " +
-                    "should not include the <key-type/> nor the <value-type/> attributes as these are managed by Debezium.");
+            .withValidation(OracleConnectorConfig::validateRemovedProcessedTransactionsCacheOption)
+            .withDescription("No longer used; recently processed transactions are kept on the heap and the 'processed-transactions' cache has been removed.");
 
     @Deprecated
     public static final Field LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG = Field.create("log.mining.buffer.ehcache.schemachanges.config")
@@ -866,6 +868,17 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withValidation(OracleConnectorConfig::validateLogMiningUseCteQuery)
             .withDescription("No longer used; the CTE query mode has been removed.");
 
+    public static final Field LOG_MINING_BUFFER_PROCESSED_TRANSACTIONS_MAX = Field.createInternal("log.mining.buffer.processed.transactions.max")
+            .withDisplayName("Recently processed transactions cap")
+            .withType(Type.INT)
+            .withWidth(Width.SHORT)
+            .withImportance(Importance.LOW)
+            .withDefault(DEFAULT_LOG_MINING_BUFFER_PROCESSED_TRANSACTIONS_MAX)
+            .withValidation(Field::isNonNegativeInteger)
+            .withDescription("The most recently processed transactions that the transaction buffer remembers, so that their rows are " +
+                    "skipped when they are mined again. When the cap is reached, the oldest are forgotten first, which only costs " +
+                    "buffering such a transaction again until its commit is recognized. Set to 0 for no cap.");
+
     public static final Field LOG_MINING_REDO_THREAD_SCN_ADJUSTMENT = Field.createInternal("log.mining.redo.thread.scn.adjustment")
             .withDisplayName("SCN adjustment value")
             .withType(Type.INT)
@@ -922,6 +935,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                     LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, LOG_MINING_BUFFER_DEFERRED_TRANSACTION_RETENTION_MS, LOG_MINING_BUFFER_REREAD_TRANSACTIONS,
                     LOG_MINING_PATH_DICTIONARY,
                     LOG_MINING_BUFFER_CHUNK_SIZE, LOG_MINING_BUFFER_COMPRESSION, LOG_MINING_BUFFER_GROWTH_MAX,
+                    LOG_MINING_BUFFER_PROCESSED_TRANSACTIONS_MAX,
                     LOG_MINING_USE_CTE_QUERY,
                     LOG_MINING_REDO_THREAD_SCN_ADJUSTMENT, LOG_MINING_HASH_AREA_SIZE, LOG_MINING_SORT_AREA_SIZE, LOG_MINING_LOG_COUNT_MIN,
                     LOG_MINING_LOG_COUNT_GROWTH_MAX)
@@ -979,6 +993,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     private final int logMiningBufferChunkSize;
     private final boolean logMiningBufferCompression;
     private final int logMiningBufferGrowthMax;
+    private final int logMiningBufferProcessedTransactionsMax;
     private final int logMiningLogFileQueryMaxRetries;
     private final Duration logMiningInitialDelay;
     private final Duration logMiningMaxDelay;
@@ -1066,6 +1081,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
         this.logMiningBufferChunkSize = config.getInteger(LOG_MINING_BUFFER_CHUNK_SIZE);
         this.logMiningBufferCompression = config.getBoolean(LOG_MINING_BUFFER_COMPRESSION);
         this.logMiningBufferGrowthMax = config.getInteger(LOG_MINING_BUFFER_GROWTH_MAX);
+        this.logMiningBufferProcessedTransactionsMax = config.getInteger(LOG_MINING_BUFFER_PROCESSED_TRANSACTIONS_MAX);
         this.archiveLogOnlyScnPollTime = Duration.ofMillis(config.getInteger(LOG_MINING_ARCHIVE_LOG_ONLY_SCN_POLL_INTERVAL_MS));
         this.logMiningPollInterval = Duration.ofMillis(config.getLong(LOG_MINING_POLL_INTERVAL_MS));
         this.logMiningLogFileQueryMaxRetries = config.getInteger(LOG_MINING_LOG_QUERY_MAX_RETRIES);
@@ -2053,6 +2069,13 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     }
 
     /**
+     * @return the most recently processed transactions the transaction buffer remembers, {@code 0} for no cap
+     */
+    public int getLogMiningBufferProcessedTransactionsMax() {
+        return logMiningBufferProcessedTransactionsMax;
+    }
+
+    /**
      * @return the maximum number of retries that should be used to resolve log filenames for mining
      */
     public int getMaximumNumberOfLogQueryRetries() {
@@ -2672,6 +2695,18 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             // and not every time a configuration object is created.
             LOGGER.warn("The '{}' option is no longer used, transaction metadata (not events) are kept on the heap and the 'transactions' cache has been " +
                     "removed. The option can be removed from the configuration, and an existing 'transactions' cache can be deleted.", field.name());
+        }
+        return 0;
+    }
+
+    public static int validateRemovedProcessedTransactionsCacheOption(Configuration config, Field field, ValidationOutput problems) {
+        if (config.hasKey(field.name())) {
+            // The processed transactions cache has been removed, only inform the user that the option has no effect.
+            // This is done during validation rather than in the constructor so that it is logged on start-up
+            // and not every time a configuration object is created.
+            LOGGER.warn("The '{}' option is no longer used, recently processed transactions are kept on the heap and the " +
+                    "'processed-transactions' cache has been removed. The option can be removed from the configuration, and an existing " +
+                    "'processed-transactions' cache can be deleted.", field.name());
         }
         return 0;
     }

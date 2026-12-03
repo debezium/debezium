@@ -7,7 +7,6 @@ package io.debezium.connector.oracle.logminer.buffered.ehcache;
 
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG;
-import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG;
 
 import java.io.BufferedReader;
 import java.io.InputStream;
@@ -38,7 +37,6 @@ import io.debezium.DebeziumException;
 import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.logminer.buffered.AbstractCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.LogMinerCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.buffered.PackedLogMinerTransactionCache;
 
@@ -59,11 +57,11 @@ public class EhcacheCacheProvider extends AbstractCacheProvider {
     private static final String JDK_DOCUMENT_BUILDER_FACTORY_IMPL = "com.sun.org.apache.xerces.internal.jaxp.DocumentBuilderFactoryImpl";
 
     private static final String LEGACY_TRANSACTIONS_CACHE_NAME = "transactions";
+    private static final String LEGACY_PROCESSED_TRANSACTIONS_CACHE_NAME = "processed-transactions";
 
     private final boolean dropBufferOnStop;
     private final CacheManager cacheManager;
     private final PackedLogMinerTransactionCache transactionCache;
-    private final EhcacheLogMinerCache<String, String> processedTransactionsCache;
 
     public EhcacheCacheProvider(OracleConnectorConfig connectorConfig) {
         LOGGER.info("Using Ehcache provider to buffer transactions");
@@ -73,18 +71,12 @@ public class EhcacheCacheProvider extends AbstractCacheProvider {
 
         final EhcacheEvictionListener evictionListener = new EhcacheEvictionListener();
 
-        this.processedTransactionsCache = createProcessedTransactionCache(evictionListener);
         this.transactionCache = createTransactionCache(connectorConfig, evictionListener);
     }
 
     @Override
     public LogMinerTransactionCache getTransactionCache() {
         return transactionCache;
-    }
-
-    @Override
-    public LogMinerCache<String, String> getProcessedTransactionsCache() {
-        return processedTransactionsCache;
     }
 
     @Override
@@ -95,9 +87,7 @@ public class EhcacheCacheProvider extends AbstractCacheProvider {
                 if (dropBufferOnStop) {
                     LOGGER.info("Clearing Ehcache caches");
                     transactionCache.clear();
-                    processedTransactionsCache.clear();
 
-                    cacheManager.removeCache(PROCESSED_TRANSACTIONS_CACHE_NAME);
                     cacheManager.removeCache(EVENTS_CACHE_NAME);
                 }
 
@@ -152,11 +142,12 @@ public class EhcacheCacheProvider extends AbstractCacheProvider {
     /**
      * Removes the persisted data of the buffer's caches before the cache manager opens them. The buffer is
      * transient, and a cache persisted by an earlier version may hold another value type, which Ehcache refuses
-     * to open; the 'transactions' cache of earlier versions is no longer created and is removed too.
+     * to open; the 'transactions' and 'processed-transactions' caches of earlier versions are no longer created and are
+     * removed too.
      */
     private static void destroyBufferLeftByPreviousRun(PersistentCacheManager cacheManager) throws CachePersistenceException {
         LOGGER.info("Removing any transaction buffer left by a previous run; in-flight transactions are mined again from the offsets.");
-        for (String cacheName : new String[]{ EVENTS_CACHE_NAME, PROCESSED_TRANSACTIONS_CACHE_NAME, LEGACY_TRANSACTIONS_CACHE_NAME }) {
+        for (String cacheName : new String[]{ EVENTS_CACHE_NAME, LEGACY_TRANSACTIONS_CACHE_NAME, LEGACY_PROCESSED_TRANSACTIONS_CACHE_NAME }) {
             cacheManager.destroyCache(cacheName);
         }
     }
@@ -172,8 +163,6 @@ public class EhcacheCacheProvider extends AbstractCacheProvider {
         return readConfigurationTemplate()
                 .replace("${log.mining.buffer.ehcache.global.config}",
                         configuration.getString(LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG, ""))
-                .replace("${log.mining.buffer.ehcache.processedtransactions.config}",
-                        configuration.getString(LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG, ""))
                 .replace("${log.mining.buffer.ehcache.events.config}",
                         configuration.getString(LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG, ""));
     }
@@ -206,14 +195,8 @@ public class EhcacheCacheProvider extends AbstractCacheProvider {
                 new EhcacheChunkStore(events, evictionListener),
                 connectorConfig.getLogMiningBufferChunkSize(),
                 connectorConfig.getLogMiningBufferGrowthMax(),
-                connectorConfig.isLogMiningBufferCompression());
-    }
-
-    private EhcacheLogMinerCache<String, String> createProcessedTransactionCache(EhcacheEvictionListener evictionListener) {
-        return new EhcacheLogMinerCache<>(
-                getCache(PROCESSED_TRANSACTIONS_CACHE_NAME, String.class, String.class, evictionListener),
-                PROCESSED_TRANSACTIONS_CACHE_NAME,
-                evictionListener);
+                connectorConfig.isLogMiningBufferCompression(),
+                connectorConfig.getLogMiningBufferProcessedTransactionsMax());
     }
 
 }
