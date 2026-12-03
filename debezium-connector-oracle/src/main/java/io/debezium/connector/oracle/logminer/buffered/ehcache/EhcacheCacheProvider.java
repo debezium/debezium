@@ -8,7 +8,6 @@ package io.debezium.connector.oracle.logminer.buffered.ehcache;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG;
-import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_TRANSACTIONS_CONFIG;
 
 import java.io.BufferedReader;
 import java.io.InputStream;
@@ -23,6 +22,8 @@ import javax.xml.parsers.ParserConfigurationException;
 
 import org.ehcache.Cache;
 import org.ehcache.CacheManager;
+import org.ehcache.CachePersistenceException;
+import org.ehcache.PersistentCacheManager;
 import org.ehcache.config.builders.CacheManagerBuilder;
 import org.ehcache.event.EventFiring;
 import org.ehcache.event.EventOrdering;
@@ -39,11 +40,12 @@ import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.logminer.buffered.AbstractCacheProvider;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
-import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
+import io.debezium.connector.oracle.logminer.buffered.packed.PackedLogMinerTransactionCache;
 
 /**
- * Provides access to various transaction-focused caches to store transaction details in Ehcache
- * while processing change events from Oracle LogMiner's buffered implementation.
+ * Provides access to various transaction-focused caches while processing change events from Oracle LogMiner's
+ * buffered implementation. Transactions and the per-event arrays of their events are kept on the heap, and the
+ * sealed payload chunks of the events in the Ehcache {@code events} cache.
  *
  * @author Chris Cranford
  */
@@ -56,9 +58,11 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
     private static final String FEATURE_EXTERNAL_PARAMETER_ENTITIES = "http://xml.org/sax/features/external-parameter-entities";
     private static final String JDK_DOCUMENT_BUILDER_FACTORY_IMPL = "com.sun.org.apache.xerces.internal.jaxp.DocumentBuilderFactoryImpl";
 
+    private static final String LEGACY_TRANSACTIONS_CACHE_NAME = "transactions";
+
     private final boolean dropBufferOnStop;
     private final CacheManager cacheManager;
-    private final EhcacheLogMinerTransactionCache transactionCache;
+    private final PackedLogMinerTransactionCache<EhcacheTransaction> transactionCache;
     private final EhcacheLogMinerCache<String, String> processedTransactionsCache;
 
     public EhcacheCacheProvider(OracleConnectorConfig connectorConfig) {
@@ -70,7 +74,7 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
         final EhcacheEvictionListener evictionListener = new EhcacheEvictionListener();
 
         this.processedTransactionsCache = createProcessedTransactionCache(evictionListener);
-        this.transactionCache = createTransactionCache(evictionListener);
+        this.transactionCache = createTransactionCache(connectorConfig, evictionListener);
     }
 
     @Override
@@ -93,7 +97,6 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
                     transactionCache.clear();
                     processedTransactionsCache.clear();
 
-                    cacheManager.removeCache(TRANSACTIONS_CACHE_NAME);
                     cacheManager.removeCache(PROCESSED_TRANSACTIONS_CACHE_NAME);
                     cacheManager.removeCache(EVENTS_CACHE_NAME);
                 }
@@ -134,12 +137,27 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
             final Document xmlDocument = builder.parse(new InputSource(new StringReader(xmlData)));
 
             final CacheManager cacheManager = CacheManagerBuilder.newCacheManager(new XmlConfiguration(xmlDocument));
+            if (cacheManager instanceof PersistentCacheManager persistentCacheManager) {
+                destroyBufferLeftByPreviousRun(persistentCacheManager);
+            }
             cacheManager.init();
 
             return cacheManager;
         }
         catch (Exception e) {
             throw new DebeziumException("Failed to create Ehcache cache manager", e);
+        }
+    }
+
+    /**
+     * Removes the persisted data of the buffer's caches before the cache manager opens them. The buffer is
+     * transient, and a cache persisted by an earlier version may hold another value type, which Ehcache refuses
+     * to open; the 'transactions' cache of earlier versions is no longer created and is removed too.
+     */
+    private static void destroyBufferLeftByPreviousRun(PersistentCacheManager cacheManager) throws CachePersistenceException {
+        LOGGER.info("Removing any transaction buffer left by a previous run; in-flight transactions are mined again from the offsets.");
+        for (String cacheName : new String[]{ EVENTS_CACHE_NAME, PROCESSED_TRANSACTIONS_CACHE_NAME, LEGACY_TRANSACTIONS_CACHE_NAME }) {
+            cacheManager.destroyCache(cacheName);
         }
     }
 
@@ -154,8 +172,6 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
         return readConfigurationTemplate()
                 .replace("${log.mining.buffer.ehcache.global.config}",
                         configuration.getString(LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG, ""))
-                .replace("${log.mining.buffer.ehcache.transactions.config}",
-                        configuration.getString(LOG_MINING_BUFFER_EHCACHE_TRANSACTIONS_CONFIG, ""))
                 .replace("${log.mining.buffer.ehcache.processedtransactions.config}",
                         configuration.getString(LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG, ""))
                 .replace("${log.mining.buffer.ehcache.events.config}",
@@ -183,15 +199,14 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
         return cache;
     }
 
-    private EhcacheLogMinerTransactionCache createTransactionCache(EhcacheEvictionListener evictionListener) {
-        final Cache<String, EhcacheTransaction> transactions = getCache(TRANSACTIONS_CACHE_NAME, String.class, EhcacheTransaction.class, evictionListener);
-        final Cache<String, LogMinerEvent> events = getCache(EVENTS_CACHE_NAME, String.class, LogMinerEvent.class, evictionListener);
-
-        clearBufferLeftByPreviousRun(processedTransactionsCache,
-                new EhcacheLogMinerCache<>(transactions, TRANSACTIONS_CACHE_NAME, evictionListener),
-                new EhcacheLogMinerCache<>(events, EVENTS_CACHE_NAME, evictionListener));
-
-        return new EhcacheLogMinerTransactionCache(transactions, events, evictionListener);
+    private PackedLogMinerTransactionCache<EhcacheTransaction> createTransactionCache(OracleConnectorConfig connectorConfig,
+                                                                                      EhcacheEvictionListener evictionListener) {
+        final Cache<String, byte[]> events = getCache(EVENTS_CACHE_NAME, String.class, byte[].class, evictionListener);
+        return new PackedLogMinerTransactionCache<>(
+                new EhcacheChunkStore(events, evictionListener),
+                connectorConfig.getLogMiningBufferMemoryChunkSize(),
+                connectorConfig.getLogMiningBufferMemoryGrowthMax(),
+                connectorConfig.isLogMiningBufferMemoryCompression());
     }
 
     private EhcacheLogMinerCache<String, String> createProcessedTransactionCache(EhcacheEvictionListener evictionListener) {
