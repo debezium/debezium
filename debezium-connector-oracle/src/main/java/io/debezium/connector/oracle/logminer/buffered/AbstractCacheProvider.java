@@ -13,7 +13,7 @@ import org.slf4j.LoggerFactory;
  *
  * @author Chris Cranford
  */
-public abstract class AbstractCacheProvider<T extends Transaction> implements CacheProvider<T> {
+public abstract class AbstractCacheProvider implements CacheProvider {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AbstractCacheProvider.class);
 

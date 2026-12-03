@@ -8,17 +8,10 @@ package io.debezium.connector.oracle.logminer.buffered;
 import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.logminer.buffered.memory.MemoryCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.memory.MemoryTransaction;
-import io.debezium.connector.oracle.logminer.buffered.memory.MemoryTransactionFactory;
 
-public class MemoryPartialRollbackFilterTest extends AbstractPartialRollbackFilterTest<MemoryTransaction> {
+public class MemoryPartialRollbackFilterTest extends AbstractPartialRollbackFilterTest {
     @Override
-    protected CacheProvider<MemoryTransaction> getCacheProvider() {
+    protected CacheProvider getCacheProvider() {
         return new MemoryCacheProvider(new OracleConnectorConfig(Configuration.empty()));
-    }
-
-    @Override
-    protected TransactionFactory<MemoryTransaction> getTransactionFactory() {
-        return new MemoryTransactionFactory();
     }
 }

@@ -44,12 +44,9 @@ import io.debezium.connector.oracle.logminer.SqlUtils;
 import io.debezium.connector.oracle.logminer.StatementGroupCommitConsumer;
 import io.debezium.connector.oracle.logminer.StatementGroupCommitConsumer.SequenceSource;
 import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheTransactionFactory;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.EmbeddedInfinispanCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.infinispan.InfinispanTransactionFactory;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.RemoteInfinispanCacheProvider;
 import io.debezium.connector.oracle.logminer.buffered.memory.MemoryCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.memory.MemoryTransactionFactory;
 import io.debezium.connector.oracle.logminer.events.DmlEvent;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
@@ -85,8 +82,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     private static final int ORACLE_TRANSACTION_ID_PREFIX_LENGTH = 8;
 
     private final String queryString;
-    private final CacheProvider<Transaction> cacheProvider;
-    private final TransactionFactory<Transaction> transactionFactory;
+    private final CacheProvider cacheProvider;
 
     private Instant lastProcessedScnChangeTime = null;
     private Scn lastProcessedScn = Scn.NULL;
@@ -105,7 +101,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     }
 
     private Transaction createTransaction(DeferredTransaction deferredTransaction) {
-        return transactionFactory.createTransaction(
+        return new Transaction(
                 deferredTransaction.transactionId(),
                 deferredTransaction.startScn(),
                 deferredTransaction.changeTime(),
@@ -126,7 +122,6 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         this.queryString = new BufferedLogMinerQueryBuilder(connectorConfig).getQuery();
         this.cacheProvider = createCacheProvider(connectorConfig);
-        this.transactionFactory = createTransactionFactory(connectorConfig);
     }
 
     @Override
@@ -276,22 +271,12 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         return !logsWithLastMiningStartPosition.equals(logsWithNextMiningStartPosition);
     }
 
-    @SuppressWarnings("unchecked")
-    private <T extends Transaction> CacheProvider<T> createCacheProvider(OracleConnectorConfig connectorConfig) {
-        return (CacheProvider<T>) switch (connectorConfig.getLogMiningBufferType()) {
+    private CacheProvider createCacheProvider(OracleConnectorConfig connectorConfig) {
+        return switch (connectorConfig.getLogMiningBufferType()) {
             case MEMORY -> new MemoryCacheProvider(connectorConfig);
             case INFINISPAN_EMBEDDED -> new EmbeddedInfinispanCacheProvider(connectorConfig);
             case INFINISPAN_REMOTE -> new RemoteInfinispanCacheProvider(connectorConfig);
             case EHCACHE -> new EhcacheCacheProvider(connectorConfig);
-        };
-    }
-
-    @SuppressWarnings("unchecked")
-    private <T extends Transaction> TransactionFactory<T> createTransactionFactory(OracleConnectorConfig connectorConfig) {
-        return (TransactionFactory<T>) switch (connectorConfig.getLogMiningBufferType()) {
-            case MEMORY -> new MemoryTransactionFactory();
-            case INFINISPAN_EMBEDDED, INFINISPAN_REMOTE -> new InfinispanTransactionFactory();
-            case EHCACHE -> new EhcacheTransactionFactory();
         };
     }
 
@@ -322,7 +307,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     }
 
     @VisibleForTesting
-    protected LogMinerTransactionCache<Transaction> getTransactionCache() {
+    protected LogMinerTransactionCache getTransactionCache() {
         return cacheProvider.getTransactionCache();
     }
 
@@ -508,7 +493,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
             final Transaction transaction = getTransactionCache().getTransaction(transactionId);
             if (transaction == null) {
-                getTransactionCache().addTransaction(transactionFactory.createTransaction(event));
+                getTransactionCache().addTransaction(new Transaction(event));
                 getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());
             }
             else {
@@ -1049,7 +1034,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
      * at or before the SCN are only partially re-read, so they keep their events.
      */
     private void resetTransactionsForReread(Scn readStartScn) {
-        final LogMinerTransactionCache<Transaction> cache = getTransactionCache();
+        final LogMinerTransactionCache cache = getTransactionCache();
         cache.streamTransactionsAndReturn(stream -> stream.filter(t -> t.getStartScn().compareTo(readStartScn) > 0).toList())
                 .forEach(cache::resetTransactionToStart);
     }
@@ -1333,7 +1318,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
             if (transaction == null) {
                 LOGGER.trace("Transaction {} is not in cache, creating.", transactionId);
-                transaction = transactionFactory.createTransaction(event);
+                transaction = new Transaction(event);
                 getTransactionCache().addTransaction(transaction);
 
                 getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());

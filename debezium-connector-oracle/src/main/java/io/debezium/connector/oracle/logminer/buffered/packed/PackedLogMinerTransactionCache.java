@@ -31,13 +31,11 @@ import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
  * partial rollback filter reads, and shared, optionally compressed, chunks for the rest, instead of an object
  * per event. An event's key is its position in the transaction.
  *
- * @param <T> the transaction type
- *
  * @author Chris Cranford
  */
-public class PackedLogMinerTransactionCache<T extends Transaction> extends AbstractLogMinerTransactionCache<T> {
+public class PackedLogMinerTransactionCache extends AbstractLogMinerTransactionCache {
 
-    private final Map<String, T> transactionsByTransactionId = new HashMap<>();
+    private final Map<String, Transaction> transactionsByTransactionId = new HashMap<>();
     private final Map<String, PackedTransaction> eventsByTransactionId = new HashMap<>();
 
     // Shared by the packed transactions of the cache
@@ -64,17 +62,17 @@ public class PackedLogMinerTransactionCache<T extends Transaction> extends Abstr
     }
 
     @Override
-    public T getTransaction(String transactionId) {
+    public Transaction getTransaction(String transactionId) {
         return transactionsByTransactionId.get(transactionId);
     }
 
     @Override
-    public void addTransaction(T transaction) {
+    public void addTransaction(Transaction transaction) {
         transactionsByTransactionId.put(transaction.getTransactionId(), transaction);
     }
 
     @Override
-    public void removeTransaction(T transaction) {
+    public void removeTransaction(Transaction transaction) {
         transactionsByTransactionId.remove(transaction.getTransactionId());
     }
 
@@ -94,12 +92,12 @@ public class PackedLogMinerTransactionCache<T extends Transaction> extends Abstr
     }
 
     @Override
-    public <R> R streamTransactionsAndReturn(Function<Stream<T>, R> consumer) {
+    public <R> R streamTransactionsAndReturn(Function<Stream<Transaction>, R> consumer) {
         return consumer.apply(transactionsByTransactionId.values().stream());
     }
 
     @Override
-    public void transactions(Consumer<Stream<T>> consumer) {
+    public void transactions(Consumer<Stream<Transaction>> consumer) {
         consumer.accept(transactionsByTransactionId.values().stream());
     }
 
@@ -115,12 +113,12 @@ public class PackedLogMinerTransactionCache<T extends Transaction> extends Abstr
     }
 
     @Override
-    public void forEachEvent(T transaction, InterruptiblePredicate<LogMinerEvent> predicate) throws InterruptedException {
+    public void forEachEvent(Transaction transaction, InterruptiblePredicate<LogMinerEvent> predicate) throws InterruptedException {
         forEachEventFiltered(transaction, position -> true, predicate);
     }
 
     @Override
-    public void forEachEventFiltered(T transaction, IntPredicate positionFilter, InterruptiblePredicate<LogMinerEvent> predicate)
+    public void forEachEventFiltered(Transaction transaction, IntPredicate positionFilter, InterruptiblePredicate<LogMinerEvent> predicate)
             throws InterruptedException {
         final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
         if (events != null) {
@@ -129,24 +127,24 @@ public class PackedLogMinerTransactionCache<T extends Transaction> extends Abstr
     }
 
     @Override
-    public T getAndRemoveTransaction(String transactionId) {
+    public Transaction getAndRemoveTransaction(String transactionId) {
         return transactionsByTransactionId.remove(transactionId);
     }
 
     @Override
-    public LogMinerEvent getTransactionEvent(T transaction, int eventKey) {
+    public LogMinerEvent getTransactionEvent(Transaction transaction, int eventKey) {
         final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
         return events == null || eventKey >= events.count() ? null : events.get(eventKey);
     }
 
     @Override
-    public EventMetadataColumns getEventMetadata(T transaction) {
+    public EventMetadataColumns getEventMetadata(Transaction transaction) {
         final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
         return events == null ? null : events.metadata();
     }
 
     @Override
-    public void addTransactionEvent(T transaction, int eventKey, LogMinerEvent event) {
+    public void addTransactionEvent(Transaction transaction, int eventKey, LogMinerEvent event) {
         final PackedTransaction events = eventsByTransactionId.computeIfAbsent(transaction.getTransactionId(),
                 id -> new PackedTransaction(id, transaction.getStartScn(), tables, codec, store, chunkSize, growthMax, compressor));
         if (eventKey < events.count()) {
@@ -162,7 +160,7 @@ public class PackedLogMinerTransactionCache<T extends Transaction> extends Abstr
     }
 
     @Override
-    public void removeTransactionEvents(T transaction) {
+    public void removeTransactionEvents(Transaction transaction) {
         super.removeTransactionEvents(transaction);
         final PackedTransaction events = eventsByTransactionId.remove(transaction.getTransactionId());
         if (events != null) {
@@ -172,14 +170,14 @@ public class PackedLogMinerTransactionCache<T extends Transaction> extends Abstr
     }
 
     @Override
-    public boolean containsTransactionEvent(T transaction, int eventKey) {
+    public boolean containsTransactionEvent(Transaction transaction, int eventKey) {
         // Positions are never reused, so an event is present when its position was assigned
         final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
         return events != null && events.count() > eventKey;
     }
 
     @Override
-    public int getTransactionEventCount(T transaction) {
+    public int getTransactionEventCount(Transaction transaction) {
         final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
         return events == null ? 0 : events.count();
     }
@@ -197,8 +195,8 @@ public class PackedLogMinerTransactionCache<T extends Transaction> extends Abstr
     @Override
     public Optional<ScnDetails> getEldestTransactionScnDetailsInCache() {
         // Called for every commit, so a plain loop over the transactions is used rather than a stream
-        T eldest = null;
-        for (T transaction : transactionsByTransactionId.values()) {
+        Transaction eldest = null;
+        for (Transaction transaction : transactionsByTransactionId.values()) {
             if (eldest == null || compareTransactionScnDetails(transaction, eldest) < 0) {
                 eldest = transaction;
             }
@@ -207,7 +205,7 @@ public class PackedLogMinerTransactionCache<T extends Transaction> extends Abstr
     }
 
     @Override
-    public void syncTransaction(T transaction) {
+    public void syncTransaction(Transaction transaction) {
         // Changing the heap instance is sufficient, therefore this is a no-op
     }
 }

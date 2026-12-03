@@ -9,22 +9,15 @@ import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.OracleConnectorConfig.LogMiningBufferType;
 import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheTransaction;
-import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheTransactionFactory;
 import io.debezium.connector.oracle.util.TestHelper;
 
-public class EhcachePartialRollbackFilterTest extends AbstractPartialRollbackFilterTest<EhcacheTransaction> {
+public class EhcachePartialRollbackFilterTest extends AbstractPartialRollbackFilterTest {
 
     private static final Configuration CONFIG = getConfiguration();
 
     @Override
-    protected CacheProvider<EhcacheTransaction> getCacheProvider() {
+    protected CacheProvider getCacheProvider() {
         return new EhcacheCacheProvider(new OracleConnectorConfig(CONFIG));
-    }
-
-    @Override
-    protected TransactionFactory<EhcacheTransaction> getTransactionFactory() {
-        return new EhcacheTransactionFactory();
     }
 
     private static Configuration getConfiguration() {
@@ -33,5 +26,4 @@ public class EhcachePartialRollbackFilterTest extends AbstractPartialRollbackFil
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_DROP_ON_STOP, Boolean.TRUE);
         return TestHelper.withDefaultEhcacheConfigurations(configBuilder, 1024 * 66).build();
     }
-
 }

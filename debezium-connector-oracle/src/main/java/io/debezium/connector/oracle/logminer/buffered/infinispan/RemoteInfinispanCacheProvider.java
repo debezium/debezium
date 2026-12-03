@@ -37,7 +37,7 @@ import io.debezium.connector.oracle.logminer.buffered.packed.PackedLogMinerTrans
  *
  * @author Chris Cranford
  */
-public class RemoteInfinispanCacheProvider extends AbstractCacheProvider<InfinispanTransaction> {
+public class RemoteInfinispanCacheProvider extends AbstractCacheProvider {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(RemoteInfinispanCacheProvider.class);
 
@@ -48,7 +48,7 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider<Infinis
 
     private final boolean dropBufferOnStop;
     private final RemoteCacheManager cacheManager;
-    private final PackedLogMinerTransactionCache<InfinispanTransaction> transactionCache;
+    private final PackedLogMinerTransactionCache transactionCache;
     private final InfinispanLogMinerCache<String, String> processedTransactionsCache;
 
     public RemoteInfinispanCacheProvider(OracleConnectorConfig connectorConfig) {
@@ -64,7 +64,7 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider<Infinis
     }
 
     @Override
-    public LogMinerTransactionCache<InfinispanTransaction> getTransactionCache() {
+    public LogMinerTransactionCache getTransactionCache() {
         return transactionCache;
     }
 
@@ -118,12 +118,12 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider<Infinis
         return cache;
     }
 
-    private PackedLogMinerTransactionCache<InfinispanTransaction> createTransactionCache(OracleConnectorConfig connectorConfig) {
+    private PackedLogMinerTransactionCache createTransactionCache(OracleConnectorConfig connectorConfig) {
         final RemoteCache<String, byte[]> events = createCache(EVENTS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS);
 
         clearBufferLeftByPreviousRun(processedTransactionsCache, new InfinispanLogMinerCache<>(events));
 
-        return new PackedLogMinerTransactionCache<>(
+        return new PackedLogMinerTransactionCache(
                 new InfinispanChunkStore(events),
                 connectorConfig.getLogMiningBufferMemoryChunkSize(),
                 connectorConfig.getLogMiningBufferMemoryGrowthMax(),
