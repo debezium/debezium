@@ -611,6 +611,47 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
     }
 
+    @Test
+    @FixFor("debezium/dbz#3226")
+    public void testRollbackMultiRowInserts() throws Exception {
+        // CREATE TABLE MULTIROW(ID NUMERIC(18,0) PRIMARY KEY, COL0 VARCHAR2(20));
+        // INSERT INTO MULTIROW VALUES (1, 'keep');
+        // SAVEPOINT s1;
+        // INSERT INTO MULTIROW VALUES (2, 'single');
+        // INSERT INTO MULTIROW SELECT 10 + LEVEL, 'first' FROM DUAL CONNECT BY LEVEL <= 2;
+        // INSERT INTO MULTIROW SELECT 20 + LEVEL, 'second' FROM DUAL CONNECT BY LEVEL <= 2;
+        // ROLLBACK TO SAVEPOINT s1;
+        // INSERT INTO MULTIROW VALUES (3, 'keep');
+        // Version: 19c Enterprise Edition Release 19.3.0.0.0
+        // The rows of a multi-row insert share an RS_ID, and so do the rows of its undo, which come in the order
+        // the rows were inserted; the statements themselves are undone newest first
+        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "2"),
+                event(EventType.INSERT, 0, "DDDDDDDDDDDDDDDDDD", "3"),
+                event(EventType.INSERT, 0, "EEEEEEEEEEEEEEEEEE", "3"),
+                event(EventType.INSERT, 0, "FFFFFFFFFFFFFFFFFF", "4"),
+                event(EventType.INSERT, 0, "GGGGGGGGGGGGGGGGGG", "4"),
+                event(EventType.DELETE, 1, "FFFFFFFFFFFFFFFFFF", "5"),
+                event(EventType.DELETE, 1, "GGGGGGGGGGGGGGGGGG", "5"),
+                event(EventType.DELETE, 1, "DDDDDDDDDDDDDDDDDD", "6"),
+                event(EventType.DELETE, 1, "EEEEEEEEEEEEEEEEEE", "6"),
+                event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "7"),
+                event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "8"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.DELETE, 1, "FFFFFFFFFFFFFFFFFF", "5"),
+                event(EventType.DELETE, 1, "GGGGGGGGGGGGGGGGGG", "5"),
+                event(EventType.DELETE, 1, "DDDDDDDDDDDDDDDDDD", "6"),
+                event(EventType.DELETE, 1, "EEEEEEEEEEEEEEEEEE", "6"),
+                event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "7"),
+                event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "8"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
     // Supported without INTERNAL
 
     @Test
@@ -1176,6 +1217,28 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("has a different TABLE_NAME '" + OTHER_TABLE + "'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3226")
+    public void testRollbackInsertOutsideOfMultiRowInsert() throws Exception {
+        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        // The undo row reverts no row of the multi-row insert directly before it, and the search for its row
+        // stops at the statement's first row, rather than reverting a row of an earlier statement
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "2"),
+                event(EventType.INSERT, 0, "DDDDDDDDDDDDDDDDDD", "2"),
+                event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "2"),
+                event(EventType.INSERT, 0, "DDDDDDDDDDDDDDDDDD", "2"),
+                event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("has a different ROW_ID 'DDDDDDDDDDDDDDDDDD'")).isTrue();
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
         assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
     }
