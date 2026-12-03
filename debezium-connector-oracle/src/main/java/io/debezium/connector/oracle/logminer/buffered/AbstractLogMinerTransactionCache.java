@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 
 /**
@@ -24,10 +25,18 @@ public abstract class AbstractLogMinerTransactionCache implements LogMinerTransa
     private final Map<String, LogMinerEvent> lastEnqueuedEventByTransactionId = new HashMap<>();
     // Transactions with a rollback row, the only ones whose events need the undo pass at commit time
     private final Set<String> transactionsWithRollbacks = new HashSet<>();
+    private final ProcessedTransactions processedTransactions;
 
     // Running total of the events cached across all transactions, maintained by the implementations
     // so that it does not have to be computed by iterating all transactions on every enqueued event
     protected int transactionEvents;
+
+    /**
+     * @param processedTransactionsMax the most recently processed transactions to remember, {@code 0} for no cap
+     */
+    protected AbstractLogMinerTransactionCache(int processedTransactionsMax) {
+        this.processedTransactions = new ProcessedTransactions(processedTransactionsMax);
+    }
 
     @Override
     public int getTransactionEvents() {
@@ -59,6 +68,27 @@ public abstract class AbstractLogMinerTransactionCache implements LogMinerTransa
     @Override
     public void clear() {
         transactionsWithRollbacks.clear();
+        processedTransactions.clear();
+    }
+
+    @Override
+    public void markTransactionProcessed(String transactionId, Scn endScn) {
+        processedTransactions.add(transactionId, endScn);
+    }
+
+    @Override
+    public boolean isTransactionProcessed(String transactionId) {
+        return processedTransactions.contains(transactionId);
+    }
+
+    @Override
+    public void removeProcessedTransactionsBefore(Scn scn) {
+        processedTransactions.removeBefore(scn);
+    }
+
+    @Override
+    public int getProcessedTransactionCount() {
+        return processedTransactions.size();
     }
 
     @Override
