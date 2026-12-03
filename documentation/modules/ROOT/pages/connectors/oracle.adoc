@@ -1349,6 +1349,13 @@ The default buffer type is configured using `memory`.
 Under the default `memory` setting, the connector uses the heap memory of the JVM process to allocate and manage buffered event records.
 If you use the `memory` buffer setting, be sure that the amount of memory that you allocate to the Java process can accommodate long-running and large transactions in your environment.
 
+The heap buffer keeps the events of a transaction in a compact form rather than as one object per event.
+The fields that the connector reads to resolve a `ROLLBACK TO SAVEPOINT`, together with the SCN and the change time of each event, are held in primitive arrays that are indexed by the event's position in the transaction.
+These arrays grow by doubling until a growth step reaches xref:oracle-property-log-mining-buffer-memory-growth-max[`log.mining.buffer.memory.growth.max`] events, and by that many events at a time from then on, so that a very large transaction holds few unused slots.
+The redo SQL and the remaining values of consecutive events are written into shared chunks of xref:oracle-property-log-mining-buffer-memory-chunk-size[`log.mining.buffer.memory.chunk.size`] bytes.
+When xref:oracle-property-log-mining-buffer-memory-compression[`log.mining.buffer.memory.compression`] is enabled, the connector compresses a chunk with LZ4 as soon as it is full, and decompresses it when the transaction commits.
+The LZ4 library is provided by the Kafka clients; if it cannot be loaded, the connector logs a warning and stores the chunks uncompressed.
+
 When you set xref:oracle-property-log-mining-buffer-deferred-transaction-start[`log.mining.buffer.deferred.transaction.start`] to `true`, the connector retains lightweight metadata for transactions that emit only a `START` event until a DML event promotes the transaction into the main cache.
 To limit how long the connector retains metadata for transactions that never emit DML, set xref:oracle-property-log-mining-buffer-deferred-transaction-retention-ms[`log.mining.buffer.deferred.transaction.retention.ms`].
 
@@ -5175,6 +5182,25 @@ Transactions with event counts that exceed this threshold not be emitted and wil
 Changes that a `ROLLBACK TO SAVEPOINT` undoes count toward the threshold, because they are only left out when the transaction commits.
 The default behavior is there is no transaction event threshold.
 
+|[[oracle-property-log-mining-buffer-memory-chunk-size]]<<oracle-property-log-mining-buffer-memory-chunk-size, `+log.mining.buffer.memory.chunk.size+`>>
+|`65536`
+|The size in bytes of the chunks in which the heap transaction buffer stores the redo SQL and other values of the consecutive events of a transaction.
+A full chunk is compressed when xref:oracle-property-log-mining-buffer-memory-compression[`log.mining.buffer.memory.compression`] is enabled.
+Applies when xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`] is `memory`.
+
+|[[oracle-property-log-mining-buffer-memory-compression]]<<oracle-property-log-mining-buffer-memory-compression, `+log.mining.buffer.memory.compression+`>>
+|`true`
+|Specifies whether the heap transaction buffer compresses a payload chunk with LZ4 once it is full.
+Compression reduces the heap that the redo SQL of a transaction occupies, at the cost of compressing each chunk while mining and decompressing it when the transaction commits.
+Disable it where heap is plentiful or the stored data does not compress well.
+Applies when xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`] is `memory`.
+
+|[[oracle-property-log-mining-buffer-memory-growth-max]]<<oracle-property-log-mining-buffer-memory-growth-max, `+log.mining.buffer.memory.growth.max+`>>
+|`65536`
+|The most event slots by which the heap transaction buffer grows the per-event arrays of a transaction at a time.
+The arrays double until a growth step reaches this value, and grow by this value from then on, which bounds the unused slots of a large transaction.
+Applies when xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`] is `memory`.
+
 ifdef::community[]
 |[[oracle-property-log-mining-buffer-infinispan-cache-global]]<<oracle-property-log-mining-buffer-infinispan-cache-global, `+log.mining.buffer.infinispan.cache.global+`>>
 |No default
@@ -6003,6 +6029,7 @@ For more information, see xref:oracle-property-log-mining-transaction-retention-
 |[[oracle-streaming-metrics-number-of-events-in-buffer]]<<oracle-streaming-metrics-number-of-events-in-buffer, `+NumberOfEventsInBuffer+`>>
 |`long`
 |The number of events in the transaction buffer.
+This includes changes that a `ROLLBACK TO SAVEPOINT` undid, because the connector leaves them out only when the transaction commits.
 
 |[[oracle-streaming-metrics-number-of-active-transactions]]<<oracle-streaming-metrics-number-of-active-transactions, `+NumberOfActiveTransactions+`>>
 |`long`

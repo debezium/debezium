@@ -126,6 +126,11 @@ public class EhcacheLogMinerTransactionCache extends AbstractLogMinerTransaction
     }
 
     @Override
+    public LogMinerEvent getTransactionEvent(EhcacheTransaction transaction, int eventKey) {
+        return eventCache.get(transaction.getEventId(eventKey));
+    }
+
+    @Override
     public EhcacheTransaction getAndRemoveTransaction(String transactionId) {
         final EhcacheTransaction transaction = getTransaction(transactionId);
         if (transaction != null) {

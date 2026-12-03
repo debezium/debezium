@@ -16,19 +16,46 @@ import java.util.function.IntPredicate;
 import java.util.stream.Stream;
 
 import io.debezium.connector.oracle.logminer.buffered.AbstractLogMinerTransactionCache;
+import io.debezium.connector.oracle.logminer.buffered.EventMetadataColumns;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
+import io.debezium.connector.oracle.logminer.buffered.TableDictionary;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
+import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 
 /**
  * A concrete implementation of the {@link LogMinerTransactionCache} that stores transactions and events
  * in the JVM heap for fast access and management.
+ * <p>
+ * The events of a transaction are kept in a {@link PackedTransaction}: primitive arrays for the fields the
+ * partial rollback filter reads, and shared, optionally compressed, chunks for the rest, instead of an object
+ * per event. An event's key is its position in the transaction.
  *
  * @author Chris Cranford
  */
 public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionCache<MemoryTransaction> {
 
     private final Map<String, MemoryTransaction> transactionsByTransactionId = new HashMap<>();
-    private final Map<String, List<LogMinerEventEntry>> eventsByTransactionId = new HashMap<>();
+    private final Map<String, PackedTransaction> eventsByTransactionId = new HashMap<>();
+
+    // Shared by the packed transactions of the cache
+    private final TableDictionary tables = new TableDictionary();
+    private final OraclePayloadCodec codec = new OraclePayloadCodec();
+    private final int chunkSize;
+    private final int growthMax;
+    private final ChunkCompressor compressor;
+
+    /**
+     * Creates the heap-based transaction cache.
+     *
+     * @param chunkSize the capacity of a payload chunk in bytes
+     * @param growthMax the most positions a transaction's per-event arrays grow by at a time
+     * @param compression whether a full payload chunk is compressed
+     */
+    public MemoryLogMinerTransactionCache(int chunkSize, int growthMax, boolean compression) {
+        this.chunkSize = chunkSize;
+        this.growthMax = growthMax;
+        this.compressor = compression ? ChunkCompressor.lz4() : null;
+    }
 
     @Override
     public MemoryTransaction getTransaction(String transactionId) {
@@ -72,35 +99,26 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
 
     @Override
     public void eventKeys(Consumer<Stream<String>> consumer) {
-        consumer.accept(eventsByTransactionId.entrySet().stream()
-                .flatMap(entry -> {
-                    String outerKey = entry.getKey();
-                    return entry.getValue().stream().map(LogMinerEventEntry::eventId).map(key -> outerKey + "-" + key);
-                }));
+        final List<String> keys = new ArrayList<>();
+        eventsByTransactionId.forEach((transactionId, events) -> {
+            for (int id = 0; id < events.count(); id++) {
+                keys.add(transactionId + "-" + id);
+            }
+        });
+        consumer.accept(keys.stream());
     }
 
     @Override
     public void forEachEvent(MemoryTransaction transaction, InterruptiblePredicate<LogMinerEvent> predicate) throws InterruptedException {
-        final var events = eventsByTransactionId.get(transaction.getTransactionId());
-        if (events != null) {
-            for (LogMinerEventEntry entry : events) {
-                if (!predicate.test(entry.event())) {
-                    break;
-                }
-            }
-        }
+        forEachEventFiltered(transaction, position -> true, predicate);
     }
 
     @Override
     public void forEachEventFiltered(MemoryTransaction transaction, IntPredicate positionFilter, InterruptiblePredicate<LogMinerEvent> predicate)
             throws InterruptedException {
-        final var events = eventsByTransactionId.get(transaction.getTransactionId());
+        final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
         if (events != null) {
-            for (int position = 0; position < events.size(); position++) {
-                if (positionFilter.test(position) && !predicate.test(events.get(position).event())) {
-                    break;
-                }
-            }
+            events.forEach(positionFilter, predicate);
         }
     }
 
@@ -110,37 +128,53 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
     }
 
     @Override
-    public void addTransactionEvent(MemoryTransaction transaction, int eventKey, LogMinerEvent event) {
-        super.addTransactionEvent(transaction, eventKey, event);
+    public LogMinerEvent getTransactionEvent(MemoryTransaction transaction, int eventKey) {
+        final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
+        return events == null || eventKey >= events.count() ? null : events.get(eventKey);
+    }
 
-        List<LogMinerEventEntry> entries = eventsByTransactionId.computeIfAbsent(transaction.getTransactionId(), (id) -> new ArrayList<>());
-        entries.add(new LogMinerEventEntry(eventKey, event));
+    @Override
+    public EventMetadataColumns getEventMetadata(MemoryTransaction transaction) {
+        final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
+        return events == null ? null : events.metadata();
+    }
+
+    @Override
+    public void addTransactionEvent(MemoryTransaction transaction, int eventKey, LogMinerEvent event) {
+        final PackedTransaction events = eventsByTransactionId.computeIfAbsent(transaction.getTransactionId(),
+                id -> new PackedTransaction(transaction.getStartScn(), tables, codec, chunkSize, growthMax, compressor));
+        if (eventKey < events.count()) {
+            // Already stored, as containsTransactionEvent reports by position
+            return;
+        }
+        if (eventKey > events.count()) {
+            throw new IllegalArgumentException("Event key " + eventKey + " is not the next position of transaction " + transaction.getTransactionId());
+        }
+        super.addTransactionEvent(transaction, eventKey, event);
+        events.append((LogMinerRedoEvent) event);
         transactionEvents++;
     }
 
     @Override
     public void removeTransactionEvents(MemoryTransaction transaction) {
         super.removeTransactionEvents(transaction);
-
-        final List<LogMinerEventEntry> entries = eventsByTransactionId.remove(transaction.getTransactionId());
-        if (entries != null) {
-            transactionEvents -= entries.size();
+        final PackedTransaction events = eventsByTransactionId.remove(transaction.getTransactionId());
+        if (events != null) {
+            transactionEvents -= events.count();
         }
     }
 
     @Override
     public boolean containsTransactionEvent(MemoryTransaction transaction, int eventKey) {
-        List<LogMinerEventEntry> entries = eventsByTransactionId.get(transaction.getTransactionId());
-        return entries != null && !entries.isEmpty() && entries.get(entries.size() - 1).eventId() >= eventKey;
+        // Positions are never reused, so an event is present when its position was assigned
+        final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
+        return events != null && events.count() > eventKey;
     }
 
     @Override
     public int getTransactionEventCount(MemoryTransaction transaction) {
-        final var events = eventsByTransactionId.get(transaction.getTransactionId());
-        if (events != null) {
-            return events.size();
-        }
-        return 0;
+        final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
+        return events == null ? 0 : events.count();
     }
 
     @Override
@@ -148,6 +182,7 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
         super.clear();
         transactionsByTransactionId.clear();
         eventsByTransactionId.clear();
+        tables.clear();
         transactionEvents = 0;
     }
 
