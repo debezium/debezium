@@ -871,7 +871,7 @@ public class StatementGroupCommitConsumerTest {
      */
     private LogMinerEventRow row(EventType eventType, TableId tableId, String rowId) {
         final Scn rowScn = nextScn();
-        return LogMinerEventRow.fromRedoEvent(new LogMinerRedoEvent(eventType, rowScn, tableId, rowId, "rsId", Instant.now(),
+        return LogMinerEventRow.fromRedoEvent(LogMinerRedoEvent.of(eventType, rowScn, tableId, rowId, "rsId", Instant.now(),
                 tableId.table(), tableId.schema(), null, 0, null, scn, 0L, 0L, 1, false), TRANSACTION_ID);
     }
 

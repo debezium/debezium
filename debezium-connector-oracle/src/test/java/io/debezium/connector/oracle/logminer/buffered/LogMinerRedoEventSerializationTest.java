@@ -39,11 +39,11 @@ public class LogMinerRedoEventSerializationTest {
 
     static LogMinerRedoEvent[] events() {
         return new LogMinerRedoEvent[]{
-                new LogMinerRedoEvent(EventType.INSERT, Scn.valueOf(100), TABLE, "AAAPmLAAMAAAAMdAAA", "1", CHANGE_TIME,
+                LogMinerRedoEvent.of(EventType.INSERT, Scn.valueOf(100), TABLE, "AAAPmLAAMAAAAMdAAA", "1", CHANGE_TIME,
                         "TABLE", "USERS", LARGE_REDO_SQL, 0, "info", 5L, 1234L, 5678L, 1055, false),
-                new LogMinerRedoEvent(EventType.XML_BEGIN, Scn.valueOf(101), TABLE, "AAAAAAAAAAAAAAAAAB", "2", CHANGE_TIME,
+                LogMinerRedoEvent.of(EventType.XML_BEGIN, Scn.valueOf(101), TABLE, "AAAAAAAAAAAAAAAAAB", "2", CHANGE_TIME,
                         null, null, null, 2, null, 6L, 0L, 0L, 1, false),
-                new LogMinerRedoEvent(EventType.UPDATE, Scn.valueOf(102), TableId.parse("db.schema.other"), "AAAAAAAAAAAAAAAAAC", "3", CHANGE_TIME,
+                LogMinerRedoEvent.of(EventType.UPDATE, Scn.valueOf(102), TableId.parse("db.schema.other"), "AAAAAAAAAAAAAAAAAC", "3", CHANGE_TIME,
                         "OTHER", "USERS", "update \"SCHEMA\".\"OTHER\" set \"DATA\" = 'x';", 0, null, 7L, 0L, 0L, 1, true)
         };
     }

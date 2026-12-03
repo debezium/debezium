@@ -42,7 +42,11 @@ public class LogMinerRedoEvent extends LogMinerEvent {
         this.rollbackFlag = row.isRollbackFlag();
     }
 
-    public LogMinerRedoEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime,
+    /**
+     * Creates an event from its stored values, with the row id in its packed form and the change time in epoch
+     * milliseconds as the event holds them, when it is read back from a buffer.
+     */
+    public LogMinerRedoEvent(EventType eventType, Scn scn, TableId tableId, RowIdCodec.Packed rowId, String rsId, long changeTime,
                              String tableName, String tablespaceName, String redoSql, int status, String info,
                              long transactionSequence, long objectId, long dataObjectId, int thread, boolean rollbackFlag) {
         super(eventType, scn, tableId, rowId, rsId, changeTime, transactionSequence);
@@ -55,6 +59,19 @@ public class LogMinerRedoEvent extends LogMinerEvent {
         this.dataObjectId = dataObjectId;
         this.thread = (short) thread;
         this.rollbackFlag = rollbackFlag;
+    }
+
+    /**
+     * Creates an event from its values with the row id and the change time in their readable forms; a
+     * convenience over the stored-values constructor, which the buffers use. A factory rather than a
+     * constructor, so that the Ehcache serializer, which matches public constructors by argument types,
+     * never considers it.
+     */
+    public static LogMinerRedoEvent of(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime,
+                                       String tableName, String tablespaceName, String redoSql, int status, String info,
+                                       long transactionSequence, long objectId, long dataObjectId, int thread, boolean rollbackFlag) {
+        return new LogMinerRedoEvent(eventType, scn, tableId, RowIdCodec.encode(rowId), rsId, changeTime.toEpochMilli(), tableName, tablespaceName,
+                redoSql, status, info, transactionSequence, objectId, dataObjectId, thread, rollbackFlag);
     }
 
     public String getTableName() {

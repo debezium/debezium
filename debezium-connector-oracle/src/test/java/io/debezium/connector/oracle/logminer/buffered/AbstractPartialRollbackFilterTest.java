@@ -1568,7 +1568,7 @@ public abstract class AbstractPartialRollbackFilterTest<T extends Transaction> {
 
     private LogMinerEvent event(EventType eventType, int rollback, String rowId, String rsId, TableId tableId, long transactionSequence) {
         // Stored as the buffer stores every mined row, see debezium/dbz#2943
-        return new LogMinerRedoEvent(eventType, Scn.ONE, tableId, rowId, rsId, CHANGE_TIME, "TABLE", "USERS", "redo", 0, null,
+        return LogMinerRedoEvent.of(eventType, Scn.ONE, tableId, rowId, rsId, CHANGE_TIME, "TABLE", "USERS", "redo", 0, null,
                 transactionSequence, 0L, 0L, 1, rollback == 1);
     }
 
