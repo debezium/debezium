@@ -1365,17 +1365,21 @@ ifdef::community[]
 The {prodname} Oracle connector can also be configured to use Infinispan as its cache provider, supporting cache stores both locally with embedded mode or remotely on a server cluster.
 In order to use Infinispan, the xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`] must be configured using either `infinispan_embedded` or `infinispan_remote`.
 
+With Infinispan, the connector keeps the buffered transactions in the same compact form as the `memory` buffer type, and stores the full chunks of their redo SQL and other values in the Infinispan `events` cache.
+The transactions themselves, the per-event fields that the connector reads while a transaction is open, and the most recent chunk of each transaction remain on the heap.
+Each entry of the `events` cache is therefore a chunk of up to xref:oracle-property-log-mining-buffer-memory-chunk-size[`log.mining.buffer.memory.chunk.size`] bytes rather than a single event.
+
 In order to allow flexibility with Infinispan cache configurations, the connector expects a series of cache configuration properties to be supplied when using Infinispan to buffer event data.
 See the xref:oracle-connector-properties[configuration properties] in the `log.mining.buffer.infinispan.cache` namespace.
 The contents of these configuration properties depend on whether the connector is to integrate with a remote Infinispan cluster or to use the embedded engine.
 
-For example, the following illustrates what an embedded configuration would look like for the transaction cache property when using Infinispan in embedded mode:
+For example, the following illustrates what an embedded configuration would look like for the events cache property when using Infinispan in embedded mode:
 
 [source,xml]
 ----
-<local-cache name="transactions">
+<local-cache name="events">
   <persistence passivation="false">
-    <file-store read-only="false" preload="false" shared="false">
+    <file-store read-only="false" preload="true" shared="false">
       <data path="./data"/>
       <index path="./index"/>
     </file-store>
@@ -1387,16 +1391,16 @@ Looking at the configuration in-depth, the cache is configured to be persistent.
 The connector does not reuse the buffer across restarts.
 When it starts, it clears whatever a previous run left in the caches, and mines the in-progress transactions again from its offsets.
 Which rows the buffer stores depends on the connector configuration, for example the table include list, so a buffer written by a previous run cannot be safely reused.
-For this reason, the connector turns off `preload` for the embedded caches, since preloading would only read entries that are about to be removed.
+In embedded mode, the connector therefore purges each persistent store when the cache starts, and does not preload it, regardless of the `preload` setting.
 Additionally, the location where the cache is kept is defined by the `path` attribute and this should be a shared location accessible all possible runtime environments.
 
 [IMPORTANT]
 ====
 The {prodname} Infinispan buffer implementation requires that you configure a set of distinct cache configurations, each identified by a {prodname}-defined cache name.
-You must configure caches for the following identifiers: `transactions`, `events`, and `processed-transactions`.
+You must configure caches for the following identifiers: `events` and `processed-transactions`.
 
 Each cache name is a hardcoded identifier that you specify in the XML of a {prodname} Oracle connector configuration property in the `log.mining.buffer.infinispan.cache` namespace.
-For example, the property `log.mining.buffer.infinispan.cache.transactions` contains the XML configuration for the cache that must include `name="transactions"` in its XML definition.
+For example, the property `log.mining.buffer.infinispan.cache.events` contains the XML configuration for the cache that must include `name="events"` in its XML definition.
 
 The XML `name` attribute in each cache configuration must match the required {prodname} cache identifier exactly.
 Aside from the cache name, depending on your performance requirements, you can either configure all caches to use the same configuration, or adjust the configuration of each cache independently.
@@ -1411,7 +1415,7 @@ Another example, the following illustrates the same cache configured with an Inf
 
 [source,xml]
 ----
-<distributed-cache name="transactions" statistics="true">
+<distributed-cache name="events" statistics="true">
   <encoding media-type="application/x-protostream" />
   <persistence passivation="false">
    <file-store read-only="false" preload="true" shared="false">
@@ -1436,6 +1440,9 @@ Because the connector clears the buffer when it starts, a format change does not
 
 Additionally, when removing a {prodname} Oracle connector that uses the Infinispan buffer, the persisted cache files are not removed from disk automatically.
 A connector that is deployed with the same buffer location clears them when it starts.
+
+Earlier versions also required a `transactions` cache.
+The connector no longer uses it, so an existing `transactions` cache, and its persisted files, can be removed.
 ====
 
 ===== Infinispan Hotrod client integration
@@ -5211,14 +5218,10 @@ ifdef::community[]
 |The XML configuration for the Infinispan global configuration.
 For more information, see xref:oracle-event-buffering-infinispan[Infinispan event buffering].
 
-|[[oracle-property-log-mining-buffer-infinispan-cache-transactions]]<<oracle-property-log-mining-buffer-infinispan-cache-transactions, `+log.mining.buffer.infinispan.cache.transactions+`>>
-|No default
-|The XML configuration for the Infinispan transaction cache.
-For more information, see xref:oracle-event-buffering-infinispan[Infinispan event buffering].
-
 |[[oracle-property-log-mining-buffer-infinispan-cache-events]]<<oracle-property-log-mining-buffer-infinispan-cache-events, `+log.mining.buffer.infinispan.cache.events+`>>
 |No default
 |The XML configuration for the Infinispan events cache.
+Each entry of this cache is a chunk of the redo SQL and other values of consecutive events of a transaction.
 For more information, see xref:oracle-event-buffering-infinispan[Infinispan event buffering].
 
 |[[oracle-property-log-mining-buffer-infinispan-cache-processed-transactions]]<<oracle-property-log-mining-buffer-infinispan-cache-processed-transactions, `+log.mining.buffer.infinispan.cache.processed_transactions+`>>
