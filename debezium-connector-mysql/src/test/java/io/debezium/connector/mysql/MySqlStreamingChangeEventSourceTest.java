@@ -73,6 +73,8 @@ class MySqlStreamingChangeEventSourceTest {
     private static final String SERVER_UUID = "24bc7850-2c16-11e6-a073-0242ac110002";
 
     private static final String FILENAME = "mysql-bin.000001";
+    // Positions above 4 GiB model the full positions reported by the client from
+    // debezium/mysql-binlog-connector-java#56. The pinned 0.42.0 client reports only the low 32 bits.
     private static final long BEGIN_POSITION = (1L << 32) + 120;
     private final List<Map<String, ?>> heartbeatOffsets = new ArrayList<>();
     private MySqlConnectorConfig connectorConfig;
