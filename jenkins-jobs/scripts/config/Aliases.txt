@@ -273,6 +273,7 @@ mfvitale,Mario Fiore Vitale
 mhejnas,Matt Hejnas
 michal-k-gl,Michal Pioun
 michal.kluz,Michal Pioun
+mightbeanshuu,Anshu Aman
 miguelbirdie,Miguel Angel Sotomayor
 minleejae,Minjae Lee
 miphik,Andrey Savchuk
