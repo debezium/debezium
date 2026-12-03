@@ -40,7 +40,7 @@ import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.logminer.buffered.AbstractCacheProvider;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
-import io.debezium.connector.oracle.logminer.buffered.packed.PackedLogMinerTransactionCache;
+import io.debezium.connector.oracle.logminer.buffered.PackedLogMinerTransactionCache;
 
 /**
  * Provides access to various transaction-focused caches while processing change events from Oracle LogMiner's

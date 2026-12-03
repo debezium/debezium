@@ -3,7 +3,7 @@
  *
  * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
  */
-package io.debezium.connector.oracle.logminer.buffered.packed;
+package io.debezium.connector.oracle.logminer.buffered;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -15,7 +15,7 @@ import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 import io.debezium.relational.TableId;
 
 /**
- * Encodes what a {@link LogMinerRedoEvent} carries beyond the fields {@link PackedTransaction} keeps in its
+ * Encodes what a {@link LogMinerRedoEvent} carries beyond the fields {@link OracleEventFormat} keeps in its
  * columns: the status, the object ids, the redo thread, the table and tablespace names, the {@code INFO} column
  * and the redo SQL. Integers are written as zig-zag variable-length values and strings as a length prefix
  * followed by UTF-8, where a prefix of zero stands for {@code null}.
