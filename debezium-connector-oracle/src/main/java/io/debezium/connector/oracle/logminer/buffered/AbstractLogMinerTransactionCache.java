@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.IntFunction;
@@ -176,6 +177,12 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
                 }
                 break;
             }
+            else if (event.getEventType() == EventType.INSERT && rollbackType == EventType.DELETE) {
+                final LogMinerEventEntryRange range = findRowOfMultiRowInsert(entry, rollbackEvent, iterator);
+                if (range != null) {
+                    return range;
+                }
+            }
             logCannotApplyRollbackToSavepointWarning(transactionId, rollbackEvent, "ROW_ID", event.getRowIdAsString());
             return null;
         }
@@ -276,6 +283,40 @@ public abstract class AbstractLogMinerTransactionCache<T extends Transaction> im
             return null;
         }
         return new LogMinerEventEntryRange(rolledBackEntry, end);
+    }
+
+    /**
+     * Finds the row an undo row reverts among the rows of a multi-row insert.
+     * <p>
+     * An INSERT of several rows in one statement, such as an array insert or an insert from a subquery, is a single
+     * redo record, so its rows share an RS_ID. Rolling it back to a savepoint is a single undo record too, whose
+     * DELETE rows come in the order the rows were inserted rather than in reverse. The row an undo row reverts is
+     * then not the event directly before it, but one of the rows of the same statement further back.
+     *
+     * @param last the last row of the statement, the event directly before the undo rows
+     * @param rollbackEvent the undo row
+     * @param iterator the events before {@code last}, newest first
+     * @return the range of the reverted row alone, or {@code null} if it is not a row of the statement
+     */
+    private LogMinerEventEntryRange findRowOfMultiRowInsert(LogMinerEventEntry last, LogMinerEvent rollbackEvent, Iterator<LogMinerEventEntry> iterator) {
+        final String rsId = last.event().getRsId();
+        if (rsId == null) {
+            return null;
+        }
+        LogMinerEventEntry following = last;
+        while (iterator.hasNext()) {
+            final LogMinerEventEntry entry = iterator.next();
+            final LogMinerEvent event = entry.event();
+            if (event.getEventType() != EventType.INSERT || !rsId.equals(event.getRsId()) || !Objects.equals(rollbackEvent.getTableId(), event.getTableId())) {
+                return null;
+            }
+            if (event.getRowId().equals(rollbackEvent.getRowId())) {
+                // Only this row is reverted, the rows inserted after it are reverted by the undo rows that follow
+                return new LogMinerEventEntryRange(entry, following);
+            }
+            following = entry;
+        }
+        return null;
     }
 
     private void logCannotApplyRollbackToSavepointWarning(String transactionId, LogMinerEvent rollbackEvent, String fieldName, Object fieldValue) {
