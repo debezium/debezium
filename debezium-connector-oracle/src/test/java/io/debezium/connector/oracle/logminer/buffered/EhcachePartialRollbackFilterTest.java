@@ -13,7 +13,7 @@ import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheTransaction
 import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheTransactionFactory;
 import io.debezium.connector.oracle.util.TestHelper;
 
-public class EhcacheFindRolledBackRangeTest extends AbstractFindRolledBackRangeTest<EhcacheTransaction> {
+public class EhcachePartialRollbackFilterTest extends AbstractPartialRollbackFilterTest<EhcacheTransaction> {
 
     private static final Configuration CONFIG = getConfiguration();
 

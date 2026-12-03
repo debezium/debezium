@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.stream.Stream;
 
 import io.debezium.connector.oracle.Scn;
@@ -121,6 +122,18 @@ public interface LogMinerTransactionCache<T extends Transaction> {
     void forEachEvent(T transaction, InterruptiblePredicate<LogMinerEvent> predicate) throws InterruptedException;
 
     /**
+     * Apply a predicate over the cached events associated with the specified transaction whose position
+     * is accepted by the filter. The events will be supplied in insertion order, and an event whose
+     * position is rejected is not read from the cache.
+     *
+     * @param transaction the transaction, should not be {@code null}
+     * @param positionFilter accepts the zero-based insertion position of each event to supply, should not be {@code null}
+     * @param predicate the consumer, should not be {@code null}
+     * @throws InterruptedException thrown if the thread is interrupted
+     */
+    void forEachEventFiltered(T transaction, IntPredicate positionFilter, InterruptiblePredicate<LogMinerEvent> predicate) throws InterruptedException;
+
+    /**
      * Add a transaction event to the cache.
      *
      * @param transaction the transaction, should not be {@code null}
@@ -128,6 +141,15 @@ public interface LogMinerTransactionCache<T extends Transaction> {
      * @param event the event, should not be {@code null}
      */
     void addTransactionEvent(T transaction, int eventKey, LogMinerEvent event);
+
+    /**
+     * Returns whether any event added to the transaction is a rollback event, which undoes earlier
+     * changes of the transaction when it rolls back to a savepoint.
+     *
+     * @param transaction the transaction, should not be {@code null}
+     * @return {@code true} if the transaction has a rollback event, {@code false} otherwise
+     */
+    boolean hasRollbackEvents(T transaction);
 
     /**
      * Removes all events for a given transaction.
