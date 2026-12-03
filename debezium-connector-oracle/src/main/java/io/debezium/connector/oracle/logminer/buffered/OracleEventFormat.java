@@ -219,7 +219,7 @@ public final class OracleEventFormat implements EventFormat<LogMinerRedoEvent> {
         }
     }
 
-    private Scn scn(int id) {
+    Scn scn(int id) {
         final long delta = scnDelta[id];
         if (anchorBig == null) {
             final long value = anchor + delta;
