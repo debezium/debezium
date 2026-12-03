@@ -6,11 +6,11 @@
 package io.debezium.connector.oracle.logminer.buffered.ehcache;
 
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
@@ -112,6 +112,20 @@ public class EhcacheLogMinerTransactionCache extends AbstractLogMinerTransaction
     }
 
     @Override
+    public void forEachEventFiltered(EhcacheTransaction transaction, IntPredicate positionFilter, InterruptiblePredicate<LogMinerEvent> predicate)
+            throws InterruptedException {
+        final var events = eventIdsByTransactionId.get(transaction.getTransactionId());
+        if (events != null) {
+            int position = 0;
+            for (int eventId : events) {
+                if (positionFilter.test(position++) && !predicate.test(eventCache.get(transaction.getEventId(eventId)))) {
+                    break;
+                }
+            }
+        }
+    }
+
+    @Override
     public EhcacheTransaction getAndRemoveTransaction(String transactionId) {
         final EhcacheTransaction transaction = getTransaction(transactionId);
         if (transaction != null) {
@@ -122,30 +136,20 @@ public class EhcacheLogMinerTransactionCache extends AbstractLogMinerTransaction
 
     @Override
     public void addTransactionEvent(EhcacheTransaction transaction, int eventKey, LogMinerEvent event) {
+        super.addTransactionEvent(transaction, eventKey, event);
+
         eventCache.put(transaction.getEventId(eventKey), event);
         checkAndThrowIfEviction(CacheProvider.EVENTS_CACHE_NAME);
         final TreeSet<Integer> eventIds = eventIdsByTransactionId.get(transaction.getTransactionId());
         if (eventIds.add(eventKey)) {
             transactionEvents++;
         }
-
-        if (event.isRollbackFlag()) {
-            final Iterator<LogMinerEventEntry> reverseIterator = new LogMinerEventEntryIterator(
-                    eventIds.descendingIterator(), id -> eventCache.get(transaction.getEventId(id)));
-            final LogMinerEventEntryRange range = findRolledBackRange(transaction.getTransactionId(), reverseIterator);
-            if (range != null) {
-                final Iterator<Integer> forwardIterator = eventIds.subSet(range.start().eventId(), range.end().eventId()).iterator();
-                while (forwardIterator.hasNext()) {
-                    eventCache.remove(transaction.getEventId(forwardIterator.next()));
-                    forwardIterator.remove();
-                    transactionEvents--;
-                }
-            }
-        }
     }
 
     @Override
     public void removeTransactionEvents(EhcacheTransaction transaction) {
+        super.removeTransactionEvents(transaction);
+
         final var events = eventIdsByTransactionId.remove(transaction.getTransactionId());
         if (events != null) {
             eventCache.removeAll(events
@@ -158,8 +162,6 @@ public class EhcacheLogMinerTransactionCache extends AbstractLogMinerTransaction
 
     @Override
     public boolean containsTransactionEvent(EhcacheTransaction transaction, int eventKey) {
-        // Uses the highest event key ever assigned rather than checking for presence directly
-        // since a partial rollback may have removed the event's entry from the cache.
         final var events = eventIdsByTransactionId.get(transaction.getTransactionId());
         return events != null && !events.isEmpty() && events.last() >= eventKey;
     }
@@ -175,6 +177,7 @@ public class EhcacheLogMinerTransactionCache extends AbstractLogMinerTransaction
 
     @Override
     public void clear() {
+        super.clear();
         transactionCache.clear();
         eventCache.clear();
         eventIdsByTransactionId.clear();

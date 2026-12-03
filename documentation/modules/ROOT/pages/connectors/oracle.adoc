@@ -5172,6 +5172,7 @@ When disabled, the transaction buffer will not store the information, reducing t
 |`0`
 |The maximum number of events a transaction is capable of having in the transaction buffer.
 Transactions with event counts that exceed this threshold not be emitted and will be abandoned.
+Changes that a `ROLLBACK TO SAVEPOINT` undoes count toward the threshold, because they are only left out when the transaction commits.
 The default behavior is there is no transaction event threshold.
 
 ifdef::community[]

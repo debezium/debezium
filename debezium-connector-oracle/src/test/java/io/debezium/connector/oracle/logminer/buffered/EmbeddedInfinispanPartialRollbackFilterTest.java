@@ -13,7 +13,7 @@ import io.debezium.connector.oracle.logminer.buffered.infinispan.InfinispanTrans
 import io.debezium.connector.oracle.logminer.buffered.infinispan.InfinispanTransactionFactory;
 import io.debezium.connector.oracle.util.TestHelper;
 
-public class EmbeddedInfinispanFindRolledBackRangeTest extends AbstractFindRolledBackRangeTest<InfinispanTransaction> {
+public class EmbeddedInfinispanPartialRollbackFilterTest extends AbstractPartialRollbackFilterTest<InfinispanTransaction> {
 
     private static final Configuration CONFIG = getConfiguration();
 

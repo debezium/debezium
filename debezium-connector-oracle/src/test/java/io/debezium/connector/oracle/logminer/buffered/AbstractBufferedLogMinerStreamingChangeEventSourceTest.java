@@ -739,8 +739,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
-    @FixFor("debezium/dbz#1960")
-    public void testAbandonedTransactionDetailsListOnlyTablesWithLiveChanges() throws Exception {
+    @FixFor({ "debezium/dbz#1960", "debezium/dbz#2935" })
+    public void testAbandonedTransactionDetailsListTablesOfRolledBackChanges() throws Exception {
         if (!isTransactionAbandonmentSupported()) {
             return;
         }
@@ -753,13 +753,14 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
 
             final Instant changeTime = Instant.now().minus(24, ChronoUnit.HOURS);
             source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1, changeTime, "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
-            // A change on a second table that is rolled back to a savepoint; only its undo marker stays in the cache
+            // A change on a second table that is rolled back to a savepoint still lists the table
             source.processEvent(getUpdateLogMinerEventRow(3, TRANSACTION_ID_1, changeTime, "TEST_TABLE2", "AAAAAAAAAAAAAAAAAC", "'update'"));
             source.processEvent(getRollbackToSavepointLogMinerEventRow(4, TRANSACTION_ID_1, changeTime, "TEST_TABLE2", "AAAAAAAAAAAAAAAAAC", "'insert'"));
             source.abandonTransactions(Duration.ofHours(1L));
 
             assertThat(source.getTransactionCache().isEmpty()).isTrue();
-            assertThat(logInterceptor.containsWarnMessage("1 tables [ORCLPDB1.DEBEZIUM.TEST_TABLE]) is being abandoned")).isTrue();
+            assertThat(logInterceptor.containsWarnMessage("2 tables [")).isTrue();
+            assertThat(logInterceptor.containsWarnMessage("ORCLPDB1.DEBEZIUM.TEST_TABLE2")).isTrue();
         }
     }
 
@@ -1219,7 +1220,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
-    @FixFor("debezium/dbz#2943")
+    @FixFor({ "debezium/dbz#2943", "debezium/dbz#2935" })
     void shouldStoreInternalAndRollbackRowsAsRedoEvents() throws Exception {
         final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
         try (var source = getChangeEventSource(config)) {
@@ -1228,7 +1229,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             source.processEvent(getInternalLogMinerEventRow(3, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", "TEST_TABLE"));
             source.processEvent(getStartLogMinerEventRow(4, TRANSACTION_ID_2));
             source.processEvent(getUpdateLogMinerEventRow(5, TRANSACTION_ID_2, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAC", "'update'"));
-            // Undoes the update, which leaves only the rollback row in the transaction
+            // Undoes the update, which stays stored alongside the rollback row until commit time
             source.processEvent(getRollbackToSavepointLogMinerEventRow(6, TRANSACTION_ID_2, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAC", "'before'"));
 
             final LogMinerTransactionCache<Transaction> cache = source.getTransactionCache();
@@ -1245,8 +1246,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
 
             assertThat(first).hasSize(2).allMatch(LogMinerRedoEvent.class::isInstance);
             assertThat(first.get(1).getEventType()).isEqualTo(EventType.INTERNAL);
-            assertThat(second).hasSize(1).allMatch(LogMinerRedoEvent.class::isInstance);
-            assertThat(second.get(0).isRollbackFlag()).isTrue();
+            assertThat(second).hasSize(2).allMatch(LogMinerRedoEvent.class::isInstance);
+            assertThat(second.get(1).isRollbackFlag()).isTrue();
         }
     }
 
@@ -1391,7 +1392,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
-    @FixFor("dbz#2777")
+    @FixFor({ "dbz#2777", "debezium/dbz#2935" })
     void testTransactionEventsCountTracksCachedEvents() throws Exception {
         try (var source = getChangeEventSource(getConfig().build())) {
             final LogMinerTransactionCache<Transaction> cache = source.getTransactionCache();
@@ -1404,9 +1405,9 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             source.processEvent(getInsertLogMinerEventRow(5, TRANSACTION_ID_2));
             assertTransactionEvents(cache, 3);
 
-            // The undo of the update removes the update and keeps the rollback event itself
+            // The undo is resolved at commit time, so the undone update stays buffered alongside the rollback event
             source.processEvent(getRollbackToSavepointLogMinerEventRow(6, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
-            assertTransactionEvents(cache, 3);
+            assertTransactionEvents(cache, 4);
 
             source.processEvent(getCommitLogMinerEventRow(7, TRANSACTION_ID_1));
             assertTransactionEvents(cache, 1);
