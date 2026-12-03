@@ -45,8 +45,10 @@ public class PackedLogMinerTransactionCache extends AbstractLogMinerTransactionC
      * @param chunkSize the capacity of a payload chunk in bytes
      * @param growthMax the most positions a transaction's per-event arrays grow by at a time
      * @param compression whether a payload chunk is compressed when it is sealed
+     * @param processedTransactionsMax the most recently processed transactions to remember, {@code 0} for no cap
      */
-    public PackedLogMinerTransactionCache(ChunkStore store, int chunkSize, int growthMax, boolean compression) {
+    public PackedLogMinerTransactionCache(ChunkStore store, int chunkSize, int growthMax, boolean compression, int processedTransactionsMax) {
+        super(processedTransactionsMax);
         this.events = new PackedTransactionCache<>(store, chunkSize, growthMax, compression);
     }
 

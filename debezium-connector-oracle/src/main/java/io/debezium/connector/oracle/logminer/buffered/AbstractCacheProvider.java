@@ -25,23 +25,16 @@ public abstract class AbstractCacheProvider implements CacheProvider {
      * cannot be safely matched with the rows a restarted connector mines. They may also have been written in
      * a format that this version cannot read.
      * <p>
-     * This must be called before the transaction cache is created. Only the processed transactions cache, whose
-     * format is unchanged, is read to tell whether a previous run left anything; the other caches are cleared
-     * without reading their entries.
+     * This must be called before the transaction cache is created. The caches are cleared without reading their
+     * entries.
      *
-     * @param processedTransactions the processed transactions cache, should not be {@code null}
-     * @param caches the other caches of the buffer, should not be {@code null}
+     * @param caches the caches of the buffer, should not be {@code null}
      */
-    protected static void clearBufferLeftByPreviousRun(LogMinerCache<String, String> processedTransactions, LogMinerCache<?, ?>... caches) {
-        if (!processedTransactions.isEmpty()) {
-            LOGGER.info("Clearing the transaction buffer left by a previous run; in-flight transactions are mined again from the offsets.");
-        }
+    protected static void clearBufferLeftByPreviousRun(LogMinerCache<?, ?>... caches) {
+        LOGGER.info("Clearing any transaction buffer left by a previous run; in-flight transactions are mined again from the offsets.");
 
         for (LogMinerCache<?, ?> cache : caches) {
             cache.clear();
         }
-
-        processedTransactions.clear();
     }
-
 }
