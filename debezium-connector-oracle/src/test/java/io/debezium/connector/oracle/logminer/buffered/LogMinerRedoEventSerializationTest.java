@@ -15,16 +15,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import io.debezium.connector.oracle.Scn;
-import io.debezium.connector.oracle.logminer.buffered.ehcache.serialization.LogMinerEventSerializer;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.marshalling.LogMinerEventMarshallerImpl;
 import io.debezium.connector.oracle.logminer.events.EventType;
-import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.doc.FixFor;
 import io.debezium.relational.TableId;
 
 /**
- * Verifies that the Ehcache serializer and the Infinispan marshaller write and read back every
+ * Verifies that the Infinispan marshaller writes and reads back every
  * field of a {@link LogMinerRedoEvent}, the only event type stored in the transaction buffer.
  *
  * @author Chris Cranford
@@ -46,18 +44,6 @@ public class LogMinerRedoEventSerializationTest {
                 LogMinerRedoEvent.of(EventType.UPDATE, Scn.valueOf(102), TableId.parse("db.schema.other"), "AAAAAAAAAAAAAAAAAC", "3", CHANGE_TIME,
                         "OTHER", "USERS", "update \"SCHEMA\".\"OTHER\" set \"DATA\" = 'x';", 0, null, 7L, 0L, 0L, 1, true)
         };
-    }
-
-    @ParameterizedTest
-    @MethodSource("events")
-    @FixFor("debezium/dbz#2943")
-    public void shouldRoundTripRedoEventWithEhcacheSerializer(LogMinerRedoEvent event) throws Exception {
-        final LogMinerEventSerializer serializer = new LogMinerEventSerializer(getClass().getClassLoader());
-
-        final LogMinerEvent read = serializer.read(serializer.serialize(event));
-
-        assertThat(read).isInstanceOf(LogMinerRedoEvent.class);
-        assertThat(read).isEqualTo(event);
     }
 
     @ParameterizedTest

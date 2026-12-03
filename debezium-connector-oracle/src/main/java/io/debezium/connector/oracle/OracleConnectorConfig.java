@@ -690,14 +690,14 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withDescription("Specifies any Ehcache global configurations such as services or persistence. " +
                     "This cannot include <cache/> nor <default-serializers/> tags as these are managed by Debezium.");
 
+    @Deprecated
     public static final Field LOG_MINING_BUFFER_EHCACHE_TRANSACTIONS_CONFIG = Field.create("log.mining.buffer.ehcache.transactions.config")
             .withDisplayName("Defines the partial ehcache configuration for the transaction cache")
             .withType(Type.STRING)
             .withWidth(Width.LONG)
             .withImportance(Importance.LOW)
-            .withValidation(OracleConnectorConfig::validateEhcacheCacheConfigField)
-            .withDescription("Specifies the inner body the Ehcache <cache/> tag for the transaction cache, but " +
-                    "should not include the <key-type/> nor the <value-type/> attributes as these are managed by Debezium.");
+            .withValidation(OracleConnectorConfig::validateRemovedTransactionsCacheOption)
+            .withDescription("No longer used; transactions are kept on the heap and the 'transactions' cache has been removed.");
 
     public static final Field LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG = Field.create("log.mining.buffer.ehcache.processedtransactions.config")
             .withDisplayName("Defines the partial ehcache configuration for the processed transaction cache")
@@ -2659,6 +2659,17 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             // and not every time a configuration object is created.
             LOGGER.warn("The '{}' option is no longer used, the schema changes cache has been removed. The option can be removed " +
                     "from the configuration, and an existing 'schema-changes' cache can be deleted.", field.name());
+        }
+        return 0;
+    }
+
+    public static int validateRemovedTransactionsCacheOption(Configuration config, Field field, ValidationOutput problems) {
+        if (config.hasKey(field.name())) {
+            // The transactions cache has been removed, only inform the user that the option has no effect.
+            // This is done during validation rather than in the constructor so that it is logged on start-up
+            // and not every time a configuration object is created.
+            LOGGER.warn("The '{}' option is no longer used, transaction metadata (not events) are kept on the heap and the 'transactions' cache has been " +
+                    "removed. The option can be removed from the configuration, and an existing 'transactions' cache can be deleted.", field.name());
         }
         return 0;
     }

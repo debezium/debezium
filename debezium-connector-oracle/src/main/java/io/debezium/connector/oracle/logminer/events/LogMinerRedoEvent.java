@@ -63,9 +63,7 @@ public class LogMinerRedoEvent extends LogMinerEvent {
 
     /**
      * Creates an event from its values with the row id and the change time in their readable forms; a
-     * convenience over the stored-values constructor, which the buffers use. A factory rather than a
-     * constructor, so that the Ehcache serializer, which matches public constructors by argument types,
-     * never considers it.
+     * convenience over the stored-values constructor, which the buffers use.
      */
     public static LogMinerRedoEvent of(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime,
                                        String tableName, String tablespaceName, String redoSql, int status, String info,
