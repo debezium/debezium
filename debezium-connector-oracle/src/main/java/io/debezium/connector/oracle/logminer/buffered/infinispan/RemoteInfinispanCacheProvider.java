@@ -125,9 +125,9 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider {
 
         return new PackedLogMinerTransactionCache(
                 new InfinispanChunkStore(events),
-                connectorConfig.getLogMiningBufferMemoryChunkSize(),
-                connectorConfig.getLogMiningBufferMemoryGrowthMax(),
-                connectorConfig.isLogMiningBufferMemoryCompression());
+                connectorConfig.getLogMiningBufferChunkSize(),
+                connectorConfig.getLogMiningBufferGrowthMax(),
+                connectorConfig.isLogMiningBufferCompression());
     }
 
     private InfinispanLogMinerCache<String, String> createProcessedTransactionCache(OracleConnectorConfig connectorConfig) {

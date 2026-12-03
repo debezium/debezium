@@ -70,8 +70,8 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
 
     protected final static long DEFAULT_RESUME_POSITION_INTERVAL = 10_000L;
 
-    public static final int DEFAULT_LOG_MINING_BUFFER_MEMORY_CHUNK_SIZE = 64 * 1024;
-    public static final int DEFAULT_LOG_MINING_BUFFER_MEMORY_GROWTH_MAX = 64 * 1024;
+    public static final int DEFAULT_LOG_MINING_BUFFER_CHUNK_SIZE = 64 * 1024;
+    public static final int DEFAULT_LOG_MINING_BUFFER_GROWTH_MAX = 64 * 1024;
 
     public static final Field PORT = RelationalDatabaseConnectorConfig.PORT
             .withDefault(DEFAULT_PORT);
@@ -797,38 +797,39 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                     "emit a DML event. By default, deferred transaction metadata is retained for 24 hours. " +
                     "This is independent of log.mining.transaction.retention.ms which governs cached transactions with events.");
 
-    public static final Field LOG_MINING_BUFFER_MEMORY_CHUNK_SIZE = Field.create("log.mining.buffer.memory.chunk.size")
-            .withDisplayName("Heap buffer payload chunk size")
+    public static final Field LOG_MINING_BUFFER_CHUNK_SIZE = Field.create("log.mining.buffer.chunk.size")
+            .withDisplayName("Transaction buffer payload chunk size")
             .withType(Type.INT)
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
-            .withDefault(DEFAULT_LOG_MINING_BUFFER_MEMORY_CHUNK_SIZE)
+            .withDefault(DEFAULT_LOG_MINING_BUFFER_CHUNK_SIZE)
             .withValidation(Field::isPositiveInteger)
-            .withDescription("The size in bytes of the chunks in which the heap transaction buffer stores the redo SQL and other " +
+            .withDescription("The size in bytes of the chunks in which the transaction buffer stores the redo SQL and other " +
                     "values of the consecutive events of a transaction. A full chunk is compressed when " +
-                    "log.mining.buffer.memory.compression is enabled. Applies when log.mining.buffer.type is memory.");
+                    "log.mining.buffer.compression is enabled, and stored on the heap for the memory buffer type, or in the " +
+                    "events cache for the Ehcache and Infinispan buffer types.");
 
-    public static final Field LOG_MINING_BUFFER_MEMORY_COMPRESSION = Field.create("log.mining.buffer.memory.compression")
-            .withDisplayName("Heap buffer chunk compression")
+    public static final Field LOG_MINING_BUFFER_COMPRESSION = Field.create("log.mining.buffer.compression")
+            .withDisplayName("Transaction buffer chunk compression")
             .withType(Type.BOOLEAN)
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
             .withDefault(true)
-            .withDescription("Whether the heap transaction buffer compresses a payload chunk with LZ4 once it is full. " +
-                    "Compression reduces the heap that a transaction's redo SQL occupies at the cost of compressing each " +
-                    "chunk while mining and decompressing it when the transaction commits. Disable it where heap is " +
-                    "plentiful or the stored data does not compress well. Applies when log.mining.buffer.type is memory.");
+            .withDescription("Whether the transaction buffer compresses a payload chunk with LZ4 once it is full. " +
+                    "Compression reduces the space that a transaction's redo SQL occupies, on the heap or in the events cache, " +
+                    "at the cost of compressing each chunk while mining and decompressing it when the transaction commits. " +
+                    "Disable it where space is plentiful or the stored data does not compress well.");
 
-    public static final Field LOG_MINING_BUFFER_MEMORY_GROWTH_MAX = Field.create("log.mining.buffer.memory.growth.max")
-            .withDisplayName("Heap buffer growth cap")
+    public static final Field LOG_MINING_BUFFER_GROWTH_MAX = Field.create("log.mining.buffer.growth.max")
+            .withDisplayName("Transaction buffer growth cap")
             .withType(Type.INT)
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
-            .withDefault(DEFAULT_LOG_MINING_BUFFER_MEMORY_GROWTH_MAX)
+            .withDefault(DEFAULT_LOG_MINING_BUFFER_GROWTH_MAX)
             .withValidation(Field::isPositiveInteger)
             .withDescription("The most event slots by which the transaction buffer grows the per-event arrays of a " +
                     "transaction at a time. The arrays double until a step reaches this value and grow by this value from then " +
-                    "on, which bounds the unused slots of a large transaction. Applies when log.mining.buffer.type is memory.");
+                    "on, which bounds the unused slots of a large transaction. Every buffer type keeps these arrays on the heap.");
 
     public static final Field LOG_MINING_BUFFER_REREAD_TRANSACTIONS = Field.create("log.mining.buffer.reread.transactions")
             .withDisplayName("Re-read buffered transactions")
@@ -920,7 +921,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                     LOG_MINING_SQL_RELAXED_QUOTE_DETECTION, LOG_MINING_CLIENTID_INCLUDE_LIST, LOG_MINING_CLIENTID_EXCLUDE_LIST, LOG_MINING_RESUME_POSITION_INTERVAL_MS,
                     LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, LOG_MINING_BUFFER_DEFERRED_TRANSACTION_RETENTION_MS, LOG_MINING_BUFFER_REREAD_TRANSACTIONS,
                     LOG_MINING_PATH_DICTIONARY,
-                    LOG_MINING_BUFFER_MEMORY_CHUNK_SIZE, LOG_MINING_BUFFER_MEMORY_COMPRESSION, LOG_MINING_BUFFER_MEMORY_GROWTH_MAX,
+                    LOG_MINING_BUFFER_CHUNK_SIZE, LOG_MINING_BUFFER_COMPRESSION, LOG_MINING_BUFFER_GROWTH_MAX,
                     LOG_MINING_USE_CTE_QUERY,
                     LOG_MINING_REDO_THREAD_SCN_ADJUSTMENT, LOG_MINING_HASH_AREA_SIZE, LOG_MINING_SORT_AREA_SIZE, LOG_MINING_LOG_COUNT_MIN,
                     LOG_MINING_LOG_COUNT_GROWTH_MAX)
@@ -975,9 +976,9 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     private final LogMiningBufferType logMiningBufferType;
     private final long logMiningBufferTransactionEventsThreshold;
     private final boolean logMiningBufferDropOnStop;
-    private final int logMiningBufferMemoryChunkSize;
-    private final boolean logMiningBufferMemoryCompression;
-    private final int logMiningBufferMemoryGrowthMax;
+    private final int logMiningBufferChunkSize;
+    private final boolean logMiningBufferCompression;
+    private final int logMiningBufferGrowthMax;
     private final int logMiningLogFileQueryMaxRetries;
     private final Duration logMiningInitialDelay;
     private final Duration logMiningMaxDelay;
@@ -1062,9 +1063,9 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
         this.logMiningBufferType = LogMiningBufferType.parse(config.getString(LOG_MINING_BUFFER_TYPE));
         this.logMiningBufferTransactionEventsThreshold = config.getLong(LOG_MINING_BUFFER_TRANSACTION_EVENTS_THRESHOLD);
         this.logMiningBufferDropOnStop = config.getBoolean(LOG_MINING_BUFFER_DROP_ON_STOP);
-        this.logMiningBufferMemoryChunkSize = config.getInteger(LOG_MINING_BUFFER_MEMORY_CHUNK_SIZE);
-        this.logMiningBufferMemoryCompression = config.getBoolean(LOG_MINING_BUFFER_MEMORY_COMPRESSION);
-        this.logMiningBufferMemoryGrowthMax = config.getInteger(LOG_MINING_BUFFER_MEMORY_GROWTH_MAX);
+        this.logMiningBufferChunkSize = config.getInteger(LOG_MINING_BUFFER_CHUNK_SIZE);
+        this.logMiningBufferCompression = config.getBoolean(LOG_MINING_BUFFER_COMPRESSION);
+        this.logMiningBufferGrowthMax = config.getInteger(LOG_MINING_BUFFER_GROWTH_MAX);
         this.archiveLogOnlyScnPollTime = Duration.ofMillis(config.getInteger(LOG_MINING_ARCHIVE_LOG_ONLY_SCN_POLL_INTERVAL_MS));
         this.logMiningPollInterval = Duration.ofMillis(config.getLong(LOG_MINING_POLL_INTERVAL_MS));
         this.logMiningLogFileQueryMaxRetries = config.getInteger(LOG_MINING_LOG_QUERY_MAX_RETRIES);
@@ -2031,24 +2032,24 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     }
 
     /**
-     * @return the capacity in bytes of a payload chunk of the heap transaction buffer
+     * @return the capacity in bytes of a payload chunk of the transaction buffer
      */
-    public int getLogMiningBufferMemoryChunkSize() {
-        return logMiningBufferMemoryChunkSize;
+    public int getLogMiningBufferChunkSize() {
+        return logMiningBufferChunkSize;
     }
 
     /**
-     * @return whether the heap transaction buffer compresses a payload chunk once it is full
+     * @return whether the transaction buffer compresses a payload chunk once it is full
      */
-    public boolean isLogMiningBufferMemoryCompression() {
-        return logMiningBufferMemoryCompression;
+    public boolean isLogMiningBufferCompression() {
+        return logMiningBufferCompression;
     }
 
     /**
      * @return the most event slots the transaction buffer grows a transaction's per-event arrays by at a time
      */
-    public int getLogMiningBufferMemoryGrowthMax() {
-        return logMiningBufferMemoryGrowthMax;
+    public int getLogMiningBufferGrowthMax() {
+        return logMiningBufferGrowthMax;
     }
 
     /**
