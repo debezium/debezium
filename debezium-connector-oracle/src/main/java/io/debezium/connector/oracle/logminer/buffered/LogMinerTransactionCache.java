@@ -135,13 +135,13 @@ public interface LogMinerTransactionCache {
     LogMinerEvent getTransactionEvent(Transaction transaction, int eventKey);
 
     /**
-     * Returns the metadata of the transaction's events that the cache keeps as events are added, which
-     * {@link PartialRollbackFilter} resolves the undone events from.
+     * Returns the format of the transaction's events, whose fields {@link PartialRollbackFilter} resolves
+     * the undone events from.
      *
      * @param transaction the transaction, should not be {@code null}
-     * @return the metadata, or {@code null} if the cache keeps none
+     * @return the format, or {@code null} if the transaction has no events
      */
-    EventMetadataColumns getEventMetadata(Transaction transaction);
+    OracleEventFormat getEventFormat(Transaction transaction);
 
     /**
      * Add a transaction event to the cache.
