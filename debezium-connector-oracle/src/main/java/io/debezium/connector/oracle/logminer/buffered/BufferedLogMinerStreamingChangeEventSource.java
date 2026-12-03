@@ -660,7 +660,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             try (StatementGroupCommitConsumer commitConsumer = new StatementGroupCommitConsumer(delegate,
                     SequenceSource.DISPATCH_ORDER, getConfig(), getSchema(),
                     (table, column, event) -> reselectLobValue(table, column, event, commitScn))) {
-                getTransactionCache().forEachEvent(transaction, event -> {
+                getTransactionCache().forEachEventFiltered(transaction, PartialRollbackFilter.forTransaction(getTransactionCache(), transaction), event -> {
                     if (!getContext().isRunning()) {
                         return false;
                     }

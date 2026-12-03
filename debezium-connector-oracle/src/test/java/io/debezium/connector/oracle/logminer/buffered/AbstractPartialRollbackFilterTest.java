@@ -23,7 +23,7 @@ import io.debezium.doc.FixFor;
 import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.relational.TableId;
 
-public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
+public abstract class AbstractPartialRollbackFilterTest<T extends Transaction> {
     protected static final TableId TABLE = TableId.parse("db.schema.table");
     protected static final TableId OTHER_TABLE = TableId.parse("db.schema.other");
     protected static final Instant CHANGE_TIME = Instant.now();
@@ -56,7 +56,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // INSERT INTO DBZ1960_01 (ID, STR0) VALUES (1, 'STR0-1-0');
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "2"), };
@@ -75,7 +75,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // INSERT INTO DBZ1960_02 (ID, LOB0) VALUES (1, EMPTY_CLOB());
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "2", null),
@@ -95,7 +95,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // INSERT INTO DBZ1960_03 (ID, LOB0) VALUES (1, 'LOB0-1-0');
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -115,7 +115,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // INSERT INTO DBZ1960_04 (ID, XML0, LOB0, EXT0) VALUES (1, XMLTYPE('<XML0><ID>1</ID><V>0</V></XML0>'), RPAD('LOB0-1-', 1985, '0'), RPAD('EXT0-1-', 4000, '0'));
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "1"),
@@ -142,7 +142,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // INSERT INTO DBZ1960_05 (ID, EXT0, XML0, LOB0, LOB1) VALUES (1, RPAD('EXT0-1-', 4000, '0'), XMLTYPE('<XML0><ID>1</ID><V>0</V></XML0>'), RPAD('LOB0-1-', 1985, '0'), 'LOB1-1-0');
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.EXTENDED_STRING_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "1"),
@@ -172,7 +172,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_06 SET STR0 = 'STR0-1-1' WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -194,7 +194,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_07 SET LOB0 = EMPTY_CLOB() WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -219,7 +219,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_08 SET LOB0 = 'LOB0-1-1' WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -244,7 +244,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_09 SET XML0 = XMLTYPE('<XML0><ID>1</ID><V>1</V></XML0>'), LOB0 = RPAD('LOB0-1-', 1985, '1'), EXT0 = RPAD('EXT0-1-', 4000, '1') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "2"),
@@ -283,7 +283,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_10 SET XML0 = XMLTYPE('<XML0><ID>1</ID><V>1</V></XML0>') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "2"),
@@ -316,7 +316,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_11 SET STR0 = 'STR0-1-1', XML0 = XMLTYPE('<XML0><ID>1</ID><V>1</V></XML0>'), EXT0 = RPAD('EXT0-1-', 4000, '1'), LOB0 = RPAD('LOB0-1-', 1985, '1') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -348,7 +348,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_12 SET STR0 = 'STR0-1-1', XML0 = XMLTYPE('<XML0><ID>1</ID><V>1</V></XML0>') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "2"),
@@ -382,7 +382,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_13 SET LOB0 = RPAD('LOB0-1-', 1985, '1'), XML0 = XMLTYPE('<XML0><ID>1</ID><V>1</V></XML0>'), EXT0 = RPAD('EXT0-1-', 4000, '1'), LOB1 = 'LOB1-1-1' WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "2"),
@@ -419,7 +419,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_14 SET STR0 = 'STR0-1-1', EXT0 = RPAD('EXT0-1-', 4000, '1'), XML0 = XMLTYPE('<XML0><ID>1</ID><V>1</V></XML0>'), LOB0 = RPAD('LOB0-1-', 1985, '1'), LOB1 = 'LOB1-1-1' WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -456,7 +456,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // END;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -487,7 +487,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // END;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -515,7 +515,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // DELETE FROM DBZ1960_17 WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "1"),
@@ -558,7 +558,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // DELETE FROM DBZ1960_18 WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
                 event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "2"),
@@ -582,7 +582,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     @Test
     @FixFor("debezium/dbz#1960")
     public void testRollbacksAreScopedToTheirOwnTransaction() throws Exception {
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerTransactionCache<T> cache = cacheProvider.getTransactionCache();
         T first = transaction("1");
         T second = transaction("2");
@@ -623,7 +623,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // Version: 19c Enterprise Edition Release 19.3.0.0.0
         // The rows of a multi-row insert share an RS_ID, and so do the rows of its undo, which come in the order
         // the rows were inserted; the statements themselves are undone newest first
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
                 event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "2"),
@@ -661,7 +661,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_19 SET LOB0 = RPAD('LOB0-1-', 1985, '0') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -687,7 +687,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_20 SET STR0 = 'STR0-1-1' WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 // event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "2", null),
@@ -711,7 +711,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_21 SET LOB0 = RPAD('LOB0-1-', 1985, '2'), LOB1 = 'LOB1-1-2' WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -741,7 +741,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_22 SET LOB0 = 'LOB0-1-2', EXT0 = RPAD('EXT0-1-', 4000, '2') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -772,7 +772,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_23 SET STR0 = 'STR0-1-1' WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "1"),
@@ -800,7 +800,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_24 SET EXT0 = 'EXT0-1-2', LOB0 = RPAD('LOB0-1-', 1985, '2') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "2"),
@@ -840,7 +840,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_25 SET EXT0 = 'EXT0-1-2', XML0 = XMLTYPE('<XML0><ID>1</ID><V>2</V></XML0>') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1", 1L),
                 event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "2", 2L),
@@ -889,7 +889,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // END;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -920,7 +920,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // END;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -956,7 +956,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_28 SET STR0 = 'STR0-1-1', LOB0 = 'LOB0-1-1' WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 // event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "2", null),
@@ -987,7 +987,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_29 SET LOB0 = 'LOB0-1-1', EXT0 = RPAD('EXT0-1-', 4000, '1') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.EXTENDED_STRING_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.EXTENDED_STRING_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "2"),
@@ -1020,7 +1020,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_30 SET STR0 = 'STR0-1-1', LOB0 = 'LOB0-1-1', XML0 = XMLTYPE('<XML0><ID>1</ID><V>1</V></XML0>') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 // event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "2", null),
@@ -1054,7 +1054,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ1960_31 SET XML0 = XMLTYPE('<XML0><ID>1</ID><V>1</V></XML0>'), XML1 = XMLTYPE('<XML1><ID>1</ID><V>1</V></XML1>'), LOB0 = 'LOB0-1-1' WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.XML_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "1"),
@@ -1080,7 +1080,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     @Test
     @FixFor("debezium/dbz#1960")
     public void testRollbackInsertScalarWithUnexpectedOperation() throws Exception {
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.DELETE, 0, "BBBBBBBBBBBBBBBBBB", "1"),
                 event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -1097,7 +1097,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     @Test
     @FixFor("debezium/dbz#1960")
     public void testRollbackInsertEmptyWithUnexpectedOperation() throws Exception {
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.DELETE, 0, "BBBBBBBBBBBBBBBBBB", "1"),
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "2"),
@@ -1115,7 +1115,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     @Test
     @FixFor("debezium/dbz#1960")
     public void testRollbackUpdateScalarWithUnexpectedOperation() throws Exception {
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -1132,7 +1132,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     @Test
     @FixFor("debezium/dbz#1960")
     public void testRollbackUpdateEmptyWithUnexpectedOperation() throws Exception {
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.DELETE, 0, "BBBBBBBBBBBBBBBBBB", "1"),
                 event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "2"),
@@ -1150,7 +1150,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     @Test
     @FixFor("debezium/dbz#1960")
     public void testRollbackUpdateInlineWithUnexpectedOperation() throws Exception {
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -1167,7 +1167,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     @Test
     @FixFor("debezium/dbz#1960")
     public void testRollbackUpdateOutOfLineWithUnexpectedOperation() throws Exception {
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "2"),
@@ -1186,7 +1186,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     @Test
     @FixFor("debezium/dbz#1960")
     public void testRollbackInsertScalarWithUnexpectedRowId() throws Exception {
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.DELETE, 0, "BBBBBBBBBBBBBBBBBB", "1"),
                 event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "2"),
@@ -1203,7 +1203,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     @Test
     @FixFor("debezium/dbz#1960")
     public void testRollbackInsertScalarWithUnexpectedTable() throws Exception {
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         // The event immediately preceding the undo belongs to another table, so the undo cannot be attributed
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
@@ -1222,7 +1222,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     @Test
     @FixFor("debezium/dbz#3226")
     public void testRollbackInsertOutsideOfMultiRowInsert() throws Exception {
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         // The undo row reverts no row of the multi-row insert directly before it, and the search for its row
         // stops at the statement's first row, rather than reverting a row of an earlier statement
         LogMinerEvent[] events = new LogMinerEvent[]{
@@ -1244,7 +1244,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
     @Test
     @FixFor("debezium/dbz#1960")
     public void testRollbackUpdateOutOfLineWithUnexpectedTable() throws Exception {
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         // The INTERNAL event is matched, but the empty-ROW_ID event before it belongs to another table. Without the
         // guard it would be taken as the inline part of the same statement and removed along with the INTERNAL event.
         LogMinerEvent[] events = new LogMinerEvent[]{
@@ -1271,7 +1271,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ2666_1 SET LOB0 = RPAD('LOB0-1-', 1985, '0') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 // With both lob.enabled=false and log.mining.include.internal.events=false,
@@ -1302,7 +1302,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ2666_2 SET LOB0 = RPAD('LOB0-1-', 1985, '2') WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -1337,7 +1337,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // UPDATE DBZ2666_3 SET LOB0 = RPAD('LOB0-1-', 1985, '2'), LOB1 = 'LOB1-1-2' WHERE ID = 1;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 26ai Free Release 23.26.2.0.0
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -1377,7 +1377,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 19c, with lob.enabled=false: the first undo covers both INTERNAL rows of the block, so the
         // second undo reaches the scalar update
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -1414,7 +1414,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 19c, with lob.enabled=false: the undo of the insert is a DELETE,
         // and the undo of the LOB write is an UPDATE
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -1450,7 +1450,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // END;
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 19c, with lob.enabled=false: the block ends in the row-piece update alone, which carries no table
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -1488,7 +1488,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // ROLLBACK TO SAVEPOINT s1;
         // Version: 19c, with lob.enabled=false: each block ends in a marker row with the table and the row-piece
         // update without one, so the first undo must stop at the end of the first block
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -1528,7 +1528,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
         // ROLLBACK TO SAVEPOINT s1;
         // With lob.enabled=false: the final INTERNAL of the update has SEQUENCE# = 1 and is not mined, so the update
         // ends in an empty row id and the undo must stop at the marker row of the block
-        LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerTransactionCache.class);
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
                 event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
@@ -1593,7 +1593,7 @@ public abstract class AbstractFindRolledBackRangeTest<T extends Transaction> {
 
     private LogMinerEvent[] events(LogMinerTransactionCache<T> cache, T transaction) throws InterruptedException {
         List<LogMinerEvent> result = new ArrayList<>(transaction.getNumberOfEvents());
-        cache.forEachEvent(transaction, result::add);
+        cache.forEachEventFiltered(transaction, PartialRollbackFilter.forTransaction(cache, transaction), result::add);
         return result.toArray(new LogMinerEvent[result.size()]);
     }
 

@@ -455,6 +455,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withValidation(Field::isNonNegativeLong)
             .withDescription("The number of events a transaction can include before the transaction is discarded. " +
                     "This is useful for managing buffer memory and/or space when dealing with very large transactions. " +
+                    "Changes undone by a rollback to a savepoint count toward the threshold until the transaction commits. " +
                     "Defaults to 0, meaning that no threshold is applied and transactions can have unlimited events.");
 
     public static final Field LOG_MINING_BUFFER_INFINISPAN_CACHE_GLOBAL = Field.create("log.mining.buffer.infinispan.cache.global")

@@ -7,13 +7,12 @@ package io.debezium.connector.oracle.logminer.buffered.memory;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
-import java.util.ListIterator;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.stream.Stream;
 
 import io.debezium.connector.oracle.logminer.buffered.AbstractLogMinerTransactionCache;
@@ -93,54 +92,36 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
     }
 
     @Override
+    public void forEachEventFiltered(MemoryTransaction transaction, IntPredicate positionFilter, InterruptiblePredicate<LogMinerEvent> predicate)
+            throws InterruptedException {
+        final var events = eventsByTransactionId.get(transaction.getTransactionId());
+        if (events != null) {
+            for (int position = 0; position < events.size(); position++) {
+                if (positionFilter.test(position) && !predicate.test(events.get(position).event())) {
+                    break;
+                }
+            }
+        }
+    }
+
+    @Override
     public MemoryTransaction getAndRemoveTransaction(String transactionId) {
         return transactionsByTransactionId.remove(transactionId);
     }
 
     @Override
     public void addTransactionEvent(MemoryTransaction transaction, int eventKey, LogMinerEvent event) {
+        super.addTransactionEvent(transaction, eventKey, event);
+
         List<LogMinerEventEntry> entries = eventsByTransactionId.computeIfAbsent(transaction.getTransactionId(), (id) -> new ArrayList<>());
         entries.add(new LogMinerEventEntry(eventKey, event));
         transactionEvents++;
-
-        if (event.isRollbackFlag()) {
-            ListIterator<LogMinerEventEntry> it = entries.listIterator(entries.size());
-            LogMinerEventEntryRange range = findRolledBackRange(transaction.getTransactionId(), reverseIterator(it));
-            if (range != null) {
-                while (it.hasNext()) {
-                    if (it.next() == range.start()) {
-                        it.previous();
-                        break;
-                    }
-                }
-                while (it.hasNext()) {
-                    LogMinerEventEntry entry = it.next();
-                    if (entry == range.end()) {
-                        break;
-                    }
-                    it.remove();
-                    transactionEvents--;
-                }
-            }
-        }
-    }
-
-    private Iterator<LogMinerEventEntry> reverseIterator(ListIterator<LogMinerEventEntry> it) {
-        return new Iterator<>() {
-            @Override
-            public boolean hasNext() {
-                return it.hasPrevious();
-            }
-
-            @Override
-            public LogMinerEventEntry next() {
-                return it.previous();
-            }
-        };
     }
 
     @Override
     public void removeTransactionEvents(MemoryTransaction transaction) {
+        super.removeTransactionEvents(transaction);
+
         final List<LogMinerEventEntry> entries = eventsByTransactionId.remove(transaction.getTransactionId());
         if (entries != null) {
             transactionEvents -= entries.size();
@@ -149,8 +130,6 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
 
     @Override
     public boolean containsTransactionEvent(MemoryTransaction transaction, int eventKey) {
-        // Uses the highest event key ever assigned rather than checking for presence directly
-        // since a partial rollback may have removed the event's entry from the cache.
         List<LogMinerEventEntry> entries = eventsByTransactionId.get(transaction.getTransactionId());
         return entries != null && !entries.isEmpty() && entries.get(entries.size() - 1).eventId() >= eventKey;
     }
@@ -166,6 +145,7 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
 
     @Override
     public void clear() {
+        super.clear();
         transactionsByTransactionId.clear();
         eventsByTransactionId.clear();
         transactionEvents = 0;
