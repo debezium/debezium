@@ -11,6 +11,7 @@ import java.io.IOException;
 
 import org.infinispan.configuration.cache.ConfigurationBuilder;
 import org.infinispan.configuration.global.GlobalConfigurationBuilder;
+import org.infinispan.configuration.parsing.ParserRegistry;
 import org.infinispan.manager.DefaultCacheManager;
 import org.infinispan.protostream.FileDescriptorSource;
 import org.infinispan.protostream.MessageMarshaller;
@@ -29,24 +30,19 @@ import io.debezium.doc.FixFor;
 public class EmbeddedInfinispanTransactionCacheRestartTest extends AbstractTransactionCacheRestartTest<InfinispanTransaction> {
 
     @Test
-    @FixFor("debezium/dbz#2943")
-    public void shouldClearBufferWrittenInAnUnknownFormatAfterRestart() throws Exception {
-        // An earlier version wrote an event of a type this version does not register, and preloading it would
-        // fail the start of the cache before the buffer could be cleared
+    @FixFor("debezium/dbz#2935")
+    public void shouldStartOverBufferPersistedWithAnUnknownValueType() throws Exception {
+        // Earlier versions persisted events as ProtoStream messages whose schema this version no longer registers
         final GlobalConfigurationBuilder global = new GlobalConfigurationBuilder();
-        global.serialization().addContextInitializer(new EarlierEventInitializer());
-        try (DefaultCacheManager cacheManager = new DefaultCacheManager(global.build())) {
-            cacheManager.defineConfiguration(CacheProvider.EVENTS_CACHE_NAME, cacheConfig(CacheProvider.EVENTS_CACHE_NAME).build());
-            cacheManager.getCache(CacheProvider.EVENTS_CACHE_NAME).put("0a000200bb000000-1", new EarlierEvent("1"));
+        global.serialization().addContextInitializer(new LegacyEventInitializer());
+        try (DefaultCacheManager previousRun = new DefaultCacheManager(global.build())) {
+            final String events = CacheProvider.EVENTS_CACHE_NAME;
+            previousRun.defineConfiguration(events, new ParserRegistry().parse(cacheConfig(events)).getNamedConfigurationBuilders().get(events).build());
+            previousRun.<String, LegacyEvent> getCache(events).put("0a000100aa000000-0", new LegacyEvent("event"));
         }
 
-        final CacheProvider<InfinispanTransaction> cacheProvider = createCacheProvider();
-        try {
-            assertThat(cacheProvider.getTransactionCache().isEmpty()).isTrue();
-            assertThat(cacheProvider.getTransactionCache().getTransactionEvents()).isEqualTo(0);
-        }
-        finally {
-            cacheProvider.close();
+        try (CacheProvider<InfinispanTransaction> provider = createCacheProvider()) {
+            assertThat(provider.getTransactionCache().isEmpty()).isTrue();
         }
     }
 
@@ -55,11 +51,10 @@ public class EmbeddedInfinispanTransactionCacheRestartTest extends AbstractTrans
         final Configuration config = Configuration.create()
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, LogMiningBufferType.INFINISPAN_EMBEDDED.getValue())
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_DROP_ON_STOP, Boolean.FALSE)
-                .with(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_GLOBAL, cacheConfigXml("global"))
-                .with(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS, cacheConfigXml(CacheProvider.TRANSACTIONS_CACHE_NAME))
-                .with(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS, cacheConfigXml(CacheProvider.EVENTS_CACHE_NAME))
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_GLOBAL, cacheConfig("global"))
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS, cacheConfig(CacheProvider.EVENTS_CACHE_NAME))
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_PROCESSED_TRANSACTIONS,
-                        cacheConfigXml(CacheProvider.PROCESSED_TRANSACTIONS_CACHE_NAME))
+                        cacheConfig(CacheProvider.PROCESSED_TRANSACTIONS_CACHE_NAME))
                 .build();
         return new EmbeddedInfinispanCacheProvider(new OracleConnectorConfig(config));
     }
@@ -69,14 +64,10 @@ public class EmbeddedInfinispanTransactionCacheRestartTest extends AbstractTrans
         return new InfinispanTransactionFactory();
     }
 
-    private String cacheConfigXml(String cacheName) {
-        return cacheConfig(cacheName).build().toStringConfiguration(cacheName);
-    }
-
-    private ConfigurationBuilder cacheConfig(String cacheName) {
+    private String cacheConfig(String cacheName) {
         final String location = dataDir.resolve(cacheName).toString();
-        final ConfigurationBuilder builder = new ConfigurationBuilder();
-        builder.persistence()
+        return new ConfigurationBuilder()
+                .persistence()
                 .passivation(false)
                 .addSoftIndexFileStore()
                 .segmented(true)
@@ -84,48 +75,43 @@ public class EmbeddedInfinispanTransactionCacheRestartTest extends AbstractTrans
                 .shared(false)
                 .ignoreModifications(false)
                 .dataLocation(location)
-                .indexLocation(location);
-        return builder;
+                .indexLocation(location)
+                .build()
+                .toStringConfiguration(cacheName);
     }
 
-    /**
-     * An event of a type that only an earlier version registered.
-     */
-    private record EarlierEvent(String rsId) {
+    private record LegacyEvent(String data) {
     }
 
-    /**
-     * The schema of the earlier version, registered only by the cache manager that writes the earlier buffer.
-     */
-    private static class EarlierEventInitializer implements SerializationContextInitializer {
+    private static class LegacyEventInitializer implements SerializationContextInitializer {
 
         @Override
         public void registerSchema(SerializationContext context) {
-            context.registerProtoFiles(FileDescriptorSource.fromString("earlier-event.proto",
-                    "package debezium.test; message EarlierEvent { optional string rsId = 1; }"));
+            context.registerProtoFiles(FileDescriptorSource.fromString("legacy.proto",
+                    "package legacy; message LegacyEvent { optional string data = 1; }"));
         }
 
         @Override
         public void registerMarshallers(SerializationContext context) {
-            context.registerMarshaller(new MessageMarshaller<EarlierEvent>() {
+            context.registerMarshaller(new MessageMarshaller<LegacyEvent>() {
                 @Override
-                public EarlierEvent readFrom(ProtoStreamReader reader) throws IOException {
-                    return new EarlierEvent(reader.readString("rsId"));
+                public LegacyEvent readFrom(ProtoStreamReader reader) throws IOException {
+                    return new LegacyEvent(reader.readString("data"));
                 }
 
                 @Override
-                public void writeTo(ProtoStreamWriter writer, EarlierEvent event) throws IOException {
-                    writer.writeString("rsId", event.rsId());
+                public void writeTo(ProtoStreamWriter writer, LegacyEvent event) throws IOException {
+                    writer.writeString("data", event.data());
                 }
 
                 @Override
-                public Class<? extends EarlierEvent> getJavaClass() {
-                    return EarlierEvent.class;
+                public Class<? extends LegacyEvent> getJavaClass() {
+                    return LegacyEvent.class;
                 }
 
                 @Override
                 public String getTypeName() {
-                    return "debezium.test.EarlierEvent";
+                    return "legacy.LegacyEvent";
                 }
             });
         }
