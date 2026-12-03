@@ -44,15 +44,4 @@ public abstract class AbstractCacheProvider implements CacheProvider {
         processedTransactions.clear();
     }
 
-    @Override
-    public void displayCacheStatistics() {
-        LOGGER.info("Overall Cache Statistics:");
-        LOGGER.info("\tTransactions        : {}", getTransactionCache().getTransactionCount());
-        LOGGER.info("\tRecent Transactions : {}", getProcessedTransactionsCache().size());
-        LOGGER.info("\tEvents              : {}", getTransactionCache().getTransactionEvents());
-        if (!getTransactionCache().isEmpty() && LOGGER.isDebugEnabled()) {
-            getTransactionCache().eventKeys(stream -> stream.forEach(eventKey -> LOGGER.debug("\t\tFound Key: {}", eventKey)));
-        }
-    }
-
 }
