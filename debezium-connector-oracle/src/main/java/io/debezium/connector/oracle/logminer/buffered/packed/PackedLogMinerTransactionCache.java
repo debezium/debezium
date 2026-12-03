@@ -3,7 +3,7 @@
  *
  * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
  */
-package io.debezium.connector.oracle.logminer.buffered.memory;
+package io.debezium.connector.oracle.logminer.buffered.packed;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -19,56 +19,62 @@ import io.debezium.connector.oracle.logminer.buffered.AbstractLogMinerTransactio
 import io.debezium.connector.oracle.logminer.buffered.EventMetadataColumns;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.buffered.TableDictionary;
+import io.debezium.connector.oracle.logminer.buffered.Transaction;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 
 /**
- * A concrete implementation of the {@link LogMinerTransactionCache} that stores transactions and events
- * in the JVM heap for fast access and management.
+ * A {@link LogMinerTransactionCache} that keeps transactions and the per-event arrays of their events on the
+ * JVM heap, and the sealed payload chunks of the events in a {@link ChunkStore}.
  * <p>
  * The events of a transaction are kept in a {@link PackedTransaction}: primitive arrays for the fields the
  * partial rollback filter reads, and shared, optionally compressed, chunks for the rest, instead of an object
  * per event. An event's key is its position in the transaction.
  *
+ * @param <T> the transaction type
+ *
  * @author Chris Cranford
  */
-public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionCache<MemoryTransaction> {
+public class PackedLogMinerTransactionCache<T extends Transaction> extends AbstractLogMinerTransactionCache<T> {
 
-    private final Map<String, MemoryTransaction> transactionsByTransactionId = new HashMap<>();
+    private final Map<String, T> transactionsByTransactionId = new HashMap<>();
     private final Map<String, PackedTransaction> eventsByTransactionId = new HashMap<>();
 
     // Shared by the packed transactions of the cache
     private final TableDictionary tables = new TableDictionary();
     private final OraclePayloadCodec codec = new OraclePayloadCodec();
+    private final ChunkStore store;
     private final int chunkSize;
     private final int growthMax;
     private final ChunkCompressor compressor;
 
     /**
-     * Creates the heap-based transaction cache.
+     * Creates the packed transaction cache.
      *
+     * @param store the store that keeps the sealed payload chunks
      * @param chunkSize the capacity of a payload chunk in bytes
      * @param growthMax the most positions a transaction's per-event arrays grow by at a time
-     * @param compression whether a full payload chunk is compressed
+     * @param compression whether a payload chunk is compressed when it is sealed
      */
-    public MemoryLogMinerTransactionCache(int chunkSize, int growthMax, boolean compression) {
+    public PackedLogMinerTransactionCache(ChunkStore store, int chunkSize, int growthMax, boolean compression) {
+        this.store = store;
         this.chunkSize = chunkSize;
         this.growthMax = growthMax;
         this.compressor = compression ? ChunkCompressor.lz4() : null;
     }
 
     @Override
-    public MemoryTransaction getTransaction(String transactionId) {
+    public T getTransaction(String transactionId) {
         return transactionsByTransactionId.get(transactionId);
     }
 
     @Override
-    public void addTransaction(MemoryTransaction transaction) {
+    public void addTransaction(T transaction) {
         transactionsByTransactionId.put(transaction.getTransactionId(), transaction);
     }
 
     @Override
-    public void removeTransaction(MemoryTransaction transaction) {
+    public void removeTransaction(T transaction) {
         transactionsByTransactionId.remove(transaction.getTransactionId());
     }
 
@@ -88,12 +94,12 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
     }
 
     @Override
-    public <R> R streamTransactionsAndReturn(Function<Stream<MemoryTransaction>, R> consumer) {
+    public <R> R streamTransactionsAndReturn(Function<Stream<T>, R> consumer) {
         return consumer.apply(transactionsByTransactionId.values().stream());
     }
 
     @Override
-    public void transactions(Consumer<Stream<MemoryTransaction>> consumer) {
+    public void transactions(Consumer<Stream<T>> consumer) {
         consumer.accept(transactionsByTransactionId.values().stream());
     }
 
@@ -109,12 +115,12 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
     }
 
     @Override
-    public void forEachEvent(MemoryTransaction transaction, InterruptiblePredicate<LogMinerEvent> predicate) throws InterruptedException {
+    public void forEachEvent(T transaction, InterruptiblePredicate<LogMinerEvent> predicate) throws InterruptedException {
         forEachEventFiltered(transaction, position -> true, predicate);
     }
 
     @Override
-    public void forEachEventFiltered(MemoryTransaction transaction, IntPredicate positionFilter, InterruptiblePredicate<LogMinerEvent> predicate)
+    public void forEachEventFiltered(T transaction, IntPredicate positionFilter, InterruptiblePredicate<LogMinerEvent> predicate)
             throws InterruptedException {
         final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
         if (events != null) {
@@ -123,26 +129,26 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
     }
 
     @Override
-    public MemoryTransaction getAndRemoveTransaction(String transactionId) {
+    public T getAndRemoveTransaction(String transactionId) {
         return transactionsByTransactionId.remove(transactionId);
     }
 
     @Override
-    public LogMinerEvent getTransactionEvent(MemoryTransaction transaction, int eventKey) {
+    public LogMinerEvent getTransactionEvent(T transaction, int eventKey) {
         final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
         return events == null || eventKey >= events.count() ? null : events.get(eventKey);
     }
 
     @Override
-    public EventMetadataColumns getEventMetadata(MemoryTransaction transaction) {
+    public EventMetadataColumns getEventMetadata(T transaction) {
         final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
         return events == null ? null : events.metadata();
     }
 
     @Override
-    public void addTransactionEvent(MemoryTransaction transaction, int eventKey, LogMinerEvent event) {
+    public void addTransactionEvent(T transaction, int eventKey, LogMinerEvent event) {
         final PackedTransaction events = eventsByTransactionId.computeIfAbsent(transaction.getTransactionId(),
-                id -> new PackedTransaction(transaction.getStartScn(), tables, codec, chunkSize, growthMax, compressor));
+                id -> new PackedTransaction(id, transaction.getStartScn(), tables, codec, store, chunkSize, growthMax, compressor));
         if (eventKey < events.count()) {
             // Already stored, as containsTransactionEvent reports by position
             return;
@@ -156,23 +162,24 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
     }
 
     @Override
-    public void removeTransactionEvents(MemoryTransaction transaction) {
+    public void removeTransactionEvents(T transaction) {
         super.removeTransactionEvents(transaction);
         final PackedTransaction events = eventsByTransactionId.remove(transaction.getTransactionId());
         if (events != null) {
             transactionEvents -= events.count();
+            events.release();
         }
     }
 
     @Override
-    public boolean containsTransactionEvent(MemoryTransaction transaction, int eventKey) {
+    public boolean containsTransactionEvent(T transaction, int eventKey) {
         // Positions are never reused, so an event is present when its position was assigned
         final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
         return events != null && events.count() > eventKey;
     }
 
     @Override
-    public int getTransactionEventCount(MemoryTransaction transaction) {
+    public int getTransactionEventCount(T transaction) {
         final PackedTransaction events = eventsByTransactionId.get(transaction.getTransactionId());
         return events == null ? 0 : events.count();
     }
@@ -182,6 +189,7 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
         super.clear();
         transactionsByTransactionId.clear();
         eventsByTransactionId.clear();
+        store.clear();
         tables.clear();
         transactionEvents = 0;
     }
@@ -189,8 +197,8 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
     @Override
     public Optional<ScnDetails> getEldestTransactionScnDetailsInCache() {
         // Called for every commit, so a plain loop over the transactions is used rather than a stream
-        MemoryTransaction eldest = null;
-        for (MemoryTransaction transaction : transactionsByTransactionId.values()) {
+        T eldest = null;
+        for (T transaction : transactionsByTransactionId.values()) {
             if (eldest == null || compareTransactionScnDetails(transaction, eldest) < 0) {
                 eldest = transaction;
             }
@@ -199,7 +207,7 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
     }
 
     @Override
-    public void syncTransaction(MemoryTransaction transaction) {
+    public void syncTransaction(T transaction) {
         // Changing the heap instance is sufficient, therefore this is a no-op
     }
 }

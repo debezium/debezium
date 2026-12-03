@@ -3,7 +3,7 @@
  *
  * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
  */
-package io.debezium.connector.oracle.logminer.buffered.memory;
+package io.debezium.connector.oracle.logminer.buffered.packed;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -25,7 +25,8 @@ import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
  * are appended. Next to them, also indexed by the event's position, this store keeps the SCN as a signed offset
  * from the transaction's start SCN and the change time. Everything else the event carries, which is mostly its
  * redo SQL, is encoded by {@link OraclePayloadCodec} into {@link PayloadChunk}s shared by consecutive events, and
- * three more arrays say where each event's payload lies.
+ * three more arrays say where each event's payload lies. The last chunk stays open on the heap, and every
+ * sealed chunk is kept by the {@link ChunkStore}.
  * <p>
  * Events are only ever appended, so a position never changes, and {@link #forEach} rebuilds the full
  * {@link LogMinerRedoEvent} of each event whose position a filter accepts, so a rejected event's payload is
@@ -38,8 +39,10 @@ final class PackedTransaction {
     private static final int INITIAL_CAPACITY = 8;
     private static final int INITIAL_CHUNK_SIZE = 1024;
 
+    private final String transactionId;
     private final EventMetadataColumns metadata;
     private final OraclePayloadCodec codec;
+    private final ChunkStore store;
     private final int chunkSize;
     private final int growthMax;
     private final ChunkCompressor compressor;
@@ -56,16 +59,21 @@ final class PackedTransaction {
     private final List<PayloadChunk> chunks = new ArrayList<>();
 
     /**
+     * @param transactionId the transaction, which keys its chunks in the store
      * @param anchor the transaction's start SCN, which the event SCNs are stored relative to
      * @param tables the dictionary that interns the events' tables, shared by the cache
      * @param codec the payload encoder, shared by the cache
+     * @param store the store that keeps the sealed chunks, shared by the cache
      * @param chunkSize the capacity of a payload chunk in bytes
      * @param growthMax the most positions the per-event arrays grow by at a time
-     * @param compressor the compressor that seals full chunks, or {@code null} to keep them raw
+     * @param compressor the compressor applied when a chunk is sealed, or {@code null} to store chunks raw
      */
-    PackedTransaction(Scn anchor, TableDictionary tables, OraclePayloadCodec codec, int chunkSize, int growthMax, ChunkCompressor compressor) {
+    PackedTransaction(String transactionId, Scn anchor, TableDictionary tables, OraclePayloadCodec codec, ChunkStore store, int chunkSize,
+                      int growthMax, ChunkCompressor compressor) {
+        this.transactionId = transactionId;
         this.metadata = new EventMetadataColumns(tables, INITIAL_CAPACITY, growthMax);
         this.codec = codec;
+        this.store = store;
         this.chunkSize = chunkSize;
         this.growthMax = growthMax;
         this.compressor = compressor;
@@ -156,6 +164,14 @@ final class PackedTransaction {
         }
     }
 
+    /**
+     * Removes the transaction's sealed chunks from the store.
+     */
+    void release() {
+        chunks.forEach(PayloadChunk::release);
+        chunks.clear();
+    }
+
     private LogMinerRedoEvent materialize(int id, byte[] chunkBytes) {
         return OraclePayloadCodec.decode(chunkBytes, payloadOffset[id], payloadLength[id], metadata.eventType(id), metadata.isRollback(id), scn(id),
                 metadata.tableId(id), metadata.rowId(id), metadata.rsId(id), changeTime[id], metadata.sequence(id));
@@ -191,7 +207,8 @@ final class PackedTransaction {
                 chunks.get(chunks.size() - 1).seal();
             }
             // A payload larger than a chunk gets a chunk of its own, sized to fit
-            chunks.add(new PayloadChunk(Math.max(chunkSize, bytes), Math.max(INITIAL_CHUNK_SIZE, bytes), compressor));
+            chunks.add(new PayloadChunk(transactionId + "-" + chunks.size(), Math.max(chunkSize, bytes), Math.max(INITIAL_CHUNK_SIZE, bytes), store,
+                    compressor));
         }
         return chunks.get(chunks.size() - 1);
     }

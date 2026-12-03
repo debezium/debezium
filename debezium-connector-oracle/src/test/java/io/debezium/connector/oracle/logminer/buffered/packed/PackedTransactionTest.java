@@ -3,10 +3,11 @@
  *
  * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
  */
-package io.debezium.connector.oracle.logminer.buffered.memory;
+package io.debezium.connector.oracle.logminer.buffered.packed;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -38,6 +39,7 @@ public class PackedTransactionTest {
 
     private final TableDictionary tables = new TableDictionary();
     private final OraclePayloadCodec codec = new OraclePayloadCodec();
+    private final HeapChunkStore store = new HeapChunkStore();
 
     @Test
     @FixFor("debezium/dbz#2935")
@@ -78,13 +80,32 @@ public class PackedTransactionTest {
 
     @Test
     @FixFor("debezium/dbz#2935")
-    public void shouldNotSealWithoutCompressor() {
+    public void shouldStoreSealedChunksRawWithoutCompressor() throws Exception {
         final PackedTransaction transaction = transaction(null);
         appendUpTo(transaction, 12);
 
         assertThat(transaction.chunkCount()).isGreaterThan(1);
-        for (int chunk = 0; chunk < transaction.chunkCount(); chunk++) {
-            assertThat(transaction.isChunkSealed(chunk)).isFalse();
+        for (int chunk = 0; chunk < transaction.chunkCount() - 1; chunk++) {
+            assertThat(transaction.isChunkSealed(chunk)).isTrue();
+            assertThat(new String(store.get("1-" + chunk), StandardCharsets.UTF_8)).contains("insert into");
+        }
+        assertThat(transaction.isChunkSealed(transaction.chunkCount() - 1)).isFalse();
+        assertThat(read(transaction)).hasSize(12);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void shouldRemoveSealedChunksFromTheStoreWhenReleased() {
+        final PackedTransaction transaction = transaction(ChunkCompressor.lz4());
+        appendUpTo(transaction, 12);
+        final int sealed = transaction.chunkCount() - 1;
+        for (int chunk = 0; chunk < sealed; chunk++) {
+            assertThat(store.get("1-" + chunk)).isNotNull();
+        }
+
+        transaction.release();
+        for (int chunk = 0; chunk < sealed; chunk++) {
+            assertThat(store.get("1-" + chunk)).isNull();
         }
     }
 
@@ -166,7 +187,7 @@ public class PackedTransactionTest {
     @Test
     @FixFor("debezium/dbz#2935")
     public void shouldStoreScnsBeyondTheLongRange() throws Exception {
-        final PackedTransaction transaction = new PackedTransaction(Scn.valueOf("18446744073709551000"), tables, codec, SMALL_CHUNK, GROWTH_MAX, null);
+        final PackedTransaction transaction = new PackedTransaction("1", Scn.valueOf("18446744073709551000"), tables, codec, store, SMALL_CHUNK, GROWTH_MAX, null);
         final LogMinerRedoEvent before = insert(0, Scn.valueOf("18446744073709550990"));
         final LogMinerRedoEvent after = insert(1, Scn.valueOf("18446744073709551615"));
         transaction.append(before);
@@ -178,7 +199,7 @@ public class PackedTransactionTest {
     @Test
     @FixFor("debezium/dbz#2935")
     public void shouldCrossTheLongBoundaryFromALongAnchor() throws Exception {
-        final PackedTransaction transaction = new PackedTransaction(Scn.valueOf(Long.MAX_VALUE - 10), tables, codec, SMALL_CHUNK, GROWTH_MAX, null);
+        final PackedTransaction transaction = new PackedTransaction("1", Scn.valueOf(Long.MAX_VALUE - 10), tables, codec, store, SMALL_CHUNK, GROWTH_MAX, null);
         final LogMinerRedoEvent event = insert(0, Scn.valueOf("9223372036854775817"));
         transaction.append(event);
 
@@ -225,7 +246,7 @@ public class PackedTransactionTest {
     }
 
     private PackedTransaction transaction(ChunkCompressor compressor) {
-        return new PackedTransaction(ANCHOR, tables, codec, SMALL_CHUNK, GROWTH_MAX, compressor);
+        return new PackedTransaction("1", ANCHOR, tables, codec, store, SMALL_CHUNK, GROWTH_MAX, compressor);
     }
 
     private static void appendUpTo(PackedTransaction transaction, int count) {
