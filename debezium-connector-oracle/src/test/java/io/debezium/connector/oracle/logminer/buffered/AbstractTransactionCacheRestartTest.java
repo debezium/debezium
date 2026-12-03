@@ -93,7 +93,7 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
     }
 
     private static LogMinerEvent event(String rsId) {
-        return new LogMinerRedoEvent(EventType.INSERT, Scn.ONE, TABLE, "AAAAAAAAAAAAAAAAAA", rsId, CHANGE_TIME,
+        return LogMinerRedoEvent.of(EventType.INSERT, Scn.ONE, TABLE, "AAAAAAAAAAAAAAAAAA", rsId, CHANGE_TIME,
                 "TABLE", "USERS", "insert into \"SCHEMA\".\"TABLE\"(\"ID\") values ('1');", 0, null, 1L, 0L, 0L, 1, false);
     }
 }

@@ -9,6 +9,7 @@ import java.io.IOException;
 
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
+import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 
 /**
  * A specialized implementation of {@link SerdesProvider} for {@link LogMinerRedoEvent} types.
@@ -26,9 +27,10 @@ public class LogMinerRedoEventSerdesProvider implements SerdesProvider<LogMinerR
         stream.writeInt(event.getEventType().getValue());
         stream.writeScn(event.getScn());
         stream.writeTableId(event.getTableId());
-        stream.writeString(event.getRowIdAsString());
+        stream.writeLong(event.getRowId().high());
+        stream.writeLong(event.getRowId().low());
         stream.writeString(event.getRsId());
-        stream.writeInstant(event.getChangeTime());
+        stream.writeLong(event.getChangeTime().toEpochMilli());
         stream.writeString(event.getTableName());
         stream.writeString(event.getTablespaceName());
         stream.writeString(event.getRedoSql());
@@ -46,9 +48,9 @@ public class LogMinerRedoEventSerdesProvider implements SerdesProvider<LogMinerR
         context.addValue(EventType.from(stream.readInt()));
         context.addValue(stream.readScn());
         context.addValue(stream.readTableId());
+        context.addValue(new RowIdCodec.Packed(stream.readLong(), stream.readLong()));
         context.addValue(stream.readString());
-        context.addValue(stream.readString());
-        context.addValue(stream.readInstant());
+        context.addValue(stream.readLong());
         context.addValue(stream.readString());
         context.addValue(stream.readString());
         context.addValue(stream.readString());
