@@ -6,6 +6,7 @@
 package io.debezium.connector.oracle.logminer.buffered;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -268,6 +269,31 @@ public interface LogMinerTransactionCache {
      * @return the number of processed transactions remembered
      */
     int getProcessedTransactionCount();
+
+    /**
+     * Starts a mining pass. Every transaction in the cache remembers its state at the start of the pass, so that
+     * {@link #discardBatch()} can return it to that state; a transaction that the pass adds remembers nothing.
+     */
+    void beginBatch();
+
+    /**
+     * Ends a mining pass that read every row it was given; the pass can no longer be discarded.
+     */
+    void completeBatch();
+
+    /**
+     * Ends a mining pass that failed part-way, for example with {@code ORA-00310}, so that mining the same range again
+     * rebuilds the transactions that are still in progress without duplicates. A transaction the pass added is removed
+     * with its events. Every other transaction drops the events the pass added, its event counter returns to its value
+     * at the start of the pass, and the event last enqueued for it is restored.
+     * <p>
+     * A transaction that the pass committed, rolled back or abandoned is left as it is, as are the processed and
+     * abandoned transactions: the pass observed how those transactions ended, which mining the range again recognizes.
+     * Partial rollbacks are resolved when a transaction commits, so nothing else has to be undone.
+     *
+     * @return the transactions the pass added, which were removed, or an empty list when no pass is in progress
+     */
+    List<Transaction> discardBatch();
 
     /**
      * Resets the transaction state as if it has no transaction events.

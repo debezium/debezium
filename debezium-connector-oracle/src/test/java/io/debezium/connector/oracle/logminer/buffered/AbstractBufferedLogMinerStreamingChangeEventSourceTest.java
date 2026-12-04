@@ -108,6 +108,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     private static final String PARTIAL_TXN_ID_SAME_PREFIX = "0e001c0087654321";
     private static final byte[] XID_1 = new byte[]{ 1, 2, 3, 4, 5, 6, 7, 8 };
     private static final byte[] XID_2 = new byte[]{ 8, 7, 6, 5, 4, 3, 2, 1 };
+    private static final String ORA_00310 = "ORA-00310: archived log contains sequence 10; sequence 11 required";
 
     protected ChangeEventSourceContext context;
     protected EventDispatcher<OraclePartition, TableId> dispatcher;
@@ -490,6 +491,184 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             mock.process(second.readStartScn(), Scn.valueOf(150));
 
             Mockito.verify(dispatcher, Mockito.times(2)).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2504")
+    public void testMiningPassCutByAnUnavailableLogIsDiscardedAndReadAgain() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        try (var source = getChangeEventSource(getConfig().build())) {
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(insertRow(101, XID_1), cut(ORA_00310)),
+                    List.of(insertRow(101, XID_1)));
+
+            // Nothing of the cut pass remains, not even the transaction it added, and the read position did not move
+            final ProcessResult cutResult = mock.process(Scn.valueOf(100), Scn.valueOf(150));
+            assertThat(cutResult.readStartScn()).isEqualTo(Scn.valueOf(100));
+            assertThat(source.getTransactionCache().getTransactionCount()).isZero();
+            assertThat(source.getTransactionCache().getTransactionEvents()).isZero();
+
+            mock.process(cutResult.readStartScn(), Scn.valueOf(150));
+            assertThat(source.getTransactionCache().getTransactionCount()).isEqualTo(1);
+            assertThat(source.getTransactionCache().getTransactionEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2504")
+    public void testMiningPassCutInABufferedTransactionDoesNotDuplicateEvents() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        try (var source = getChangeEventSource(getConfig().build())) {
+            // The transaction is re-read by every step, and the second step is cut after it replayed and added rows
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(insertRow(101, XID_1)),
+                    List.of(insertRow(101, XID_1), insertRow(102, XID_1), cut(ORA_00310)),
+                    List.of(insertRow(101, XID_1), insertRow(102, XID_1), commitRow(103, XID_1)));
+
+            final ProcessResult first = mock.process(Scn.valueOf(100), Scn.valueOf(150));
+            final ProcessResult cutResult = mock.process(first.readStartScn(), Scn.valueOf(150));
+            assertThat(cutResult.readStartScn()).isEqualTo(first.readStartScn());
+            assertThat(source.getTransactionCache().getTransactionEvents()).isEqualTo(1);
+            mock.process(cutResult.readStartScn(), Scn.valueOf(150));
+
+            Mockito.verify(dispatcher, Mockito.times(2)).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2504")
+    public void testMiningPassCutRepeatedlyIsGivenUpAfterBoundedRetries() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        try (var source = getChangeEventSource(getConfig().build())) {
+            final List<MinedRow> cutStep = List.of(insertRow(101, XID_1), cut(ORA_00310));
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source, cutStep, cutStep, cutStep, cutStep, cutStep);
+
+            // Four cut passes are discarded and read again
+            for (int attempt = 1; attempt <= 4; attempt++) {
+                assertThat(mock.process(Scn.valueOf(100), Scn.valueOf(150)).readStartScn()).isEqualTo(Scn.valueOf(100));
+                assertThat(source.getTransactionCache().getTransactionEvents()).isZero();
+            }
+
+            // The fifth consecutive cut pass is given up, with nothing of it left in the buffer
+            assertThatThrownBy(() -> mock.process(Scn.valueOf(100), Scn.valueOf(150)))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageStartingWith("ORA-00310");
+            assertThat(source.getTransactionCache().getTransactionEvents()).isZero();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2504")
+    public void testMiningPassCutByAnotherErrorIsDiscardedAndThrownAtOnce() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        try (var source = getChangeEventSource(getConfig().build())) {
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(insertRow(101, XID_1), cut("ORA-03113: end-of-file on communication channel")));
+
+            assertThatThrownBy(() -> mock.process(Scn.valueOf(100), Scn.valueOf(150)))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageStartingWith("ORA-03113");
+            assertThat(source.getTransactionCache().getTransactionEvents()).isZero();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2504")
+    public void testCompletedMiningPassResetsTheCutPassCount() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_BUFFER_REREAD_TRANSACTIONS, false).build();
+        try (var source = getChangeEventSource(config)) {
+            // Cut and complete passes alternate, so no run of cut passes reaches the limit even though there are more
+            final List<List<MinedRow>> steps = new ArrayList<>();
+            for (int scn = 101; scn <= 106; scn++) {
+                steps.add(List.of(insertRow(scn, XID_1), cut(ORA_00310)));
+                steps.add(List.of(insertRow(scn, XID_1)));
+            }
+            @SuppressWarnings("unchecked")
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source, steps.toArray(new List[0]));
+
+            for (int scn = 101; scn <= 106; scn++) {
+                assertThat(mock.process(Scn.valueOf(scn - 1), Scn.valueOf(150)).readStartScn()).isEqualTo(Scn.valueOf(scn - 1));
+                mock.process(Scn.valueOf(scn - 1), Scn.valueOf(150));
+            }
+
+            assertThat(source.getTransactionCache().getTransactionCount()).isEqualTo(1);
+            assertThat(source.getTransactionCache().getTransactionEvents()).isEqualTo(6);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2504")
+    public void testDeferredTransactionPromotedByADiscardedPassIsDeferredAgain() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        final Configuration config = getConfig()
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, true)
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_REREAD_TRANSACTIONS, false)
+                .build();
+        try (var source = getChangeEventSource(config)) {
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(startRow(101, XID_1)),
+                    List.of(insertRow(102, XID_1), cut(ORA_00310)),
+                    List.of(insertRow(102, XID_1)));
+
+            mock.process(Scn.valueOf(100), Scn.valueOf(150));
+            assertThat(source.getPendingTransactions()).hasSize(1);
+            assertThat(source.getPendingTransactions().get(0).deferred()).isTrue();
+
+            // The cut pass promoted the transaction; its start is not mined again, so it is deferred again
+            mock.process(Scn.valueOf(101), Scn.valueOf(150));
+            assertThat(source.getTransactionCache().getTransactionCount()).isZero();
+            assertThat(source.getPendingTransactions()).hasSize(1);
+            assertThat(source.getPendingTransactions().get(0).deferred()).isTrue();
+
+            mock.process(Scn.valueOf(101), Scn.valueOf(150));
+            assertThat(source.getPendingTransactions()).hasSize(1);
+            assertThat(source.getPendingTransactions().get(0).deferred()).isFalse();
+            assertThat(source.getPendingTransactions().get(0).startScn()).isEqualTo(Scn.valueOf(101));
+            assertThat(source.getTransactionCache().getTransactionEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2504")
+    public void testLastEnqueuedEventIsRestoredWhenAPassIsDiscarded() throws Exception {
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
+        try (var source = getChangeEventSource(config)) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
+            source.processEvent(getUpdateLogMinerEventRow(3, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'update'"));
+
+            // The pass stores the INTERNAL row that follows the UPDATE, which becomes the last enqueued event, then fails
+            source.getTransactionCache().beginBatch();
+            source.processEvent(getInternalLogMinerEventRow(4, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", "TEST_TABLE"));
+            assertTransactionEvents(source.getTransactionCache(), 3);
+            source.getTransactionCache().discardBatch();
+
+            assertTransactionEvents(source.getTransactionCache(), 2);
+            assertThat(source.getLastEnqueuedEventByTransactionId().get(TRANSACTION_ID_1).getEventType()).isEqualTo(EventType.UPDATE);
+
+            // Mined again, the INTERNAL row follows the UPDATE as before
+            source.processEvent(getInternalLogMinerEventRow(4, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", "TEST_TABLE"));
+            assertTransactionEvents(source.getTransactionCache(), 3);
         }
     }
 
@@ -2239,6 +2418,17 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         return new MinedRow(scn, EventType.COMMIT, xid, false, "commit;", null);
     }
 
+    private static MinedRow startRow(long scn, byte[] xid) {
+        return new MinedRow(scn, EventType.START, xid, false, "set transaction read write;", null);
+    }
+
+    /**
+     * The point at which advancing the result set of a mining step fails with the given message.
+     */
+    private static MinedRow cut(String message) {
+        return new MinedRow(0L, null, null, false, message, null);
+    }
+
     private BufferedStreamingChangeEventSource spyWithMinedRows(BufferedStreamingChangeEventSource source, MinedRow... rows) throws Exception {
         return spyWithMinedSteps(source, List.of(rows));
     }
@@ -2280,7 +2470,16 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     private static ResultSet minedResultSet(List<MinedRow> rows) throws SQLException {
         final ResultSet rs = Mockito.mock(ResultSet.class);
         final int[] index = { -1 };
-        Mockito.when(rs.next()).thenAnswer(invocation -> ++index[0] < rows.size());
+        Mockito.when(rs.next()).thenAnswer(invocation -> {
+            if (++index[0] >= rows.size()) {
+                return false;
+            }
+            if (rows.get(index[0]).eventType() == null) {
+                // The pass is cut here, see cut(String)
+                throw new SQLException(rows.get(index[0]).redoSql());
+            }
+            return true;
+        });
         Mockito.when(rs.getString(1)).thenAnswer(invocation -> String.valueOf(rows.get(index[0]).scn()));
         Mockito.when(rs.getString(2)).thenAnswer(invocation -> rows.get(index[0]).redoSql());
         Mockito.when(rs.getInt(3)).thenAnswer(invocation -> rows.get(index[0]).eventType().getValue());

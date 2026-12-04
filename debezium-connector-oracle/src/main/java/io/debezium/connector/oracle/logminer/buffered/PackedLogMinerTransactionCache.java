@@ -143,6 +143,11 @@ public class PackedLogMinerTransactionCache extends AbstractLogMinerTransactionC
     }
 
     @Override
+    protected int truncateTransactionEvents(Transaction transaction, int count) {
+        return events.truncateTo(transaction.getTransactionId(), count);
+    }
+
+    @Override
     public boolean containsTransactionEvent(Transaction transaction, int eventKey) {
         // Positions are never reused, so an event is present when its position was assigned
         return events.count(transaction.getTransactionId()) > eventKey;
