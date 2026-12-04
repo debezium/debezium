@@ -22,6 +22,7 @@ import java.util.PriorityQueue;
 import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
@@ -105,6 +106,14 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
     private final Map<SqlServerPartition, SqlServerStreamingExecutionContext> streamingExecutionContexts;
     private final Map<SqlServerPartition, Set<SqlServerChangeTable>> changeTablesWithKnownStopLsn = new HashMap<>();
 
+    /**
+     * Notifications produced while committing offsets. They are sent from the streaming thread on the next
+     * iteration, because the commit path runs on the polling thread, which is the change event queue's only
+     * consumer. Enqueueing a notification from there can deadlock when the queue is full, for example during
+     * a blocking snapshot. See debezium/dbz#3224.
+     */
+    private final Queue<Notification> pendingNotifications = new ConcurrentLinkedQueue<>();
+
     private ElapsedTimeStrategy endTransactionTimer;
     private boolean checkAgent;
     private SqlServerOffsetContext effectiveOffset;
@@ -155,6 +164,8 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
 
     @Override
     public boolean executeIteration(ChangeEventSourceContext context, SqlServerPartition partition, SqlServerOffsetContext offsetContext) {
+
+        flushPendingNotifications();
 
         if (!snapshotterService.getSnapshotter().shouldStream()) {
             LOGGER.info("Streaming is disabled for snapshot mode {}", snapshotterService.getSnapshotter().name());
@@ -644,7 +655,9 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
                 additionalData.put("commit_lsn", commitLsn.toString());
                 additionalData.putAll(partition.getSourcePartition());
 
-                notificationService.notify(Notification.Builder.builder()
+                // Deferred to the streaming thread: this method runs on the polling thread, which is the
+                // change event queue's only consumer, so notifying from here could deadlock on a full queue.
+                pendingNotifications.add(Notification.Builder.builder()
                         .withId(UUID.randomUUID().toString())
                         .withAggregateType("Capture Instance")
                         .withType("COMPLETED")
@@ -658,6 +671,18 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
                         "Complete reading from change table {} as the committed change lsn ({}) is greater than the table's stop lsn ({})",
                         table, offset, table.getStopLsn().toString());
             }
+        }
+    }
+
+    /**
+     * Sends the notifications deferred by {@link #commitOffset(Map, Map)}. This must run on the streaming
+     * thread, which is a regular producer of the change event queue, so that blocking on a full queue only
+     * applies back-pressure to streaming instead of deadlocking the connector.
+     */
+    private void flushPendingNotifications() {
+        Notification notification;
+        while ((notification = pendingNotifications.poll()) != null) {
+            notificationService.notify(notification);
         }
     }
 
