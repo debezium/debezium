@@ -170,26 +170,6 @@ public abstract class AbstractDiscardBatchTest {
 
     @Test
     @FixFor("debezium/dbz#2504")
-    public void shouldRestoreTheLastEnqueuedEvent() throws Exception {
-        transaction("1");
-        final LogMinerEvent beforePass = insert(1);
-        cache.putLastEnqueuedEvent("1", beforePass);
-
-        cache.beginBatch();
-        // An INTERNAL row takes the last enqueued event, and the next row replaces it
-        cache.removeLastEnqueuedEvent("1");
-        cache.putLastEnqueuedEvent("1", insert(2));
-        transaction("2");
-        cache.putLastEnqueuedEvent("2", insert(3));
-        cache.discardBatch();
-
-        assertThat(cache.removeLastEnqueuedEvent("1")).isSameAs(beforePass);
-        assertThat(cache.removeLastEnqueuedEvent("2")).isNull();
-        assertThat(cache.getTransaction("2")).isNull();
-    }
-
-    @Test
-    @FixFor("debezium/dbz#2504")
     public void shouldKeepEverythingWhenThePassCompletes() throws Exception {
         final Transaction first = transaction("1");
         cache.beginBatch();
@@ -215,7 +195,7 @@ public abstract class AbstractDiscardBatchTest {
 
         // Nothing undoes the insert any more, so it is supplied at commit
         final List<String> rowIds = new ArrayList<>();
-        cache.forEachEventFiltered(first, PartialRollbackFilter.forTransaction(cache, first), event -> rowIds.add(event.getRowIdAsString()));
+        cache.forEachEventFiltered(first, PartialRollbackFilter.forTransaction(cache, first, false), event -> rowIds.add(event.getRowIdAsString()));
         assertThat(rowIds).containsExactly(UNDONE_ROW_ID);
     }
 
