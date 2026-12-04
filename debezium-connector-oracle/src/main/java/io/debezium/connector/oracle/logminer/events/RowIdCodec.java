@@ -75,6 +75,19 @@ public class RowIdCodec {
     }
 
     /**
+     * Returns whether the packed ROWID ends in {@link #EMPTY_ROW_ID_SUFFIX}: it has no row location, as the
+     * {@code ROW_ID} of a row on a LOB segment, which carries only the segment's data object number.
+     *
+     * @param high the high register of the packed representation
+     * @param low the low register of the packed representation
+     * @return {@code true} if the last 12 characters are all {@code A}, which encodes as zero
+     */
+    public static boolean hasEmptyRowLocation(long high, long low) {
+        // The last 12 characters are the lowest 72 bits: all of low and the lowest 8 bits of high
+        return low == 0 && (high & 0xFF) == 0;
+    }
+
+    /**
      * Decodes a {@link Packed} representation back to the original Oracle ROWID string.
      *
      * @param packed the packed representation returned by {@link #encode}

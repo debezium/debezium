@@ -13,6 +13,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
+import java.util.Objects;
 import java.util.TimeZone;
 
 import org.slf4j.Logger;
@@ -341,7 +342,8 @@ public class LogMinerEventRow {
             return rs.getString(LogMinerColumnIndexes.SQL_REDO);
         }
         int operationCode = rs.getInt(LogMinerColumnIndexes.OPERATION_CODE);
-        StringBuilder result = new StringBuilder(rs.getString(LogMinerColumnIndexes.SQL_REDO));
+        // A row whose redo SQL the query blanks has none, even when it is continued
+        StringBuilder result = new StringBuilder(Objects.requireNonNullElse(rs.getString(LogMinerColumnIndexes.SQL_REDO), ""));
 
         long sqlLimitCounter = 0;
         // 1 - indicates that either SQL_REDO is greater than 4000 bytes in size and is continued in
@@ -377,7 +379,10 @@ public class LogMinerEventRow {
 
             csf = rs.getInt(LogMinerColumnIndexes.CSF);
             operationCode = rs.getInt(LogMinerColumnIndexes.OPERATION_CODE);
-            result.append(rs.getString(LogMinerColumnIndexes.SQL_REDO));
+            final String continuation = rs.getString(LogMinerColumnIndexes.SQL_REDO);
+            if (continuation != null) {
+                result.append(continuation);
+            }
         }
 
         return result.toString();

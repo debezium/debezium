@@ -31,6 +31,9 @@ public enum EventType {
     EXTENDED_STRING_BEGIN(91),
     EXTENDED_STRING_WRITE(92),
     EXTENDED_STRING_END(93),
+    // An operation LogMiner reports without a name. It was seen where a sequence of redo is abandoned by Oracle and
+    // rerun, in the place of the abandoned attempt's last LOB_TRIM
+    UNNAMED_OPCODE_118(118),
     UNSUPPORTED(255);
 
     private static EventType[] types = new EventType[256];

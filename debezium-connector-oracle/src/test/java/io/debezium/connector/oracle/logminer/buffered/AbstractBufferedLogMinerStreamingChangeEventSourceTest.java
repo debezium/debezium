@@ -1410,6 +1410,76 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
+    @FixFor("debezium/dbz#2634")
+    public void testUnnamedOperationAndInternalEventWithTheUndoFlagAreStoredButNotCountedAsUndos() throws Exception {
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
+        try (var source = getChangeEventSource(config)) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getUpdateLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAA", "'update'"));
+
+            final LogMinerEventRow unnamed = getInternalLogMinerEventRow(3, TRANSACTION_ID_1, "AAASmYAAMAAAB0HAAA", null);
+            Mockito.when(unnamed.getEventType()).thenReturn(EventType.UNNAMED_OPCODE_118);
+            source.processEvent(unnamed);
+
+            final LogMinerEventRow undoFlag = getInternalLogMinerEventRow(4, TRANSACTION_ID_1, "AAASmYAAAAAAAAAAAA", null);
+            Mockito.when(undoFlag.isRollbackFlag()).thenReturn(true);
+            source.processEvent(undoFlag);
+
+            assertTransactionEvents(source.getTransactionCache(), 3);
+            assertThat(metrics.getNumberOfPartialRollbackCount()).isZero();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2634")
+    public void testUnnamedOperationIsNotDispatchedWhenTheTransactionHasNoUndo() throws Exception {
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
+        try (var source = getChangeEventSource(config)) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1));
+
+            // No row of the transaction has the undo flag, so the partial rollback filter does not run for it
+            final LogMinerEventRow unnamed = getInternalLogMinerEventRow(3, TRANSACTION_ID_1, "AAASmYAAMAAAB0HAAA", null);
+            Mockito.when(unnamed.getEventType()).thenReturn(EventType.UNNAMED_OPCODE_118);
+            source.processEvent(unnamed);
+            assertTransactionEvents(source.getTransactionCache(), 2);
+
+            source.processEvent(getCommitLogMinerEventRow(4, TRANSACTION_ID_1));
+
+            assertThat(source.getTransactionCache().isEmpty()).isTrue();
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2634")
+    public void testAbandonedTransactionDetailsLeaveOutTheUnnamedOperation() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        final LogInterceptor logInterceptor = new LogInterceptor(BufferedLogMinerStreamingChangeEventSource.class);
+        LogInterceptor.changeLoggerLevel(BufferedLogMinerStreamingChangeEventSource.class.getName() + ".AbandonedDetails", Level.DEBUG);
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
+        try (var source = getChangeEventSource(config)) {
+            Mockito.when(offsetContext.getScn()).thenReturn(Scn.valueOf(1L));
+            Mockito.when(offsetContext.getSnapshotScn()).thenReturn(Scn.NULL);
+
+            final Instant changeTime = Instant.now().minus(24, ChronoUnit.HOURS);
+            source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1, changeTime, "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
+            // The unnamed operation has no table
+            final LogMinerEventRow unnamed = getInternalLogMinerEventRow(3, TRANSACTION_ID_1, "AAASmYAAMAAAB0HAAA", null);
+            Mockito.when(unnamed.getEventType()).thenReturn(EventType.UNNAMED_OPCODE_118);
+            Mockito.when(unnamed.getChangeTime()).thenReturn(changeTime);
+            source.processEvent(unnamed);
+            source.abandonTransactions(Duration.ofHours(1L));
+
+            assertThat(source.getTransactionCache().isEmpty()).isTrue();
+            assertThat(logInterceptor.containsWarnMessage("1 tables [")).isTrue();
+        }
+    }
+
+    @Test
     @FixFor("debezium/dbz#2666")
     public void testInternalEventIsNotStoredForATransactionNotInTheBuffer() throws Exception {
         final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();

@@ -120,7 +120,8 @@ public final class PartialRollbackFilter implements IntPredicate {
         filter.skipInternalEventsNotRead(lobEnabled);
 
         for (int id = 0; id < format.count(); id++) {
-            if (format.isRollback(id)) {
+            // An INTERNAL row with the undo flag is bookkeeping, not an undo of a stored change
+            if (format.isRollback(id) && !isInternal(format.eventType(id))) {
                 filter.skipRolledBackRange(id);
             }
         }
@@ -135,17 +136,24 @@ public final class PartialRollbackFilter implements IntPredicate {
 
     /**
      * Leaves the {@code INTERNAL} rows that an undo does not read out of the walks. The {@code INTERNAL} rows the query
-     * returns are all stored with their transaction, and one is read only when it completes the event before it: an event
-     * without a row id, or an event of the same row that a LOB statement ends in, which is a {@code SELECT_LOB_LOCATOR}
-     * or {@code LOB_*} row when LOB columns are mined, and an {@code UPDATE} or another read {@code INTERNAL} row when
-     * they are not. An {@code INTERNAL} row that is left out completes nothing, so neither does the one after it.
+     * returns are all stored with their transaction.
+     * <p>
+     * A bookkeeping row is never read, and is passed over as if it were not stored: an {@code INTERNAL} row with the
+     * undo flag, without a row location or with a sequence of one, and an unnamed operation 118. Any other {@code INTERNAL}
+     * row is read only when it completes the event before it: an event without a row id, or an event of the same row
+     * that a LOB statement ends in, which is a {@code SELECT_LOB_LOCATOR} or {@code LOB_*} row when LOB columns are
+     * mined, and an {@code UPDATE} or another read {@code INTERNAL} row when they are not. An {@code INTERNAL} row that
+     * is left out completes nothing, so neither does the one after it.
      *
      * @param lobEnabled whether LOB columns are mined
      */
     private void skipInternalEventsNotRead(boolean lobEnabled) {
         int previous = NONE;
         for (int id = 0; id < tx.count(); id++) {
-            if (tx.eventType(id) != EventType.INTERNAL) {
+            if (isBookkeeping(id)) {
+                skipped.set(id);
+            }
+            else if (tx.eventType(id) != EventType.INTERNAL) {
                 previous = id;
             }
             else if (previous != NONE && completes(id, previous, lobEnabled)) {
@@ -156,6 +164,24 @@ public final class PartialRollbackFilter implements IntPredicate {
                 previous = NONE;
             }
         }
+    }
+
+    private boolean isBookkeeping(int id) {
+        final EventType eventType = tx.eventType(id);
+        if (eventType == EventType.UNNAMED_OPCODE_118) {
+            return true;
+        }
+        // The rows the query left out before every INTERNAL row was mined
+        return eventType == EventType.INTERNAL && (tx.isRollback(id) || tx.hasEmptyRowLocation(id) || tx.sequence(id) == 1);
+    }
+
+    /**
+     * @param eventType the type of a stored event
+     * @return whether the event is an {@code INTERNAL} row or the unnamed operation 118, which are stored for the
+     *         filter alone and carry no change of their own
+     */
+    static boolean isInternal(EventType eventType) {
+        return eventType == EventType.INTERNAL || eventType == EventType.UNNAMED_OPCODE_118;
     }
 
     private boolean completes(int internal, int previous, boolean lobEnabled) {
