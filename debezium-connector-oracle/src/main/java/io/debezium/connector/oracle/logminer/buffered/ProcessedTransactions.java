@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 
+import io.debezium.annotation.VisibleForTesting;
 import io.debezium.connector.oracle.Scn;
 
 /**
@@ -100,7 +101,7 @@ public final class ProcessedTransactions {
         }
 
         if (size == queueKey.length) {
-            growQueue();
+            resizeQueue(queueKey.length * 2);
         }
 
         final int tail = (head + size) % queueKey.length;
@@ -126,6 +127,7 @@ public final class ProcessedTransactions {
         while (size > 0 && queueScnOffset[head] < threshold) {
             removeOldest();
         }
+        shrinkIfSparse();
     }
 
     /**
@@ -160,8 +162,30 @@ public final class ProcessedTransactions {
         size--;
     }
 
-    private void growQueue() {
-        final int capacity = queueKey.length * 2;
+    /**
+     * Gives back the memory of a burst once most of it is forgotten, such as after a long-running transaction stops
+     * holding the read position back. The queue is halved while it is less than a quarter full and the set while it
+     * is less than an eighth full, so both have room to grow again before they would be resized.
+     */
+    private void shrinkIfSparse() {
+        int queueCapacity = queueKey.length;
+        while (queueCapacity > INITIAL_CAPACITY && size * 4 < queueCapacity) {
+            queueCapacity /= 2;
+        }
+        if (queueCapacity != queueKey.length) {
+            resizeQueue(queueCapacity);
+        }
+
+        int setCapacity = keys.length;
+        while (setCapacity > INITIAL_CAPACITY && packedCount * 8 < setCapacity) {
+            setCapacity /= 2;
+        }
+        if (setCapacity != keys.length) {
+            rehash(setCapacity);
+        }
+    }
+
+    private void resizeQueue(int capacity) {
         final long[] keyCopy = new long[capacity];
         final String[] unpackedCopy = new String[capacity];
         final long[] offsetCopy = new long[capacity];
@@ -175,6 +199,16 @@ public final class ProcessedTransactions {
         queueUnpacked = unpackedCopy;
         queueScnOffset = offsetCopy;
         head = 0;
+    }
+
+    @VisibleForTesting
+    int queueCapacity() {
+        return queueKey.length;
+    }
+
+    @VisibleForTesting
+    int setCapacity() {
+        return keys.length;
     }
 
     private void setAnchor(Scn scn) {
