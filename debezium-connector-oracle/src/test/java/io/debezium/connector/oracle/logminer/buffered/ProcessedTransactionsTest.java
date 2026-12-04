@@ -142,6 +142,36 @@ public class ProcessedTransactionsTest {
 
     @Test
     @FixFor("debezium/dbz#2935")
+    public void shouldShrinkOnceMostTransactionsAreRemoved() {
+        // A long-running transaction held the read position back while many others were processed
+        final ProcessedTransactions processed = new ProcessedTransactions(0);
+        for (int i = 0; i < 100_000; i++) {
+            processed.add(transactionId(i), Scn.valueOf(i));
+        }
+        final int queueCapacity = processed.queueCapacity();
+        final int setCapacity = processed.setCapacity();
+
+        processed.removeBefore(Scn.valueOf(100_000 - 10));
+        assertThat(processed.size()).isEqualTo(10);
+        assertThat(processed.queueCapacity()).isLessThan(queueCapacity).isLessThanOrEqualTo(64);
+        assertThat(processed.setCapacity()).isLessThan(setCapacity).isLessThanOrEqualTo(128);
+        for (int i = 0; i < 100_000; i++) {
+            assertThat(processed.contains(transactionId(i))).isEqualTo(i >= 100_000 - 10);
+        }
+
+        // The remaining transactions keep their order, and the set and queue grow again
+        for (int i = 100_000; i < 101_000; i++) {
+            processed.add(transactionId(i), Scn.valueOf(i));
+        }
+        processed.removeBefore(Scn.valueOf(100_000));
+        assertThat(processed.size()).isEqualTo(1_000);
+        for (int i = 99_990; i < 101_000; i++) {
+            assertThat(processed.contains(transactionId(i))).isEqualTo(i >= 100_000);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2935")
     public void shouldForgetEverythingWhenCleared() {
         final ProcessedTransactions processed = new ProcessedTransactions(0);
         processed.add("0A000100AA000000", Scn.valueOf(100));
