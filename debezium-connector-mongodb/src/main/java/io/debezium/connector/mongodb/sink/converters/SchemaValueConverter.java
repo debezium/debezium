@@ -166,25 +166,13 @@ class SchemaValueConverter implements SinkValueConverter {
         }
 
         try {
-            switch (field.schema().type()) {
-                case BOOLEAN:
-                case FLOAT32:
-                case FLOAT64:
-                case INT8:
-                case INT16:
-                case INT32:
-                case INT64:
-                case STRING:
-                case BYTES:
-                    return handlePrimitiveField(struct, field);
-                case STRUCT:
-                case MAP:
-                    return toBsonDoc(field.schema(), struct.get(field));
-                case ARRAY:
-                    return toBsonArray(field.schema(), struct.get(field));
-                default:
-                    throw new DebeziumDataException("Unexpected / unsupported schema type " + field.schema().type());
-            }
+            return switch (field.schema().type()) {
+                case BOOLEAN, FLOAT32, FLOAT64, INT8, INT16, INT32, INT64, STRING, BYTES ->
+                    handlePrimitiveField(struct, field);
+                case STRUCT, MAP -> toBsonDoc(field.schema(), struct.get(field));
+                case ARRAY -> toBsonArray(field.schema(), struct.get(field));
+                default -> throw new DebeziumDataException("Unexpected / unsupported schema type " + field.schema().type());
+            };
         }
         catch (Exception e) {
             throw new DebeziumDataException("Error while processing field " + field.name(), e);

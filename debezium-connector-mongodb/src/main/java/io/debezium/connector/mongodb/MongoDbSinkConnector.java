@@ -11,9 +11,12 @@ import java.util.Map;
 
 import org.apache.kafka.common.config.Config;
 import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigValue;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.sink.SinkConnector;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import io.debezium.annotation.Immutable;
 import io.debezium.config.Configuration;
@@ -25,6 +28,8 @@ import io.debezium.connector.mongodb.sink.MongoDbSinkConnectorTask;
 import io.debezium.metadata.ConfigDescriptor;
 
 public class MongoDbSinkConnector extends SinkConnector implements ConfigDescriptor {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(MongoDbSinkConnector.class);
 
     @Immutable
     private Map<String, String> properties;
@@ -69,18 +74,10 @@ public class MongoDbSinkConnector extends SinkConnector implements ConfigDescrip
 
     @Override
     public Config validate(Map<String, String> connectorConfigs) {
-        Config config = super.validate(connectorConfigs);
+        Configuration config = Configuration.from(connectorConfigs);
+        Map<String, ConfigValue> results = config.validate(MongoDbSinkConnectorConfig.ALL_FIELDS);
 
-        MongoDbSinkConnectorConfig sinkConfig;
-        try {
-            sinkConfig = new MongoDbSinkConnectorConfig(Configuration.from(connectorConfigs));
-            sinkConfig.validate();
-        }
-        catch (Exception e) {
-            return config;
-        }
-
-        final var connectionStringValidation = config.configValues().stream()
+        final var connectionStringValidation = results.values().stream()
                 .filter(value -> value.name().equals(MongoDbSinkConnectorConfig.CONNECTION_STRING.name()))
                 .findFirst().orElseThrow();
         if (connectionStringValidation.errorMessages().isEmpty()) {
@@ -98,6 +95,6 @@ public class MongoDbSinkConnector extends SinkConnector implements ConfigDescrip
             }
         }
 
-        return config;
+        return new Config(new ArrayList<>(results.values()));
     }
 }

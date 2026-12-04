@@ -9,7 +9,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 import org.apache.kafka.common.config.ConfigDef;
-import org.apache.kafka.connect.errors.ConnectException;
+import org.bson.BsonDocument;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,8 +35,6 @@ public class MongoDbSinkConnectorConfig implements SharedMongoDbConnectorConfig,
 
     public static final String SINK_DATABASE = "sink.database";
     public static final String COLUMN_NAMING_STRATEGY = "column.naming.strategy";
-    public static final String FIELD_INCLUDE_LIST = "field.include.list";
-    public static final String FIELD_EXCLUDE_LIST = "field.exclude.list";
 
     public static final Field SINK_DATABASE_NAME = Field.create(SINK_DATABASE)
             .withDisplayName("The sink MongoDB database name.")
@@ -63,7 +61,15 @@ public class MongoDbSinkConnectorConfig implements SharedMongoDbConnectorConfig,
                     COLLECTION_NAMING_STRATEGY_FIELD,
                     COLLECTION_NAME_FORMAT_FIELD,
                     COLUMN_NAMING_STRATEGY_FIELD,
-                    BATCH_SIZE_FIELD)
+                    PRIMARY_KEY_MODE_FIELD,
+                    PRIMARY_KEY_FIELDS_FIELD,
+                    BATCH_SIZE_FIELD,
+                    BUFFER_MODE_FIELD,
+                    TRUNCATE_ENABLED_FIELD,
+                    DELETE_ENABLED_FIELD,
+                    FIELD_INCLUDE_LIST_FIELD,
+                    FIELD_EXCLUDE_LIST_FIELD,
+                    CLOUDEVENTS_SCHEMA_NAME_PATTERN_FIELD)
             .create();
 
     /**
@@ -71,12 +77,10 @@ public class MongoDbSinkConnectorConfig implements SharedMongoDbConnectorConfig,
      */
     public static Field.Set ALL_FIELDS = Field.setOf(CONFIG_DEFINITION.all());
 
-    public WriteModelStrategy getWriteModelStrategy() {
-        return new DefaultWriteModelStrategy();
-    }
+    private final DeleteDefaultStrategy defaultDeleteStrategy;
 
     public WriteModelStrategy getDeleteWriteModelStrategy() {
-        return new DeleteDefaultStrategy();
+        return defaultDeleteStrategy;
     }
 
     private final Configuration config;
@@ -87,10 +91,13 @@ public class MongoDbSinkConnectorConfig implements SharedMongoDbConnectorConfig,
     private final String collectionNameFormat;
     private final CollectionNamingStrategy collectionNamingStrategy;
     private final ColumnNamingStrategy columnNamingStrategy;
-    private FieldFilterFactory.FieldNameFilter fieldsFilter;
+    private final PrimaryKeyMode primaryKeyMode;
+    private final Set<String> primaryKeyFields;
+    private final FieldFilterFactory.FieldNameFilter fieldsFilter;
     private final int batchSize;
     private final boolean truncateEnabled;
     private final boolean deleteEnabled;
+    private final BufferMode bufferMode;
     private final String cloudEventsSchemaNamePattern;
 
     public MongoDbSinkConnectorConfig(Configuration config) {
@@ -102,33 +109,28 @@ public class MongoDbSinkConnectorConfig implements SharedMongoDbConnectorConfig,
         this.collectionNamingStrategy = config.getInstance(COLLECTION_NAMING_STRATEGY_FIELD, CollectionNamingStrategy.class);
         this.columnNamingStrategy = config.getInstance(COLUMN_NAMING_STRATEGY_FIELD, ColumnNamingStrategy.class);
 
-        String fieldExcludeList = config.getString(FIELD_EXCLUDE_LIST);
-        String fieldIncludeList = config.getString(FIELD_INCLUDE_LIST);
+        defaultDeleteStrategy = new DeleteDefaultStrategy((doc, orig) -> {
+            BsonDocument kd = doc.getKeyDoc().get();
+            BsonDocument remapped = new BsonDocument();
+            for (String fieldName : kd.keySet()) {
+                remapped.put(getColumnNamingStrategy().resolveColumnName(fieldName), kd.get(fieldName));
+            }
+            if (remapped.size() == 1 && remapped.containsKey(ID_FIELD)) {
+                return remapped.get(ID_FIELD);
+            }
+            return remapped;
+        });
+
+        this.primaryKeyMode = PrimaryKeyMode.parse(config.getString(PRIMARY_KEY_MODE_FIELD));
+        this.primaryKeyFields = Strings.setOf(config.getString(PRIMARY_KEY_FIELDS_FIELD), String::new);
+        String fieldExcludeList = config.getString(FIELD_EXCLUDE_LIST_FIELD.name());
+        String fieldIncludeList = config.getString(FIELD_INCLUDE_LIST_FIELD.name());
         this.fieldsFilter = FieldFilterFactory.createFieldFilter(fieldIncludeList, fieldExcludeList);
         this.truncateEnabled = config.getBoolean(SinkConnectorConfig.TRUNCATE_ENABLED_FIELD);
         this.deleteEnabled = config.getBoolean(DELETE_ENABLED_FIELD);
         this.batchSize = config.getInteger(BATCH_SIZE_FIELD);
+        this.bufferMode = BufferMode.parse(config.getString(BUFFER_MODE_FIELD));
         this.cloudEventsSchemaNamePattern = config.getString(CLOUDEVENTS_SCHEMA_NAME_PATTERN_FIELD);
-    }
-
-    public void validate() {
-        if (!config.validateAndRecord(MongoDbSinkConnectorConfig.ALL_FIELDS, LOGGER::error)) {
-            throw new ConnectException("Error configuring an instance of " + getClass().getSimpleName() + "; check the logs for details");
-        }
-
-        if (LOGGER.isInfoEnabled()) {
-            LOGGER.info("Starting {} with configuration:", getClass().getSimpleName());
-            config.withMaskedPasswords().forEach((propName, propValue) -> {
-                LOGGER.info("   {} = {}", propName, propValue);
-            });
-        }
-
-        String columnExcludeList = config.getString(FIELD_EXCLUDE_LIST);
-        String columnIncludeList = config.getString(FIELD_INCLUDE_LIST);
-
-        if (!Strings.isNullOrEmpty(columnExcludeList) && !Strings.isNullOrEmpty(columnIncludeList)) {
-            throw new ConnectException("Cannot define both column.exclude.list and column.include.list. Please specify only one.");
-        }
     }
 
     public boolean validateAndRecord(Iterable<Field> fields, Consumer<String> problems) {
@@ -181,12 +183,12 @@ public class MongoDbSinkConnectorConfig implements SharedMongoDbConnectorConfig,
 
     @Override
     public PrimaryKeyMode getPrimaryKeyMode() {
-        return null;
+        return primaryKeyMode;
     }
 
     @Override
     public Set<String> getPrimaryKeyFields() {
-        return Set.of();
+        return primaryKeyFields;
     }
 
     @Override
@@ -206,16 +208,12 @@ public class MongoDbSinkConnectorConfig implements SharedMongoDbConnectorConfig,
 
     @Override
     public BufferMode getBufferMode() {
-        return null;
+        return bufferMode;
     }
 
     @Override
     public String cloudEventsSchemaNamePattern() {
         return cloudEventsSchemaNamePattern;
-    }
-
-    public boolean isSharedChangeEventSinkEnabled() {
-        return false;
     }
 
 }
