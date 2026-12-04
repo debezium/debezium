@@ -79,6 +79,9 @@ public final class PartialRollbackFilter implements IntPredicate {
     private int lobStartEntry;
     private boolean lobStmt;
 
+    // How far the rollback rows of a multi-row insert have reverted its rows
+    private final MultiRowInsertCursor multiRowInsert = new MultiRowInsertCursor();
+
     private PartialRollbackFilter(String transactionId, OracleEventFormat metadata, IntFunction<LogMinerEvent> eventLoader) {
         this.transactionId = transactionId;
         this.tx = metadata;
@@ -142,6 +145,14 @@ public final class PartialRollbackFilter implements IntPredicate {
         rolledBackEntry = NONE;
         lobStartEntry = NONE;
         lobStmt = false;
+
+        final int row = multiRowInsert.next(markerId);
+        if (row != NONE) {
+            skipped.set(row);
+            multiRowInsert.moveTo(row, markerId);
+            return;
+        }
+        multiRowInsert.reset();
 
         if (findChangeOfRow() && extendOverStatement()) {
             skipRolledBackStatement();
@@ -219,6 +230,7 @@ public final class PartialRollbackFilter implements IntPredicate {
                 final int row = findRowOfMultiRowInsert(entry);
                 if (row != NONE) {
                     skipped.set(row);
+                    multiRowInsert.moveTo(row, rollbackEvent);
                     return false;
                 }
             }
@@ -431,5 +443,51 @@ public final class PartialRollbackFilter implements IntPredicate {
             marker = eventLoader.apply(rollbackEvent);
         }
         return marker;
+    }
+
+    /**
+     * The row of a multi-row insert that the last rollback row reverted.
+     * <p>
+     * The rollback rows of a multi-row insert revert its rows in the order they were inserted, so the rollback row
+     * directly after one that reverted a row reverts the next row of the statement that is still live. A walk would
+     * reach the same row, after stepping back over the rollback rows and then over the rows of the statement that
+     * the walk of an earlier rollback row already found to be inserts of the same table and RS_ID. Checking that one
+     * row instead makes the undo of an n-row statement linear rather than quadratic.
+     */
+    private final class MultiRowInsertCursor {
+
+        private int row = NONE;
+        private int rollback = NONE;
+
+        /**
+         * @param rollbackEvent the position of the rollback row being resolved
+         * @return the position of the next row of the statement if the rollback row reverts it, or {@link #NONE} if
+         *         the rollback row needs a walk
+         */
+        int next(int rollbackEvent) {
+            if (rollback == NONE || tx.eventType(rollbackEvent) != EventType.DELETE || previousLive(rollbackEvent) != rollback) {
+                return NONE;
+            }
+
+            final int next = skipped.nextClearBit(row + 1);
+            if (tx.isRollback(next) || tx.eventType(next) != EventType.INSERT || !tx.sameRsId(next, row)
+                    || !tx.sameTable(next, rollbackEvent) || !tx.sameRowId(next, rollbackEvent)) {
+                return NONE;
+            }
+            return next;
+        }
+
+        /**
+         * @param row the position of the row of a multi-row insert that the rollback row reverted
+         * @param rollbackEvent the position of the rollback row
+         */
+        void moveTo(int row, int rollbackEvent) {
+            this.row = row;
+            this.rollback = rollbackEvent;
+        }
+
+        void reset() {
+            rollback = NONE;
+        }
     }
 }
