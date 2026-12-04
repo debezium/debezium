@@ -117,6 +117,7 @@ public final class PartialRollbackFilter implements IntPredicate {
 
         final PartialRollbackFilter filter = new PartialRollbackFilter(transaction.getTransactionId(), format,
                 position -> cache.getTransactionEvent(transaction, position));
+        filter.skipAbandonedAttempts();
         filter.skipInternalEventsNotRead(lobEnabled);
 
         for (int id = 0; id < format.count(); id++) {
@@ -150,6 +151,10 @@ public final class PartialRollbackFilter implements IntPredicate {
     private void skipInternalEventsNotRead(boolean lobEnabled) {
         int previous = NONE;
         for (int id = 0; id < tx.count(); id++) {
+            if (skipped.get(id)) {
+                // An abandoned attempt, passed over as if it were not stored
+                continue;
+            }
             if (isBookkeeping(id)) {
                 skipped.set(id);
             }
@@ -173,6 +178,127 @@ public final class PartialRollbackFilter implements IntPredicate {
         }
         // The rows the query left out before every INTERNAL row was mined
         return eventType == EventType.INTERNAL && (tx.isRollback(id) || tx.hasEmptyRowLocation(id) || tx.sequence(id) == 1);
+    }
+
+    /**
+     * Leaves out the abandoned attempts of LOB and XML statements. Oracle sometimes rolls back such a statement
+     * part-way and runs it again, and LogMiner returns both attempts.
+     * <p>
+     * The first attempt never reaches the final event of the statement, the one with a real row location. It is closed
+     * by a run of {@code INTERNAL} rows with the undo flag. Unlike the ones of an ordinary undo, these rows have no
+     * undone {@code INSERT}, {@code UPDATE} or {@code DELETE} next to them.
+     * <p>
+     * If kept, the first attempt would be dispatched as a duplicate of a committed statement. When the statement is
+     * undone by a rollback to a savepoint, the undo only reverts the second attempt, so the first would be dispatched
+     * with values that were never committed.
+     * <p>
+     * An attempt is only left out when its re-execution follows the run. The stored events of the attempt, other than
+     * the {@code INTERNAL} rows and the unnamed operation 118, must be repeated in order by the same operations on the
+     * same tables. An attempt that is not repeated is kept, with a warning.
+     */
+    private void skipAbandonedAttempts() {
+        int id = 0;
+        while (id < tx.count()) {
+            if (!isUndoneInternal(id)) {
+                id++;
+                continue;
+            }
+
+            int runEnd = id;
+            while (runEnd < tx.count() && isUndoneInternal(runEnd)) {
+                runEnd++;
+            }
+
+            if (!isUndoneChange(id - 1) && !isUndoneChange(runEnd)) {
+                skipAbandonedAttempt(id, runEnd);
+            }
+            id = runEnd;
+        }
+    }
+
+    private void skipAbandonedAttempt(int runStart, int runEnd) {
+        // The attempt's events, walking back from the run to the event before the statement
+        int attemptStart = runStart;
+        int changes = 0;
+        for (int entry = runStart - 1; entry >= 0 && isPartOfUnfinishedStatement(entry); entry--) {
+            attemptStart = entry;
+            if (!isInternal(tx.eventType(entry))) {
+                changes++;
+            }
+            if (isStatementHead(entry)) {
+                break;
+            }
+        }
+
+        if (changes == 0) {
+            // Only INTERNAL rows, which are never read
+            return;
+        }
+
+        // Its re-execution repeats the same changes after the run
+        int repeat = runEnd;
+        for (int entry = attemptStart; entry < runStart; entry++) {
+            if (isInternal(tx.eventType(entry))) {
+                continue;
+            }
+
+            while (repeat < tx.count() && isInternal(tx.eventType(repeat))) {
+                repeat++;
+            }
+
+            if (repeat == tx.count() || tx.isRollback(repeat) || tx.eventType(repeat) != tx.eventType(entry) || !tx.sameTable(repeat, entry)) {
+                LOGGER.warn("A statement of transaction '{}' on table '{}' was rolled back by Oracle at SCN '{}' and is not followed by its "
+                        + "re-execution, so its abandoned attempt is kept. Manual investigation is required.",
+                        transactionId, tx.tableId(entry), tx.scn(runStart));
+                return;
+            }
+            repeat++;
+        }
+
+        LOGGER.debug("Leaving out the abandoned attempt of a statement of transaction '{}' at positions {} to {}, rolled back by Oracle at SCN '{}'.",
+                transactionId, attemptStart, runStart - 1, tx.scn(runStart));
+        skipped.set(attemptStart, runEnd);
+    }
+
+    /**
+     * @return whether the event is an {@code INTERNAL} row with the undo flag
+     */
+    private boolean isUndoneInternal(int id) {
+        return tx.eventType(id) == EventType.INTERNAL && tx.isRollback(id);
+    }
+
+    /**
+     * @return whether the position holds an {@code INSERT}, {@code UPDATE} or {@code DELETE} with the undo flag
+     */
+    private boolean isUndoneChange(int id) {
+        if (id < 0 || id >= tx.count() || !tx.isRollback(id)) {
+            return false;
+        }
+        final EventType eventType = tx.eventType(id);
+        return eventType == EventType.INSERT || eventType == EventType.UPDATE || eventType == EventType.DELETE;
+    }
+
+    /**
+     * @return whether the event can belong to a LOB or XML statement that has not reached its final event: one without a
+     *         real row location and without the undo flag
+     */
+    private boolean isPartOfUnfinishedStatement(int id) {
+        if (tx.isRollback(id) || !tx.hasEmptyRowLocation(id)) {
+            return false;
+        }
+        return switch (tx.eventType(id)) {
+            case INTERNAL, UNNAMED_OPCODE_118, INSERT, UPDATE, SELECT_LOB_LOCATOR, LOB_WRITE, LOB_TRIM, LOB_ERASE, XML_BEGIN, XML_WRITE, XML_END,
+                    EXTENDED_STRING_BEGIN, EXTENDED_STRING_WRITE, EXTENDED_STRING_END ->
+                true;
+            default -> false;
+        };
+    }
+
+    /**
+     * @return whether the event is the {@code INSERT} or {@code UPDATE} that a LOB or XML statement starts with
+     */
+    private boolean isStatementHead(int id) {
+        return tx.eventType(id) == EventType.INSERT || tx.eventType(id) == EventType.UPDATE;
     }
 
     /**
