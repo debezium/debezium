@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.stream.Stream;
 
 import io.debezium.connector.oracle.Scn;
@@ -23,14 +24,14 @@ import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
  *
  * @author Chris Cranford
  */
-public interface LogMinerTransactionCache<T extends Transaction> {
+public interface LogMinerTransactionCache {
     /**
      * Get the transaction by transaction identifier.
      *
      * @param transactionId the transaction identifier, should not be {@code null}
      * @return the transaction instance if found, {@code null} if the lookup fails
      */
-    T getTransaction(String transactionId);
+    Transaction getTransaction(String transactionId);
 
     /**
      * Get the transaction by identifier and remove it from the cache if it exists.
@@ -41,21 +42,21 @@ public interface LogMinerTransactionCache<T extends Transaction> {
      * @param transactionId the transaction identifier, should not be {@code null}
      * @return the transaction instance if found, {@code null} if the lookup fails
      */
-    T getAndRemoveTransaction(String transactionId);
+    Transaction getAndRemoveTransaction(String transactionId);
 
     /**
      * Adds the transaction to the cache.
      *
      * @param transaction the transaction to add, should not be {@code null}
      */
-    void addTransaction(T transaction);
+    void addTransaction(Transaction transaction);
 
     /**
      * Removes the specified transaction from the cache.
      *
      * @param transaction the transaction to be removed, should not be {@code null}
      */
-    void removeTransaction(T transaction);
+    void removeTransaction(Transaction transaction);
 
     /**
      * Check whether the cache has a specific transaction by transaction identifier.
@@ -93,22 +94,14 @@ public interface LogMinerTransactionCache<T extends Transaction> {
      * @param consumer the transaction stream consumer, should not be {@code null}
      * @return the computed result of the stream consumer function
      */
-    <R> R streamTransactionsAndReturn(Function<Stream<T>, R> consumer);
+    <R> R streamTransactionsAndReturn(Function<Stream<Transaction>, R> consumer);
 
     /**
      * Apply a consumer to all transactions that exist in the cache.
      *
      * @param consumer the transaction stream consumer, should not be {@code null}
      */
-    void transactions(Consumer<Stream<T>> consumer);
-
-    /**
-     * Applies a consumer to all event keys in the cache.
-     * No assumptions should be made about the order of the event keys.
-     *
-     * @param consumer the consumer to be applied, should not be {@code null}
-     */
-    void eventKeys(Consumer<Stream<String>> consumer);
+    void transactions(Consumer<Stream<Transaction>> consumer);
 
     /**
      * Apply a predicate over all cached events associated with the specified transaction.
@@ -118,7 +111,37 @@ public interface LogMinerTransactionCache<T extends Transaction> {
      * @param predicate the consumer, should not be {@code null}
      * @throws InterruptedException thrown if the thread is interrupted
      */
-    void forEachEvent(T transaction, InterruptiblePredicate<LogMinerEvent> predicate) throws InterruptedException;
+    void forEachEvent(Transaction transaction, InterruptiblePredicate<LogMinerEvent> predicate) throws InterruptedException;
+
+    /**
+     * Apply a predicate over the cached events associated with the specified transaction whose position
+     * is accepted by the filter. The events will be supplied in insertion order, and an event whose
+     * position is rejected is not read from the cache.
+     *
+     * @param transaction the transaction, should not be {@code null}
+     * @param positionFilter accepts the zero-based insertion position of each event to supply, should not be {@code null}
+     * @param predicate the consumer, should not be {@code null}
+     * @throws InterruptedException thrown if the thread is interrupted
+     */
+    void forEachEventFiltered(Transaction transaction, IntPredicate positionFilter, InterruptiblePredicate<LogMinerEvent> predicate) throws InterruptedException;
+
+    /**
+     * Reads one event of a transaction.
+     *
+     * @param transaction the transaction, should not be {@code null}
+     * @param eventKey the event key, which is the event's insertion position
+     * @return the event, or {@code null} if the transaction has no event with the key
+     */
+    LogMinerEvent getTransactionEvent(Transaction transaction, int eventKey);
+
+    /**
+     * Returns the format of the transaction's events, whose fields {@link PartialRollbackFilter} resolves
+     * the undone events from.
+     *
+     * @param transaction the transaction, should not be {@code null}
+     * @return the format, or {@code null} if the transaction has no events
+     */
+    OracleEventFormat getEventFormat(Transaction transaction);
 
     /**
      * Add a transaction event to the cache.
@@ -127,14 +150,23 @@ public interface LogMinerTransactionCache<T extends Transaction> {
      * @param eventKey the event key, should not be {@code null}
      * @param event the event, should not be {@code null}
      */
-    void addTransactionEvent(T transaction, int eventKey, LogMinerEvent event);
+    void addTransactionEvent(Transaction transaction, int eventKey, LogMinerEvent event);
+
+    /**
+     * Returns whether any event added to the transaction is a rollback event, which undoes earlier
+     * changes of the transaction when it rolls back to a savepoint.
+     *
+     * @param transaction the transaction, should not be {@code null}
+     * @return {@code true} if the transaction has a rollback event, {@code false} otherwise
+     */
+    boolean hasRollbackEvents(Transaction transaction);
 
     /**
      * Removes all events for a given transaction.
      *
      * @param transaction the transaction, should not be {@code null}
      */
-    void removeTransactionEvents(T transaction);
+    void removeTransactionEvents(Transaction transaction);
 
     /**
      * Checks whether a specific transaction's event with the event key is cached.
@@ -143,7 +175,7 @@ public interface LogMinerTransactionCache<T extends Transaction> {
      * @param eventKey the event's unique assigned id
      * @return {@code true} if the event is found, {@code false} otherwise
      */
-    boolean containsTransactionEvent(T transaction, int eventKey);
+    boolean containsTransactionEvent(Transaction transaction, int eventKey);
 
     /**
      * Get the number of events associated with a specific transaction.
@@ -151,7 +183,7 @@ public interface LogMinerTransactionCache<T extends Transaction> {
      * @param transaction the transaction, should not be {@code null}
      * @return the number of events for tha given transaction
      */
-    int getTransactionEventCount(T transaction);
+    int getTransactionEventCount(Transaction transaction);
 
     /**
      * Get the total number of events cached irrespective of transaction.
@@ -167,7 +199,7 @@ public interface LogMinerTransactionCache<T extends Transaction> {
      *
      * @param transaction the transaction to abandon, should not be {@code null}
      */
-    void abandon(T transaction);
+    void abandon(Transaction transaction);
 
     /**
      * Removes the specific transaction identifier from the abandoned transaction cache.
@@ -208,18 +240,48 @@ public interface LogMinerTransactionCache<T extends Transaction> {
     void clear();
 
     /**
+     * Remembers a transaction that committed or rolled back, so that its rows are skipped when they are mined again.
+     *
+     * @param transactionId the transaction identifier
+     * @param endScn the system change number at which the transaction committed or rolled back, should not be {@code null}
+     */
+    void markTransactionProcessed(String transactionId, Scn endScn);
+
+    /**
+     * Returns whether a transaction is remembered as having committed or rolled back. A transaction may be forgotten
+     * early when the cap on remembered transactions is reached, which only costs buffering its rows again until its
+     * commit or rollback is recognized.
+     *
+     * @param transactionId the transaction identifier
+     * @return {@code true} if the transaction is remembered as processed, {@code false} otherwise
+     */
+    boolean isTransactionProcessed(String transactionId);
+
+    /**
+     * Forgets the processed transactions that committed or rolled back before the given system change number.
+     *
+     * @param scn the system change number, should not be {@code null}
+     */
+    void removeProcessedTransactionsBefore(Scn scn);
+
+    /**
+     * @return the number of processed transactions remembered
+     */
+    int getProcessedTransactionCount();
+
+    /**
      * Resets the transaction state as if it has no transaction events.
      *
      * @param transaction the transaction to reset, should not be {@code null}
      */
-    void resetTransactionToStart(T transaction);
+    void resetTransactionToStart(Transaction transaction);
 
     /**
      * Synchronizes the transaction state in heap with disk caches.
      *
      * @param transaction the transaction to synchronize, should not be {@code null}
      */
-    void syncTransaction(T transaction);
+    void syncTransaction(Transaction transaction);
 
     /**
      * Provides details about a specific scn found in the cache.
@@ -231,7 +293,7 @@ public interface LogMinerTransactionCache<T extends Transaction> {
     }
 
     @FunctionalInterface
-    interface InterruptiblePredicate<T> {
-        boolean test(T t) throws InterruptedException;
+    interface InterruptiblePredicate<Transaction> {
+        boolean test(Transaction t) throws InterruptedException;
     }
 }

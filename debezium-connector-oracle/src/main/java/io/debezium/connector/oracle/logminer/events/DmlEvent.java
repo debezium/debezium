@@ -5,12 +5,9 @@
  */
 package io.debezium.connector.oracle.logminer.events;
 
-import java.time.Instant;
 import java.util.Arrays;
 
-import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.parser.LogMinerDmlEntry;
-import io.debezium.relational.TableId;
 
 /**
  * An event that represents a data modification (DML).
@@ -26,13 +23,6 @@ public class DmlEvent extends LogMinerEvent {
         super(row);
         this.oldValues = dmlEntry.getOldValues();
         this.newValues = dmlEntry.getNewValues();
-    }
-
-    public DmlEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime,
-                    Object[] oldValues, Object[] newValues) {
-        super(eventType, scn, tableId, rowId, rsId, changeTime);
-        this.oldValues = oldValues;
-        this.newValues = newValues;
     }
 
     public Object[] getOldValues() {

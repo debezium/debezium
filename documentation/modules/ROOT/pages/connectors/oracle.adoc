@@ -1337,6 +1337,14 @@ When the connector first reads the stream of changes, because it cannot immediat
 After a change is committed, the connector writes the change event from the buffer to Kafka.
 The connector drops change events that are discarded by a rollback.
 
+Every buffer type keeps the events of a transaction in a compact form rather than as one object per event.
+The transactions themselves, and the fields that the connector reads to resolve a `ROLLBACK TO SAVEPOINT`, together with the SCN and the change time of each event, are held on the heap, in primitive arrays that are indexed by the event's position in the transaction.
+These arrays grow by doubling until a growth step reaches xref:oracle-property-log-mining-buffer-growth-max[`log.mining.buffer.growth.max`] events, and by that many events at a time from then on, so that a very large transaction holds few unused slots.
+The redo SQL and the remaining values of consecutive events are written into shared chunks of xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes.
+When xref:oracle-property-log-mining-buffer-compression[`log.mining.buffer.compression`] is enabled, the connector compresses a chunk with LZ4 as soon as it is full, and decompresses it when the transaction commits.
+The LZ4 library is provided by the Kafka clients; if it cannot be loaded, the connector logs a warning and stores the chunks uncompressed.
+The most recent chunk of each transaction stays on the heap, and the buffer type determines where the full chunks are stored.
+
 You can configure the buffering mechanism that the connector uses by setting the property xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`].
 
 // Type: concept
@@ -1348,6 +1356,7 @@ The heap buffer stores in-progress transaction data in the JVM process memory, m
 The default buffer type is configured using `memory`.
 Under the default `memory` setting, the connector uses the heap memory of the JVM process to allocate and manage buffered event records.
 If you use the `memory` buffer setting, be sure that the amount of memory that you allocate to the Java process can accommodate long-running and large transactions in your environment.
+With the `memory` buffer type, the full chunks of the buffered transactions are kept on the heap as well.
 
 When you set xref:oracle-property-log-mining-buffer-deferred-transaction-start[`log.mining.buffer.deferred.transaction.start`] to `true`, the connector retains lightweight metadata for transactions that emit only a `START` event until a DML event promotes the transaction into the main cache.
 To limit how long the connector retains metadata for transactions that never emit DML, set xref:oracle-property-log-mining-buffer-deferred-transaction-retention-ms[`log.mining.buffer.deferred.transaction.retention.ms`].
@@ -1358,15 +1367,21 @@ ifdef::community[]
 The {prodname} Oracle connector can also be configured to use Infinispan as its cache provider, supporting cache stores both locally with embedded mode or remotely on a server cluster.
 In order to use Infinispan, the xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`] must be configured using either `infinispan_embedded` or `infinispan_remote`.
 
+With Infinispan, the connector stores the full chunks of the buffered transactions in the Infinispan `events` cache.
+Each entry of the `events` cache is therefore a chunk of up to xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes rather than a single event.
+The connector still keeps the per-event fields described in xref:oracle-event-buffering[Event buffering], approximately 67 bytes for each buffered event, and the most recent chunk of each in-progress transaction on the heap.
+Size the heap for the number of events that the connector buffers at once, plus up to xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes for each in-progress transaction.
+If many large transactions are in progress at the same time, you can reduce the heap that their open chunks use by lowering `log.mining.buffer.chunk.size`.
+
 In order to allow flexibility with Infinispan cache configurations, the connector expects a series of cache configuration properties to be supplied when using Infinispan to buffer event data.
 See the xref:oracle-connector-properties[configuration properties] in the `log.mining.buffer.infinispan.cache` namespace.
 The contents of these configuration properties depend on whether the connector is to integrate with a remote Infinispan cluster or to use the embedded engine.
 
-For example, the following illustrates what an embedded configuration would look like for the transaction cache property when using Infinispan in embedded mode:
+For example, the following illustrates what an embedded configuration would look like for the events cache property when using Infinispan in embedded mode:
 
 [source,xml]
 ----
-<local-cache name="transactions">
+<local-cache name="events">
   <persistence passivation="false">
     <file-store read-only="false" preload="true" shared="false">
       <data path="./data"/>
@@ -1377,19 +1392,21 @@ For example, the following illustrates what an embedded configuration would look
 ----
 
 Looking at the configuration in-depth, the cache is configured to be persistent.
-All caches should be configured this way to avoid loss of transaction events across connector restarts if a transaction is in-progress.
+The connector does not reuse the buffer across restarts.
+When it starts, it clears whatever a previous run left in the caches, and mines the in-progress transactions again from its offsets.
+Which rows the buffer stores depends on the connector configuration, for example the table include list, so a buffer written by a previous run cannot be safely reused.
+In embedded mode, the connector therefore purges each persistent store when the cache starts, and does not preload it, regardless of the `preload` setting.
 Additionally, the location where the cache is kept is defined by the `path` attribute and this should be a shared location accessible all possible runtime environments.
 
 [IMPORTANT]
 ====
-The {prodname} Infinispan buffer implementation requires that you configure a set of distinct cache configurations, each identified by a {prodname}-defined cache name.
-You must configure caches for the following identifiers: `transactions`, `events`, `processed-transactions`, and `schema-changes`.
+The {prodname} Infinispan buffer implementation requires that you configure a cache identified by a {prodname}-defined cache name.
+You must configure a cache for the identifier `events`.
 
-Each cache name is a hardcoded identifier that you specify in the XML of a {prodname} Oracle connector configuration property in the `log.mining.buffer.infinispan.cache` namespace.
-For example, the property `log.mining.buffer.infinispan.cache.transactions` contains the XML configuration for the cache that must include `name="transactions"` in its XML definition.
+The cache name is a hardcoded identifier that you specify in the XML of a {prodname} Oracle connector configuration property in the `log.mining.buffer.infinispan.cache` namespace.
+For example, the property `log.mining.buffer.infinispan.cache.events` contains the XML configuration for the cache that must include `name="events"` in its XML definition.
 
-The XML `name` attribute in each cache configuration must match the required {prodname} cache identifier exactly.
-Aside from the cache name, depending on your performance requirements, you can either configure all caches to use the same configuration, or adjust the configuration of each cache independently.
+The XML `name` attribute in the cache configuration must match the required {prodname} cache identifier exactly.
 ====
 
 [NOTE]
@@ -1401,7 +1418,7 @@ Another example, the following illustrates the same cache configured with an Inf
 
 [source,xml]
 ----
-<distributed-cache name="transactions" statistics="true">
+<distributed-cache name="events" statistics="true">
   <encoding media-type="application/x-protostream" />
   <persistence passivation="false">
    <file-store read-only="false" preload="true" shared="false">
@@ -1413,7 +1430,6 @@ Another example, the following illustrates the same cache configured with an Inf
 ----
 
 Just like the embedded local-cache configuration from the previous example, this configuration is also defined to be persistent.
-All caches should be configured this way to avoid loss of transaction events across connector restarts if a transaction is in-progress.
 
 However, there are a few differences with noting.
 First, the cache is defined as a distributed cache rather than a local-cache.
@@ -1422,11 +1438,14 @@ And lastly, no `path` attribute is necessary on the file store definition since 
 
 [IMPORTANT]
 ====
-The Infinispan buffer type is considered incubating; the cache formats may change between versions and may require a re-snapshot.
-The migration notes will indicate whether this is needed.
+The Infinispan buffer type is considered incubating; the cache formats may change between versions.
+Because the connector clears the buffer when it starts, a format change does not require any action.
 
 Additionally, when removing a {prodname} Oracle connector that uses the Infinispan buffer, the persisted cache files are not removed from disk automatically.
-If the same buffer location will be used by a new connector deployment, the files should be removed manually before deploying the new connector.
+A connector that is deployed with the same buffer location clears them when it starts.
+
+Earlier versions also required the `transactions` and `processed-transactions` caches.
+The connector no longer uses them, so existing `transactions` and `processed-transactions` caches, and their persisted files, can be removed.
 ====
 
 ===== Infinispan Hotrod client integration
@@ -1443,6 +1462,13 @@ Specifies the list of Infinispan server hostname and port combinations, using `<
 ==== Ehcache
 You can configure a {prodname} Oracle connector to use Ehcache as its cache provider so that the connector buffers event data in a locally embedded cache store.
 To enable the connector to use Ehcache, set the value of the `log.mining.buffer.type` to `ehcache`.
+
+With Ehcache, the connector stores the full chunks of the buffered transactions in the Ehcache `events` cache.
+Each entry of the `events` cache is therefore a chunk of up to xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes rather than a single event, which you should take into account when you size the cache by entries.
+The connector still keeps the per-event fields described in xref:oracle-event-buffering[Event buffering], approximately 67 bytes for each buffered event, and the most recent chunk of each in-progress transaction on the heap.
+Size the heap for the number of events that the connector buffers at once, plus up to xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes for each in-progress transaction.
+If many large transactions are in progress at the same time, you can reduce the heap that their open chunks use by lowering `log.mining.buffer.chunk.size`.
+When the connector starts, it removes any data that a persistent cache still holds from a previous run.
 
 You can customize the Ehcache configuration through a set of cache configuration properties.
 For details about the available properties, see the xref:oracle-connector-properties[configuration properties] in the `log.mining.buffer.ehcache` namespace.
@@ -1465,7 +1491,7 @@ Additionally, the following example shows some settings that you might configure
     <disk unit="B">1024000000</disk>
 </resources>
 ----
-The following example shows an Ehcache configuration that includes both a global setting and specific settings for the `transactions`, `processedtransactions`, `schemachanges`, and `events` caches.
+The following example shows an Ehcache configuration that includes both a global setting and specific settings for the `events` cache.
 
 .Example configuration
 [source,json]
@@ -1473,9 +1499,6 @@ The following example shows an Ehcache configuration that includes both a global
 {
   "log.mining.buffer.type": "ehcache",
   "log.mining.buffer.ehcache.global.config": "<persistence directory=\"./data\"/>",
-  "log.mining.buffer.ehcache.transactions.config": "<resources><heap unit=\"entries\">512</entries><disk unit=\"B\">1024000000</disk></resources>",
-  "log.mining.buffer.ehcache.processedtransactions.config": "<resources><heap unit=\"entries\">512</entries><disk unit=\"B\">1024000000</disk></resources>",
-  "log.mining.buffer.ehcache.schemachanges.config": "<resources><heap unit=\"entries\">512</entries><disk unit=\"B\">1024000000</disk></resources>",
   "log.mining.buffer.ehcache.events.config": "<resources><heap unit=\"entries\">512</entries><disk unit=\"B\">1024000000</disk></resources>"
 }
 ----
@@ -5122,14 +5145,15 @@ This property does not apply if `log.mining.strategy` is set to `redo_log_catalo
 
 `memory`:: Uses the JVM process' heap to buffer all transaction data.
 Set this option if you don't expect the connector to process a high number of long-running or large transactions.
-When this option is active, the buffer state is not persisted across restarts.
-Following a restart, recreate the buffer from the SCN value of the current offset.
 ifdef::community[]
 
-`infinispan_embedded`:: This option uses an embedded Infinispan cache to buffer transaction data and persist it to disk.
+`infinispan_embedded`:: This option uses an embedded Infinispan cache to buffer transaction data, which can overflow to disk.
 
-`infinispan_remote`:: This option uses a remote Infinispan cluster to buffer transaction data and persist it to disk.
+`infinispan_remote`:: This option uses a remote Infinispan cluster to buffer transaction data.
 endif::community[]
+
+With every buffer type, the buffer state is not reused across restarts.
+Following a restart, the connector recreates the buffer from the SCN value of the current offset.
 
 |[[oracle-property-log-mining-buffer-track-rs-id]]<<oracle-property-log-mining-buffer-track-rs-id, `+log.mining.buffer.track.rs_id+`>>
 |`true`
@@ -5170,7 +5194,25 @@ When disabled, the transaction buffer will not store the information, reducing t
 |`0`
 |The maximum number of events a transaction is capable of having in the transaction buffer.
 Transactions with event counts that exceed this threshold not be emitted and will be abandoned.
+Changes that a `ROLLBACK TO SAVEPOINT` undoes count toward the threshold, because they are only left out when the transaction commits.
 The default behavior is there is no transaction event threshold.
+
+|[[oracle-property-log-mining-buffer-chunk-size]]<<oracle-property-log-mining-buffer-chunk-size, `+log.mining.buffer.chunk.size+`>>
+|`65536`
+|The size in bytes of the chunks in which the transaction buffer stores the redo SQL and other values of the consecutive events of a transaction.
+A full chunk is compressed when xref:oracle-property-log-mining-buffer-compression[`log.mining.buffer.compression`] is enabled, and stored on the heap for the `memory` buffer type, or in the `events` cache for the Ehcache and Infinispan buffer types.
+
+|[[oracle-property-log-mining-buffer-compression]]<<oracle-property-log-mining-buffer-compression, `+log.mining.buffer.compression+`>>
+|`true`
+|Specifies whether the transaction buffer compresses a payload chunk with LZ4 once it is full.
+Compression reduces the space that the redo SQL of a transaction occupies, on the heap or in the `events` cache, at the cost of compressing each chunk while mining and decompressing it when the transaction commits.
+Disable it where space is plentiful or the stored data does not compress well.
+
+|[[oracle-property-log-mining-buffer-growth-max]]<<oracle-property-log-mining-buffer-growth-max, `+log.mining.buffer.growth.max+`>>
+|`65536`
+|The most event slots by which the transaction buffer grows the per-event arrays of a transaction at a time.
+The arrays double until a growth step reaches this value, and grow by this value from then on, which bounds the unused slots of a large transaction.
+Every buffer type keeps these arrays on the heap.
 
 ifdef::community[]
 |[[oracle-property-log-mining-buffer-infinispan-cache-global]]<<oracle-property-log-mining-buffer-infinispan-cache-global, `+log.mining.buffer.infinispan.cache.global+`>>
@@ -5178,56 +5220,30 @@ ifdef::community[]
 |The XML configuration for the Infinispan global configuration.
 For more information, see xref:oracle-event-buffering-infinispan[Infinispan event buffering].
 
-|[[oracle-property-log-mining-buffer-infinispan-cache-transactions]]<<oracle-property-log-mining-buffer-infinispan-cache-transactions, `+log.mining.buffer.infinispan.cache.transactions+`>>
-|No default
-|The XML configuration for the Infinispan transaction cache.
-For more information, see xref:oracle-event-buffering-infinispan[Infinispan event buffering].
-
 |[[oracle-property-log-mining-buffer-infinispan-cache-events]]<<oracle-property-log-mining-buffer-infinispan-cache-events, `+log.mining.buffer.infinispan.cache.events+`>>
 |No default
 |The XML configuration for the Infinispan events cache.
+Each entry of this cache is a chunk of the redo SQL and other values of consecutive events of a transaction.
 For more information, see xref:oracle-event-buffering-infinispan[Infinispan event buffering].
-
-|[[oracle-property-log-mining-buffer-infinispan-cache-processed-transactions]]<<oracle-property-log-mining-buffer-infinispan-cache-processed-transactions, `+log.mining.buffer.infinispan.cache.processed_transactions+`>>
-|No default
-|The XML configuration for the Infinispan processed transactions cache.
-For more information, see xref:oracle-event-buffering-infinispan[Infinispan event buffering].
-
-|[[oracle-property-log-mining-buffer-infinispan-cache-schema-changes]]<<oracle-property-log-mining-buffer-infinispan-cache-schema-changes, `+log.mining.buffer.infinispan.cache.schema_changes+`>>
-|No default
-|The XML configuration for the Infinispan schema changes cache.
 
 |[[oracle-property-log-mining-buffer-ehcache-global-config]]<<oracle-property-log-mining-buffer-ehcache-global-config, `+log.mining.buffer.ehcache.global.config+`>>
 |No default
 |The XML configuration for the Ehcache global configuration.
 For more information, see xref:oracle-event-buffering-ehcache[Ehcache event buffering].
 
-|[[oracle-property-log-mining-buffer-ehcache-transactions-config]]<<oracle-property-log-mining-buffer-ehcache-transactions-config, `+log.mining.buffer.ehcache.transactions.config+`>>
-|No default
-|The XML configuration for the Ehcache transactions configuration.
-For more information, see xref:oracle-event-buffering-ehcache[Ehcache event buffering].
-
-|[[oracle-property-log-mining-buffer-ehcache-processedtransactions-config]]<<oracle-property-log-mining-buffer-ehcache-processedtransactions-config, `+log.mining.buffer.ehcache.processedtransactions.config+`>>
-|No default
-|The XML configuration for the Ehcache processed/emitted transactions configuration.
-For more information, see xref:oracle-event-buffering-ehcache[Ehcache event buffering].
-
-|[[oracle-property-log-mining-buffer-ehcache-schemachanges-config]]<<oracle-property-log-mining-buffer-ehcache-schemachanges-config, `+log.mining.buffer.ehcache.schemachanges.config+`>>
-|No default
-|The XML configuration for the Ehcache schema changes configuration.
-For more information, see xref:oracle-event-buffering-ehcache[Ehcache event buffering].
-
 |[[oracle-property-log-mining-buffer-ehcache-events-config]]<<oracle-property-log-mining-buffer-ehcache-events-config, `+log.mining.buffer.ehcache.events.config+`>>
 |No default
 |The XML configuration for the Ehcache events configuration.
+Each entry of this cache is a chunk of the redo SQL and other values of consecutive events of a transaction.
 For more information, see xref:oracle-event-buffering-ehcache[Ehcache event buffering].
 
 |[[oracle-property-log-mining-buffer-drop-on-stop]]<<oracle-property-log-mining-buffer-drop-on-stop, `+log.mining.buffer.drop.on.stop+`>>
 |`false`
 |Specifies whether the buffer state is deleted after the connector stops in a graceful, expected way.
 
-This setting only impacts buffer implementations that persist state across restarts, such as `infinispan`.
-The default behavior is that the buffer state is always retained between restarts.
+This setting only impacts buffer implementations that store state outside the JVM heap, such as `infinispan`.
+When set to `false`, the buffer state is left in place when the connector stops, and the connector clears it when it starts again.
+The connector never reuses the buffer state of a previous run; it mines the in-progress transactions again from its offsets.
 
 Set to `true` only in testing or development environments.
 endif::community[]
@@ -6008,6 +6024,7 @@ For more information, see xref:oracle-property-log-mining-transaction-retention-
 |[[oracle-streaming-metrics-number-of-events-in-buffer]]<<oracle-streaming-metrics-number-of-events-in-buffer, `+NumberOfEventsInBuffer+`>>
 |`long`
 |The number of events in the transaction buffer.
+This includes changes that a `ROLLBACK TO SAVEPOINT` undid, because the connector leaves them out only when the transaction commits.
 
 |[[oracle-streaming-metrics-number-of-active-transactions]]<<oracle-streaming-metrics-number-of-active-transactions, `+NumberOfActiveTransactions+`>>
 |`long`

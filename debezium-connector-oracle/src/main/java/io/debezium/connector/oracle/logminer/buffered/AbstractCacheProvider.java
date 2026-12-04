@@ -13,20 +13,28 @@ import org.slf4j.LoggerFactory;
  *
  * @author Chris Cranford
  */
-public abstract class AbstractCacheProvider<T extends Transaction> implements CacheProvider<T> {
+public abstract class AbstractCacheProvider implements CacheProvider {
 
-    private final Logger LOGGER = LoggerFactory.getLogger(AbstractCacheProvider.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(AbstractCacheProvider.class);
 
-    @Override
-    public void displayCacheStatistics() {
-        LOGGER.info("Overall Cache Statistics:");
-        LOGGER.info("\tTransactions        : {}", getTransactionCache().getTransactionCount());
-        LOGGER.info("\tRecent Transactions : {}", getProcessedTransactionsCache().size());
-        LOGGER.info("\tSchema Changes      : {}", getSchemaChangesCache().size());
-        LOGGER.info("\tEvents              : {}", getTransactionCache().getTransactionEvents());
-        if (!getTransactionCache().isEmpty() && LOGGER.isDebugEnabled()) {
-            getTransactionCache().eventKeys(stream -> stream.forEach(eventKey -> LOGGER.debug("\t\tFound Key: {}", eventKey)));
+    /**
+     * Clears whatever a previous run left in a persistent buffer. The buffer is transient: on a restart the
+     * connector mines the in-flight transactions again from its offsets, with the current configuration, and
+     * never reuses stored events. A stored event is only matched by its position within the transaction, and
+     * which rows are stored depends on the configuration, such as the table include list, so stored events
+     * cannot be safely matched with the rows a restarted connector mines. They may also have been written in
+     * a format that this version cannot read.
+     * <p>
+     * This must be called before the transaction cache is created. The caches are cleared without reading their
+     * entries.
+     *
+     * @param caches the caches of the buffer, should not be {@code null}
+     */
+    protected static void clearBufferLeftByPreviousRun(LogMinerCache<?, ?>... caches) {
+        LOGGER.info("Clearing any transaction buffer left by a previous run; in-flight transactions are mined again from the offsets.");
+
+        for (LogMinerCache<?, ?> cache : caches) {
+            cache.clear();
         }
     }
-
 }

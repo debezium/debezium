@@ -10,8 +10,9 @@ import org.slf4j.LoggerFactory;
 
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.logminer.buffered.AbstractCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.LogMinerCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
+import io.debezium.connector.oracle.logminer.buffered.PackedLogMinerTransactionCache;
+import io.debezium.connector.oracle.logminer.buffered.packed.HeapChunkStore;
 
 /**
  * Provides access to various transaction-focused caches to store transaction details in memory
@@ -19,35 +20,29 @@ import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
  *
  * @author Chris Cranford
  */
-public class MemoryCacheProvider extends AbstractCacheProvider<MemoryTransaction> {
+public class MemoryCacheProvider extends AbstractCacheProvider {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MemoryCacheProvider.class);
 
-    private final MemoryLogMinerTransactionCache transactionCache;
-    private final MemoryBasedLogMinerCache<String, String> processedTransactionsCache;
-    private final MemoryBasedLogMinerCache<String, String> schemaChangesCache;
+    private final PackedLogMinerTransactionCache transactionCache;
 
     public MemoryCacheProvider(OracleConnectorConfig connectorConfig) {
-        LOGGER.info("Using Java heap to buffer transactions");
+        LOGGER.info("Using Java heap to buffer transactions (chunk size {} bytes, compression {}, growth cap {} events)",
+                connectorConfig.getLogMiningBufferChunkSize(),
+                connectorConfig.isLogMiningBufferCompression() ? "on" : "off",
+                connectorConfig.getLogMiningBufferGrowthMax());
 
-        this.transactionCache = new MemoryLogMinerTransactionCache();
-        this.processedTransactionsCache = new MemoryBasedLogMinerCache<>();
-        this.schemaChangesCache = new MemoryBasedLogMinerCache<>();
+        this.transactionCache = new PackedLogMinerTransactionCache(
+                new HeapChunkStore(),
+                connectorConfig.getLogMiningBufferChunkSize(),
+                connectorConfig.getLogMiningBufferGrowthMax(),
+                connectorConfig.isLogMiningBufferCompression(),
+                connectorConfig.getLogMiningBufferProcessedTransactionsMax());
     }
 
     @Override
-    public LogMinerTransactionCache<MemoryTransaction> getTransactionCache() {
+    public LogMinerTransactionCache getTransactionCache() {
         return transactionCache;
-    }
-
-    @Override
-    public LogMinerCache<String, String> getSchemaChangesCache() {
-        return schemaChangesCache;
-    }
-
-    @Override
-    public LogMinerCache<String, String> getProcessedTransactionsCache() {
-        return processedTransactionsCache;
     }
 
     @Override
