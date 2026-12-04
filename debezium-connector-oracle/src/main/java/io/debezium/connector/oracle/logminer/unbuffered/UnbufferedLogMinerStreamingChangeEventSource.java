@@ -182,6 +182,12 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
                 miningStartAttempts = 1;
                 minCommitScn = process(minCommitScn, upperBoundsScn);
 
+                if (isMiningPassIncomplete()) {
+                    // A mined log changed while it was read, so its replacement is collected for a new session
+                    endMiningSession();
+                    needsNewSession = true;
+                }
+
                 getMetrics().setLastBatchProcessingDuration(Duration.between(batchStartTime, Instant.now()));
             }
             else {

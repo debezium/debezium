@@ -139,6 +139,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     private final OffsetActivityMonitorService offsetActivityMonitorService;
 
     private int incompleteMiningPasses = 0;
+    private boolean miningPassIncomplete = false;
     private List<LogFile> currentLogFiles;
     private List<LogFile> sessionLogFiles;
     private RedoThreadState currentRedoThreadState;
@@ -446,13 +447,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * Advances the JDBC {@link ResultSet} to the next row, while also tracking the time taken by advancing
      * the result set and placing that detail into the connector's metrics.
      * <p>
-     * A pass whose result set fails to advance is incomplete, and what it stored is discarded first, see
-     * {@link #discardMiningPass()}. When the failure is a redo log that became unavailable while it was read
-     * ({@code ORA-00310}), the pass is treated as exhausted, so that the outer loop re-evaluates the log state and
-     * reads the same range again. This happens with dynamically named online redo logs, see the database parameter
-     * {@code LOG_ARCHIVE_FORMAT}, when a log switch renames a log that LogMiner only validated when the session
-     * started. The retry is bounded: when {@link #MINING_PASS_ATTEMPTS} consecutive passes have failed this way
-     * without one reaching the end of its result set, the error is thrown. Any other failure is thrown at once.
+     * A pass whose result set fails to advance is incomplete, see {@link #handleIncompleteMiningPass(SQLException)}.
      *
      * @param resultSet the result set, should not be {@code null}
      * @return true if there is another row available, false if the result set is exhausted
@@ -472,23 +467,48 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             }
         }
         catch (SQLException e) {
-            // The pass is incomplete whatever happens next, so what it stored is dropped first
-            discardMiningPass();
-            if (e.getMessage() == null || !e.getMessage().startsWith("ORA-00310")) {
-                throw e;
-            }
-            if (++incompleteMiningPasses >= MINING_PASS_ATTEMPTS) {
-                LOGGER.error("The mining pass failed {} consecutive times, stop requested.", incompleteMiningPasses, e);
-                throw e;
-            }
-            LOGGER.warn("The mining pass was aborted by '{}', the range will be read again (attempt {}/{}).",
-                    e.getMessage(), incompleteMiningPasses, MINING_PASS_ATTEMPTS);
+            handleIncompleteMiningPass(e);
         }
         return result;
     }
 
     /**
-     * Called when advancing the result set fails, before the failure is handled: the mining pass is incomplete.
+     * Handles a mining pass whose query or result set failed, so that the pass is incomplete. What the pass stored is
+     * discarded first, see {@link #discardMiningPass()}. When the failure is a redo log that became unavailable while
+     * it was read ({@code ORA-00310}), the pass is treated as exhausted and {@link #isMiningPassIncomplete()} tells the
+     * outer loop to start a new mining session, with the logs collected again, and to read the same range again. This
+     * happens when a log switch renames or reuses an online redo log that LogMiner validated when the session started.
+     * The retry is bounded: when {@link #MINING_PASS_ATTEMPTS} consecutive passes have failed this way without one
+     * reaching the end of its result set, the error is thrown. Any other failure is thrown at once.
+     *
+     * @param e the failure, should not be {@code null}
+     * @throws SQLException the failure, unless the pass is to be read again
+     */
+    private void handleIncompleteMiningPass(SQLException e) throws SQLException {
+        miningPassIncomplete = true;
+        // The pass is incomplete whatever happens next, so what it stored is dropped first
+        discardMiningPass();
+        if (e.getMessage() == null || !e.getMessage().startsWith("ORA-00310")) {
+            throw e;
+        }
+        if (++incompleteMiningPasses >= MINING_PASS_ATTEMPTS) {
+            LOGGER.error("The mining pass failed {} consecutive times, stop requested.", incompleteMiningPasses, e);
+            throw e;
+        }
+        LOGGER.warn("The mining pass was aborted by '{}', the range will be read again (attempt {}/{}).",
+                e.getMessage(), incompleteMiningPasses, MINING_PASS_ATTEMPTS);
+    }
+
+    /**
+     * @return whether the last mining pass failed part-way and is to be read again, in which case the outer loop starts
+     *         a new mining session so that the logs are collected again
+     */
+    protected boolean isMiningPassIncomplete() {
+        return miningPassIncomplete;
+    }
+
+    /**
+     * Called when the query or result set of a mining pass fails, before the failure is handled: the pass is incomplete.
      * An adapter that stores what a pass reads drops it here, so that the same range can be read again without
      * storing a row twice. The default does nothing, which is right for an adapter that dispatches as it reads.
      */
@@ -504,7 +524,19 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      */
     protected void executeAndProcessQuery(PreparedStatement statement) throws SQLException, InterruptedException {
         final Instant queryStartTime = Instant.now();
-        try (ResultSet resultSet = statement.executeQuery()) {
+        miningPassIncomplete = false;
+
+        final ResultSet query;
+        try {
+            query = statement.executeQuery();
+        }
+        catch (SQLException e) {
+            // Nothing was read, but LogMiner validates the logs when the query starts
+            handleIncompleteMiningPass(e);
+            return;
+        }
+
+        try (ResultSet resultSet = query) {
             getMetrics().setLastDurationOfFetchQuery(Duration.between(queryStartTime, Instant.now()));
 
             final Instant startProcessTime = Instant.now();
