@@ -16,12 +16,16 @@ ifdef::community[]
 :source-highlighter: highlight.js
 
 toc::[]
-
-[[jdbc-overview]]
-== Overview
 endif::community[]
 
 The {prodname} JDBC connector is a Kafka Connect sink connector implementation that can consume events from multiple source topics, and then write those events to a relational database by using a JDBC driver.
+
+// Type: concept
+// ModuleID: overview-of-debezium-jdbc-connector
+// Title: Overview of {prodname} JDBC connector
+[[jdbc-overview]]
+== Overview
+
 You can use this connector with a range of databases.
 It provides support for the following database dialects:
 
@@ -68,6 +72,7 @@ ifdef::community[]
 * xref:jdbc-starrocks-targets[StarRocks sink targets]
 * xref:jdbc-cockroachdb-targets[CockroachDB sink targets]
 endif::community[]
+* xref:jdbc-error-handling-and-dead-letter-queues[Error handling and dead letter queues]
 
 // Type: concept
 // Title: Description of how the {prodname} JDBC connector consumes complex change events
@@ -88,7 +93,7 @@ The {prodname} JDBC sink connector is not designed to read from schema change to
 If your source connector is configured to capture schema changes, in the JDBC connector configuration, set the xref:jdbc-property-connection-topics[`topics`] or xref:jdbc-property-connection-topics-regex[`topics.regex`] properties so that the connector does not consume from schema change topics.
 ====
 
-// Type:concept
+// Type: concept
 // Title: Description of {prodname} JDBC connector at-least-once delivery
 // ModuleID: debezium-jdbc-connector-description-of-at-least-once-delivery
 [[jdbc-at-least-once-delivery]]
@@ -445,6 +450,9 @@ To explicitly preserve the case of the table and field names that are present in
 When this options is set, when an incoming event is for a topic called `orders`, and the destination database dialect is Oracle, the connector creates a table with the name `orders`, because the constructed SQL defines the name of the table as `"orders"`.
 Enabling quoting results in the same behavior when the connector creates column names.
 
+// Type: concept
+// ModuleID: debezium-jdbc-connector-connection-idle-timeouts
+// Title: Connection idle timeouts in the {prodname} JDBC sink connector
 [[jdbc-connection-idle-timeouts]]
 === Connection Idle Timeouts
 
@@ -610,8 +618,12 @@ For CockroachDB targets, {prodname} uses PostgreSQL-compatible mappings for most
 * `io.debezium.data.SparseDoubleVector` is not supported.
 endif::community[]
 
+// Type: concept
+// ModuleID: debezium-jdbc-connector-error-handling-and-dead-letter-queues
 [[jdbc-error-handling-and-dead-letter-queues]]
 === Error handling and dead letter queues
+
+When the {prodname} JDBC sink connector is unable to write records to the target database, it can route them to a Kafka Connect dead letter queue, rather than stopping the connector task.
 
 When the connector fails to write a record to the target database for a reason that is not transient, for example, because the record violates a constraint, by default the failure stops the connector task.
 
@@ -646,6 +658,9 @@ To avoid this, prefer the idempotent `upsert` mode when you enable a dead letter
 ====
 
 
+// Type: concept
+// ModuleID: debezium-jdbc-connector-changing-how-table-names-are-resolved
+// Title: Changing how the {prodname} JDBC sink connector resolves table names
 [[jdbc-changing-how-table-names-are-resolved]]
 === Changing how table names are resolved
 
@@ -687,6 +702,12 @@ Be sure to set the xref:jdbc-property-collection-naming-strategy[`collection.nam
 
 Before the {prodname} JDBC sink connector sends data to a sink database, it converts data types in the original source record to a corresponding type in the target system.
 Appropriate data type mapping ensures that the original data is accurately represented in the destination database.
+
+// Type: concept
+// ModuleID: debezium-jdbc-connector-primitive-and-logical-data-types
+// Title: How the {prodname} JDBC sink connector uses primitive and logical data types
+[[jdbc-primitive-and-logical-data-types]]
+=== Primitive and logical data types
 
 The {prodname} JDBC sink connector resolves a column's data type by using a logical or primitive type-mapping system.
 Primitive types include values such as integers, floating points, Booleans, strings, and bytes.
@@ -1155,8 +1176,10 @@ endif::product[]
 If there is not a direct mapping between one of the vector logical types and your target relational database's column types, you can use the `VectorToJsonConverter` to convert the vector logical type to JSON so that it can be written to any target relational database.
 ====
 
-[id="debezium-jdbc-sink-column-and-data-type-propagation"]
 // Type: concept
+// ModuleID: debezium-jdbc-connector-column-and-data-type-propagation
+// Title: How column and data type propagation affects JDBC data type mappings
+[id="debezium-jdbc-sink-column-and-data-type-propagation"]
 === Column and data type propagation
 
 In addition to the primitive and logical mappings shown in the preceding tables, if the source of the change events is a {prodname} source connector, the resolution of the column type, along with its length, precision, and scale, can be further influenced by enabling column or data type propagation.
@@ -1216,9 +1239,10 @@ endif::community[]
 The {prodname} JDBC connector provides several transformations that can be added to the connector configuration to modify the consumed events in-flight before they're processed by the connector.
 
 
-// Type: assembly
+// Type: reference
 // ModuleID: debezium-jdbc-connector-naming-transformations
 // Title: Transformation that alter topic names
+[[jdbc-naming-transformations]]
 === Naming transformations
 
 The {prodname} JDBC connector provides two naming transformations that you can apply to change the naming styles of topic or field names within an event.
@@ -1357,19 +1381,13 @@ endif::community[]
 
 ifdef::product[]
 To deploy a {prodname} JDBC connector, use {StreamsName} to automatically create a Kafka Connect image that includes the connector plug-in.
-
-[IMPORTANT]
-====
-Due to licensing requirements, the {prodname} JDBC connector archive does not include the drivers that {prodname} requires to connect to the Db2 and Oracle databases.
-To enable the connector to access these databases, you must add the drivers to your connector environment.
-For information about how to obtain drivers that are not supplied with the connector, see xref:debezium-jdbc-connector-obtaining-drivers-not-included-with-the-connector-files[Obtaining drivers not included in the connector archive].
-====
+Due to licensing requirements, the connector archive does not include the Db2 and Oracle drivers, so to use the connector with these databases you must first add them to your connector environment, as described in xref:debezium-jdbc-connector-obtaining-drivers-not-included-with-the-connector-files[Obtaining drivers not included in the connector archive].
 
 // Type: procedure
 [id="debezium-jdbc-connector-obtaining-drivers-not-included-with-the-connector-files"]
 === Obtaining JDBC drivers not included in the connector archive
 
-Due to licensing requirements, the JDBC driver files that {prodname} requires to connect to Db2 Database and Oracle Database are not included in the {prodname} JDBC connector archive.
+The JDBC driver files that {prodname} requires to connect to Db2 Database and Oracle Database are not included in the {prodname} JDBC connector archive.
 These drivers are available for download from Maven Central.
 To add the connector to your Kafka Connect image, add the Maven Central location for the driver to `builds.plugins.artifact.url` in the `KafkaConnect` custom resource as shown in xref:using-streams-to-deploy-debezium-jdbc-connectors[].
 
@@ -1679,8 +1697,8 @@ The service records the configuration and starts a sink connector task(s) that p
 * Writes the events to the configured database.
 endif::community[]
 
-// Type: assembly
-// Title: Monitoring {prodname} JDBC sink connector performance
+// Type: reference
+// Title: Metrics for monitoring {prodname} JDBC sink connector performance
 // ModuleID: monitoring-debezium-jdbc-sink-connector-performance
 [[jdbc-monitoring]]
 == Monitoring

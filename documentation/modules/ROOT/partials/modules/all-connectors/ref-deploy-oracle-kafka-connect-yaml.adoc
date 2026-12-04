@@ -7,6 +7,7 @@ Add the {registry} component only if you intend to use Avro serialization with t
 The SMT archive and language dependencies are optional components.
 Add these components only if you intend to use the {prodname} {link-prefix}:{link-content-based-routing}#content-based-routing[content-based routing SMT] or {link-prefix}:{link-filtering}#message-filtering[filter SMT].
 * The {connector-name} JDBC driver, which is required to connect to {connector-name} databases, but is not included in the connector archive.
+* The {connector-name} XDB library, which is required to capture XML column types, but is not included in the connector archive.
 
 [source%nowrap,yaml,subs="+attributes,+quotes"]
 ----
@@ -36,9 +37,11 @@ spec:
           - type: jar
             url: https://repo1.maven.org/maven2/org/apache/groovy/groovy-jsr223/{groovy-version}/groovy-jsr223-{groovy-version}.jar
           - type: jar
-            url: https://repo1.maven.org/maven2/org/apache/groovy/groovy-json{groovy-version}/groovy-json-{groovy-version}.jar
+            url: https://repo1.maven.org/maven2/org/apache/groovy/groovy-json/{groovy-version}/groovy-json-{groovy-version}.jar
           - type: jar
-            url: https://repo1.maven.org/maven2/com/oracle/database/jdbc/ojdbc11/{ojdbc-version}/ojdbc11-{ojdbc-version}.jar
+            url: https://repo1.maven.org/maven2/com/oracle/database/jdbc/ojdbc17/{ojdbc-version}/ojdbc17-{ojdbc-version}.jar
+          - type: jar
+            url: https://repo1.maven.org/maven2/com/oracle/database/xml/xdb/{ojdbc-version}/xdb-{ojdbc-version}.jar
 
   bootstrapServers: debezium-kafka-cluster-kafka-bootstrap:9093
 
@@ -117,4 +120,8 @@ The {prodname} scripting SMT also supports the use of the JSR 223 implementation
 `ojdbc11`:::
 Specifies the Maven Central location of the {connector-name} JDBC driver.
 The required driver is not included in the {prodname} {connector-name} connector archive.
+
+`xdb`:::
+Specifies the Maven Central location of the {connector-name} XDB library.
+The library is not included in the {prodname} {connector-name} connector archive.
 =====================================================================

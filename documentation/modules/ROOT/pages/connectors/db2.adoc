@@ -25,6 +25,13 @@ toc::[]
 endif::community[]
 
 The {prodname} Db2 connector can capture row-level changes in the tables of a Db2 database.
+
+// Type: concept
+// Title: Overview of {prodname} Db2 connector
+// ModuleID: overview-of-debezium-db2-connector
+[[db2-overview]]
+== Overview
+
 ifdef::community[]
 For information about the Db2 Database versions that are compatible with this connector, see the link:https://debezium.io/releases/[{prodname} release overview].
 endif::community[]
@@ -74,28 +81,6 @@ You cannot use {prodname} with Db2 for z/OS versions that use 6-bytes LSNs.
 ====
 endif::community[]
 
-ifdef::product[]
-
-Information and procedures for using a {prodname} Db2 connector is organized as follows:
-
-* xref:overview-of-debezium-db2-connector[]
-* xref:how-debezium-db2-connectors-work[]
-* xref:descriptions-of-debezium-db2-connector-data-change-events[]
-* xref:how-debezium-db2-connectors-map-data-types[]
-* xref:setting-up-db2-to-run-a-debezium-connector[]
-* xref:deployment-of-debezium-db2-connectors[]
-* xref:monitoring-debezium-db2-connector-performance[]
-* xref:managing-debezium-db2-connectors[]
-* xref:updating-schemas-for-db2-tables-in-capture-mode-for-debezium-connectors[]
-
-endif::product[]
-
-// Type: concept
-// Title: Overview of {prodname} Db2 connector
-// ModuleID: overview-of-debezium-db2-connector
-[[db2-overview]]
-== Overview
-
 The {prodname} Db2 connector is based on the link:https://www.ibm.com/docs/en/idr/11.4.0?topic=communicate-capture-program-apply-program[ASN Capture and Apply programs]
 that enable SQL Replication in Db2.
 The capture program performs the following tasks:
@@ -132,6 +117,22 @@ The LSN is the position of the change event in the database log.
 If the connector stops for any reason, including communication failures, network problems, or crashes, upon restarting it continues reading the change-data tables where it left off.
 This includes snapshots.
 That is, if the snapshot was not complete when the connector stopped, upon restart the connector begins a new snapshot.
+
+ifdef::product[]
+
+Information and procedures for using a {prodname} Db2 connector is organized as follows:
+
+* xref:overview-of-debezium-db2-connector[]
+* xref:how-debezium-db2-connectors-work[]
+* xref:descriptions-of-debezium-db2-connector-data-change-events[]
+* xref:how-debezium-db2-connectors-map-data-types[]
+* xref:setting-up-db2-to-run-a-debezium-connector[]
+* xref:deployment-of-debezium-db2-connectors[]
+* xref:monitoring-debezium-db2-connector-performance[]
+* xref:managing-debezium-db2-connectors[]
+* xref:updating-schemas-for-db2-tables-in-capture-mode-for-debezium-connectors[]
+
+endif::product[]
 
 // Type: assembly
 // ModuleID: how-debezium-db2-connectors-work
@@ -468,17 +469,17 @@ include::{partialsdir}/modules/all-connectors/con-connector-ad-hoc-snapshots.ado
 
 include::{partialsdir}/modules/all-connectors/con-connector-incremental-snapshot.adoc[leveloffset=+1,tags=incremental-snapshots-abstract]
 
-[WARNING]
-====
-The {prodname} connector for Db2 does not support schema changes while an incremental snapshot is running.
-====
-
 // Type: concept
 // ModuleID: debezium-db2-incremental-snapshot-overview
 [id="db2-incremental-snapshot-overview"]
 ==== Overview of incremental snapshots
 
 include::{partialsdir}/modules/all-connectors/con-connector-incremental-snapshot.adoc[leveloffset=+1,tags=incremental-snapshots-overview]
+
+[WARNING]
+====
+The {prodname} connector for Db2 does not support schema changes while an incremental snapshot is running.
+====
 
 // Type: concept
 // ModuleID: debezium-db2-incremental-snapshot-process
@@ -988,6 +989,21 @@ The {prodname} Db2 connector generates a data change event for each row-level `I
 Each event contains a key and a value.
 The structure of the key and the value depends on the table that was changed.
 
+ifdef::product[]
+Details are in the following topics:
+
+* xref:debezium-db2-change-event-structure[]
+* xref:about-keys-in-debezium-db2-change-events[]
+* xref:about-values-in-debezium-db2-change-events[]
+
+endif::product[]
+
+// Type: reference
+// ModuleID: debezium-db2-change-event-structure
+// Title: Change event structure in {prodname} Db2
+[id="db2-change-event-structure"]
+=== Change event structure
+
 {prodname} and Kafka Connect are designed around _continuous streams of event messages_. However, the structure of these events may change over time, which can be difficult for consumers to handle.
 To address this, each event contains the schema for its content or, if you are using a schema registry, a schema ID that a consumer can use to obtain the schema from the registry.
 This makes each event self-contained.
@@ -1051,14 +1067,6 @@ This can lead to unexpected conflicts if the logical server name, a database nam
 Also, Db2 names for databases, schemas, and tables can be case sensitive.
 This means that the connector could emit event records for more than one table to the same Kafka topic.
 ====
-
-ifdef::product[]
-Details are in the following topics:
-
-* xref:about-keys-in-debezium-db2-change-events[]
-* xref:about-values-in-debezium-db2-change-events[]
-
-endif::product[]
 
 // Type: concept
 // ModuleID: about-keys-in-debezium-db2-change-events
@@ -1183,6 +1191,9 @@ The following sections describe the structure of event payloads for different ev
 * <<db2-update-events,_update_ events>>
 * <<db2-delete-events,_delete_ events>>
 
+// Type: reference
+// ModuleID: debezium-db2-create-events
+// Title: Db2 _create_ events
 [[db2-create-events]]
 === _create_ events
 
@@ -1448,6 +1459,9 @@ The time is based on the system clock in the JVM running the Kafka Connect task.
 In the `source` object, `ts_ms` indicates the time that the change was made in the database.
 By comparing the value for `payload.source.ts_ms` with the value for `payload.ts_ms`, you can determine the lag between the source database update and {prodname}.
 
+// Type: reference
+// ModuleID: debezium-db2-update-events
+// Title: Db2 _update_ events
 [[db2-update-events]]
 === _update_ events
 
@@ -1540,6 +1554,9 @@ Updating the columns for a row's primary/unique key changes the value of the row
 When a key changes, {prodname} outputs _three_ events: a `DELETE` event and a xref:db2-tombstone-events[tombstone event] with the old key for the row, followed by an event with the new key for the row.
 ====
 
+// Type: reference
+// ModuleID: debezium-db2-delete-events
+// Title: Db2 _delete_ events
 [[db2-delete-events]]
 === _delete_ events
 
@@ -2219,6 +2236,7 @@ xref:db2-management[Reference table for {prodname} Db2 management UDFs]
 
 // Type: concept
 // ModuleID: effect-of-db2-capture-agent-configuration-on-server-load-and-latency
+[id="db2-capture-agent-configuration-effect-on-server-load-and-latency"]
 === Effect of Db2 capture agent configuration on server load and latency
 
 When a database administrator enables change data capture for a source table, the capture agent begins to run.
@@ -2239,6 +2257,7 @@ If you experience performance issues while running the capture agent, adjust cap
 
 // Type: reference
 // ModuleID: db2-capture-agent-configuration-parameters
+[id="db2-capture-agent-configuration-parameters"]
 === Db2 capture agent configuration parameters
 
 On Db2, the `IBMSNAP_CAPPARMS` table contains parameters that control the behavior of the capture agent.
@@ -2388,13 +2407,7 @@ endif::community[]
 
 ifdef::product[]
 To deploy a {prodname} Db2 connector, use {StreamsName} to automatically create a Kafka Connect image that includes the connector plug-in.
-
-[IMPORTANT]
-====
-Due to licensing requirements, the {prodname} Db2 connector archive does not include the Db2 JDBC driver that {prodname} requires to connect to a Db2 database.
-To enable the connector to access the database, you must add the driver to your connector environment.
-For information about how to obtain the driver, see xref:obtaining-the-db2-jdbc-driver[Obtaining the Db2 JDBC driver].
-====
+Due to licensing requirements, the connector archive does not include the Db2 JDBC driver, so you must first add the driver to your connector environment, as described in xref:obtaining-the-db2-jdbc-driver[Obtaining the Db2 JDBC driver].
 
 .Additional resources
 
@@ -3392,7 +3405,7 @@ Each key represents a tag for the MBean object name, and the corresponding value
 The connector appends the specified tags to the base MBean object name.
 Tags can help you to organize and categorize metrics data.
 You can define tags to identify particular application instances, environments, regions, versions, and so forth.
-For more information, see xref:customized-mbean-names[Customized MBean names].
+For more information, see xref:db2-customized-mbean-names[Customized MBean names].
 
 |[[db2-property-custom-sanitize-pattern]]<<db2-property-custom-sanitize-pattern, `custom.sanitize.pattern`>>
 |`.*secret$\|.*password$\|.*sasl\.jaas\.config$\|.*basic\.auth\.user\.info$\|.*registry\.auth\.client-secret`
@@ -3586,6 +3599,7 @@ The {prodname} Db2 connector provides three types of metrics that are in additio
 // Type: concept
 // ModuleID: monitoring-debezium-db2-connectors-customized-mbean-names
 // Title: Customized names for Db2 connector snapshot and streaming MBean objects
+[id="db2-customized-mbean-names"]
 === Customized MBean names
 
 include::{partialsdir}/modules/all-connectors/frag-common-mbean-name.adoc[leveloffset=+1,tags=mbeans-shared]
@@ -3670,6 +3684,19 @@ Do this after you put a table into capture mode or after you remove a table from
 While a {prodname} Db2 connector can capture schema changes, to update a schema, you must collaborate with a database administrator to ensure that the connector continues to produce change events.
 This is required by the way that Db2 implements replication.
 
+There are generally two procedures for updating table schemas:
+
+* xref:db2-offline-schema-update[Offline - executed while {prodname} is stopped]
+* xref:db2-hot-schema-update[Online - executed while {prodname} is running]
+
+Each approach has advantages and disadvantages.
+
+// Type: concept
+// ModuleID: why-db2-schema-updates-need-a-database-administrator
+// Title: Why Db2 schema updates need a database administrator
+[id="db2-schema-updates-need-a-database-administrator"]
+=== Why schema updates need a database administrator
+
 For each table in capture mode, the replication feature in Db2 creates a change-data table that contains all changes to that source table.
 However, change-data table schemas are static.
 If you update the schema for a table in capture mode then you must also update the schema of its corresponding change-data table.
@@ -3681,13 +3708,6 @@ A database administrator with elevated privileges must update schemas for tables
 It is vital to execute a schema update procedure completely before there is a new schema update on the same table.
 Consequently, the recommendation is to execute all DDLs in a single batch so the schema update procedure is done only once.
 ====
-
-There are generally two procedures for updating table schemas:
-
-* xref:db2-offline-schema-update[Offline - executed while {prodname} is stopped]
-* xref:db2-hot-schema-update[Online - executed while {prodname} is running]
-
-Each approach has advantages and disadvantages.
 
 // Type: procedure
 // ModuleID: performing-offline-schema-updates-for-debezium-db2-connectors
