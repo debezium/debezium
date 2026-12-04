@@ -1369,6 +1369,9 @@ In order to use Infinispan, the xref:oracle-property-log-mining-buffer-type[`log
 
 With Infinispan, the connector stores the full chunks of the buffered transactions in the Infinispan `events` cache.
 Each entry of the `events` cache is therefore a chunk of up to xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes rather than a single event.
+The connector still keeps the per-event fields described in xref:oracle-event-buffering[Event buffering], approximately 67 bytes for each buffered event, and the most recent chunk of each in-progress transaction on the heap.
+Size the heap for the number of events that the connector buffers at once, plus up to xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes for each in-progress transaction.
+If many large transactions are in progress at the same time, you can reduce the heap that their open chunks use by lowering `log.mining.buffer.chunk.size`.
 
 In order to allow flexibility with Infinispan cache configurations, the connector expects a series of cache configuration properties to be supplied when using Infinispan to buffer event data.
 See the xref:oracle-connector-properties[configuration properties] in the `log.mining.buffer.infinispan.cache` namespace.
@@ -1462,6 +1465,9 @@ To enable the connector to use Ehcache, set the value of the `log.mining.buffer.
 
 With Ehcache, the connector stores the full chunks of the buffered transactions in the Ehcache `events` cache.
 Each entry of the `events` cache is therefore a chunk of up to xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes rather than a single event, which you should take into account when you size the cache by entries.
+The connector still keeps the per-event fields described in xref:oracle-event-buffering[Event buffering], approximately 67 bytes for each buffered event, and the most recent chunk of each in-progress transaction on the heap.
+Size the heap for the number of events that the connector buffers at once, plus up to xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes for each in-progress transaction.
+If many large transactions are in progress at the same time, you can reduce the heap that their open chunks use by lowering `log.mining.buffer.chunk.size`.
 When the connector starts, it removes any data that a persistent cache still holds from a previous run.
 
 You can customize the Ehcache configuration through a set of cache configuration properties.
