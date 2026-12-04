@@ -650,6 +650,62 @@ public abstract class AbstractPartialRollbackFilterTest {
         assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
     }
 
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void testRollbackLargeMultiRowInsert() throws Exception {
+        // INSERT INTO MULTIROW VALUES (1, 'keep');
+        // SAVEPOINT s1;
+        // INSERT INTO MULTIROW SELECT 1 + LEVEL, 'rolled back' FROM DUAL CONNECT BY LEVEL <= 20000;
+        // ROLLBACK TO SAVEPOINT s1;
+        // Each rollback row after the first reverts the next row of the statement without a walk back over the
+        // rollback rows before it and the rows still left
+        final int rows = 20_000;
+        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        final String[] rowIds = new String[rows];
+        for (int i = 0; i < rows; i++) {
+            rowIds[i] = "CCCCCCCCCCCCCCC" + alphabet.charAt(i / 4096) + alphabet.charAt(i / 64 % 64) + alphabet.charAt(i % 64);
+        }
+
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        final List<LogMinerEvent> events = new ArrayList<>();
+        final List<LogMinerEvent> expected = new ArrayList<>();
+        events.add(event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"));
+        expected.add(event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"));
+        for (String rowId : rowIds) {
+            events.add(event(EventType.INSERT, 0, rowId, "2"));
+        }
+        for (String rowId : rowIds) {
+            events.add(event(EventType.DELETE, 1, rowId, "3"));
+            expected.add(event(EventType.DELETE, 1, rowId, "3"));
+        }
+        assertThat(cache(events.toArray(new LogMinerEvent[0]))).isEqualTo(expected.toArray(new LogMinerEvent[0]));
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void testRollbackMultiRowInsertOutOfOrder() throws Exception {
+        // When a rollback row does not revert the next row of the statement, it is resolved by the walk instead
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "2"),
+                event(EventType.INSERT, 0, "DDDDDDDDDDDDDDDDDD", "2"),
+                event(EventType.INSERT, 0, "EEEEEEEEEEEEEEEEEE", "2"),
+                event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "3"),
+                event(EventType.DELETE, 1, "EEEEEEEEEEEEEEEEEE", "3"),
+                event(EventType.DELETE, 1, "DDDDDDDDDDDDDDDDDD", "3"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "3"),
+                event(EventType.DELETE, 1, "EEEEEEEEEEEEEEEEEE", "3"),
+                event(EventType.DELETE, 1, "DDDDDDDDDDDDDDDDDD", "3"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
     // Supported without INTERNAL
 
     @Test
