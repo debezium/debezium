@@ -87,6 +87,30 @@ public class StateBuilderTest {
     }
 
     @Test
+    public void shouldOmitNullValueOfFieldWithDefault() {
+        final var row = SchemaBuilder.struct().name("row")
+                .field("id", Schema.INT32_SCHEMA)
+                .field("status", SchemaBuilder.string().optional().defaultValue("active").build())
+                .optional()
+                .build();
+        final var schema = SchemaBuilder.struct().name("value").field("after", row).build();
+        final var value = new Struct(schema).put("after", new Struct(row).put("id", 1).put("status", null));
+
+        assertThat(json("after.status").build(value)).isNull();
+        assertThat(new StateBuilder(List.of("after.status"), StateFormat.TEXT).build(value)).isNull();
+        assertThat(built(json("after.id", "after.status"), value)).containsExactly(Map.entry("after.id", 1));
+    }
+
+    @Test
+    public void shouldOmitNullValueOfNestedFieldWithDefault() {
+        final var inner = SchemaBuilder.struct().field("a", Schema.STRING_SCHEMA).field("b", SchemaBuilder.string().optional().defaultValue("x").build()).build();
+        final var schema = SchemaBuilder.struct().field("s", inner).build();
+        final var struct = new Struct(schema).put("s", new Struct(inner).put("a", "y").put("b", null));
+
+        assertThat(built(json("s"), struct).get("s")).isEqualTo(Map.of("a", "y"));
+    }
+
+    @Test
     public void shouldBuildTextState() {
         final var state = new StateBuilder(List.of("after.name", "after.description", "before.name"), StateFormat.TEXT)
                 .build(value(row(null, null), row("new", "is")));
