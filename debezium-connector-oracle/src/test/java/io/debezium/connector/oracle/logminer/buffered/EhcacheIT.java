@@ -70,9 +70,6 @@ public class EhcacheIT extends AbstractAsyncEngineConnectorTest {
                     .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, "ehcache")
                     .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG, TestHelper.getEhcacheGlobalCacheConfig())
                     // Specifically overrides the default with an extremely limited cache size
-                    .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_TRANSACTIONS_CONFIG, getSmallCacheSize())
-                    .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG, getSmallCacheSize())
-                    .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG, getSmallCacheSize())
                     .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG, getSmallCacheSize())
                     .build();
 
@@ -124,9 +121,6 @@ public class EhcacheIT extends AbstractAsyncEngineConnectorTest {
                     .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, "ehcache")
                     .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG, TestHelper.getEhcacheGlobalCacheConfig())
                     // Specifically overrides the default with an extremely limited cache size
-                    .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_TRANSACTIONS_CONFIG, getLargeCacheSize())
-                    .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG, getLargeCacheSize())
-                    .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG, getLargeCacheSize())
                     .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG, getLargeCacheSize())
                     .build();
 

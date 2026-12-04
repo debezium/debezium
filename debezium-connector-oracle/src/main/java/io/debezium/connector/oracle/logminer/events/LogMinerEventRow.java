@@ -13,6 +13,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
+import java.util.Objects;
 import java.util.TimeZone;
 
 import org.slf4j.Logger;
@@ -101,6 +102,10 @@ public class LogMinerEventRow {
 
     public String getTransactionId() {
         return transactionId;
+    }
+
+    public void setTransactionId(String transactionId) {
+        this.transactionId = transactionId;
     }
 
     public Long getTransactionSequence() {
@@ -221,6 +226,36 @@ public class LogMinerEventRow {
     }
 
     /**
+     * Rebuilds the row of a stored {@link LogMinerRedoEvent}, so that the row handlers run unchanged when the
+     * event is parsed at commit. Only the columns that the stored event keeps are populated.
+     *
+     * @param event the stored event, should not be {@code null}
+     * @param transactionId the transaction the event belongs to
+     * @return the row, never {@code null}
+     */
+    public static LogMinerEventRow fromRedoEvent(LogMinerRedoEvent event, String transactionId) {
+        final LogMinerEventRow row = new LogMinerEventRow();
+        row.scn = event.getScn();
+        row.tableId = event.getTableId();
+        row.tableName = event.getTableName();
+        row.tablespaceName = event.getTablespaceName();
+        row.eventType = event.getEventType();
+        row.changeTime = event.getChangeTime();
+        row.transactionId = transactionId;
+        row.rowId = event.getRowIdAsString();
+        row.rsId = event.getRsId();
+        row.redoSql = event.getRedoSql();
+        row.status = event.getStatus();
+        row.info = event.getInfo();
+        row.thread = event.getThread();
+        row.objectId = event.getObjectId();
+        row.dataObjectId = event.getDataObjectId();
+        row.transactionSequence = event.getTransactionSequence();
+        row.rollbackFlag = event.isRollbackFlag();
+        return row;
+    }
+
+    /**
      * Returns a {@link LogMinerEventRow} instance based on the current row of the JDBC {@link ResultSet}.
      *
      * @param resultSet the result set to be read, should never be {@code null}
@@ -311,7 +346,8 @@ public class LogMinerEventRow {
             return rs.getString(LogMinerColumnIndexes.SQL_REDO);
         }
         int operationCode = rs.getInt(LogMinerColumnIndexes.OPERATION_CODE);
-        StringBuilder result = new StringBuilder(rs.getString(LogMinerColumnIndexes.SQL_REDO));
+        // A row whose redo SQL the query blanks has none, even when it is continued
+        StringBuilder result = new StringBuilder(Objects.requireNonNullElse(rs.getString(LogMinerColumnIndexes.SQL_REDO), ""));
 
         long sqlLimitCounter = 0;
         // 1 - indicates that either SQL_REDO is greater than 4000 bytes in size and is continued in
@@ -347,7 +383,10 @@ public class LogMinerEventRow {
 
             csf = rs.getInt(LogMinerColumnIndexes.CSF);
             operationCode = rs.getInt(LogMinerColumnIndexes.OPERATION_CODE);
-            result.append(rs.getString(LogMinerColumnIndexes.SQL_REDO));
+            final String continuation = rs.getString(LogMinerColumnIndexes.SQL_REDO);
+            if (continuation != null) {
+                result.append(continuation);
+            }
         }
 
         return result.toString();

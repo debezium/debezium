@@ -24,18 +24,26 @@ public class LogMinerEvent {
     private final RowIdCodec.Packed rowId;
     private final String rsId;
     private final long changeTime;
+    private final long transactionSequence;
 
     public LogMinerEvent(LogMinerEventRow row) {
-        this(row.getEventType(), row.getScn(), row.getTableId(), row.getRowId(), row.getRsId(), row.getChangeTime());
+        this(row.getEventType(), row.getScn(), row.getTableId(), RowIdCodec.encode(row.getRowId()), row.getRsId(), row.getChangeTime().toEpochMilli(),
+                row.getTransactionSequence() == null ? 0L : row.getTransactionSequence());
     }
 
-    public LogMinerEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime) {
+    /**
+     * Creates an event from its stored values, when a {@link LogMinerRedoEvent} is read back from a buffer, with the row id
+     * in its packed form and the change time in epoch milliseconds as the event holds them.
+     */
+    protected LogMinerEvent(EventType eventType, Scn scn, TableId tableId, RowIdCodec.Packed rowId, String rsId, long changeTime,
+                            long transactionSequence) {
         this.eventType = eventType;
         this.scn = scn;
         this.tableId = tableId;
-        this.rowId = RowIdCodec.encode(rowId);
+        this.rowId = rowId;
         this.rsId = rsId;
-        this.changeTime = changeTime.toEpochMilli();
+        this.changeTime = changeTime;
+        this.transactionSequence = transactionSequence;
     }
 
     public EventType getEventType() {
@@ -67,6 +75,20 @@ public class LogMinerEvent {
         return Instant.ofEpochMilli(changeTime);
     }
 
+    /**
+     * @return the row's {@code SEQUENCE#}, its position within the transaction
+     */
+    public long getTransactionSequence() {
+        return transactionSequence;
+    }
+
+    /**
+     * @return whether the event undoes earlier changes of its transaction, a {@code ROLLBACK TO SAVEPOINT}
+     */
+    public boolean isRollbackFlag() {
+        return false;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {
@@ -81,12 +103,13 @@ public class LogMinerEvent {
                 Objects.equals(tableId, that.tableId) &&
                 Objects.equals(rowId, that.rowId) &&
                 Objects.equals(rsId, that.rsId) &&
-                Objects.equals(changeTime, that.changeTime);
+                Objects.equals(changeTime, that.changeTime) &&
+                transactionSequence == that.transactionSequence;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(eventType, scn, tableId, rowId, rsId, changeTime);
+        return Objects.hash(eventType, scn, tableId, rowId, rsId, changeTime, transactionSequence);
     }
 
     @Override
@@ -98,6 +121,7 @@ public class LogMinerEvent {
                 ", rowId='" + RowIdCodec.decode(rowId) + '\'' +
                 ", rsId=" + rsId +
                 ", changeTime=" + changeTime +
+                ", transactionSequence=" + transactionSequence +
                 '}';
     }
 }

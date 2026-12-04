@@ -67,6 +67,9 @@ import oracle.sql.RAW;
  * of it. Otherwise, the column is emitted with the unavailable value placeholder.
  * <p>
  * When LOB support isn't enabled, events are passed through to the delegate.
+ * <p>
+ * Each event is handed to the delegate with the sequence that the offsets record and that a resumed
+ * transaction is compared against, see {@link SequenceSource}.
  *
  * @author Chris Cranford
  */
@@ -75,6 +78,7 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger(StatementGroupCommitConsumer.class);
 
     private final Handler<LogMinerEvent> delegate;
+    private final SequenceSource sequenceSource;
     private final OracleConnectorConfig connectorConfig;
     private final OracleDatabaseSchema schema;
     private final LobValueResolver lobValueResolver;
@@ -88,9 +92,10 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
     private long dispatchEventIndex = 0;
     private int totalEvents = 0;
 
-    public StatementGroupCommitConsumer(Handler<LogMinerEvent> delegate, OracleConnectorConfig connectorConfig, OracleDatabaseSchema schema,
-                                        LobValueResolver lobValueResolver) {
+    public StatementGroupCommitConsumer(Handler<LogMinerEvent> delegate, SequenceSource sequenceSource, OracleConnectorConfig connectorConfig,
+                                        OracleDatabaseSchema schema, LobValueResolver lobValueResolver) {
         this.delegate = delegate;
+        this.sequenceSource = sequenceSource;
         this.connectorConfig = connectorConfig;
         this.schema = schema;
         this.lobValueResolver = lobValueResolver;
@@ -107,28 +112,48 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
         dispatchEventIndex = 0;
     }
 
-    public void accept(LogMinerEvent event, String transactionId, long transactionSequence) throws InterruptedException {
+    public void accept(LogMinerEvent event, String transactionId) throws InterruptedException {
         totalEvents++;
 
         if (!connectorConfig.isLobEnabled()) {
-            dispatch(event, transactionId, transactionSequence);
+            dispatch(event, transactionId, event.getTransactionSequence());
             return;
         }
 
         resolvePendingLocator(event);
         if (event instanceof DmlEvent dmlEvent) {
-            acceptRowEvent(dmlEvent, transactionId, transactionSequence);
+            acceptRowEvent(dmlEvent, transactionId);
         }
         else {
-            acceptFragmentEvent(event, transactionSequence);
+            acceptFragmentEvent(event);
         }
+    }
+
+    /**
+     * Dispatches an event that changes how the events after it are read, such as a schema change, in its
+     * place within the transaction.
+     * <p>
+     * The cached group is completed and dispatched first, and the barrier is then dispatched with its own
+     * sequence (see {@link SequenceSource}), so that a transaction resumed after a restart skips it like any
+     * other event. Nothing is grouped across a barrier, and what is known about the row's LOB values is
+     * discarded, as the table may change shape at the barrier.
+     *
+     * @param event the event, should not be {@code null}
+     * @param transactionId the transaction identifier
+     * @throws InterruptedException if the thread is interrupted
+     */
+    public void acceptBarrier(LogMinerEvent event, String transactionId) throws InterruptedException {
+        totalEvents++;
+        resolvePendingLocator(null);
+        flush();
+        dispatch(event, transactionId, event.getTransactionSequence());
     }
 
     public int getTotalEvents() {
         return totalEvents;
     }
 
-    private void acceptRowEvent(DmlEvent event, String transactionId, long transactionSequence) throws InterruptedException {
+    private void acceptRowEvent(DmlEvent event, String transactionId) throws InterruptedException {
         final Table table = schema.tableFor(event.getTableId());
         if (table == null) {
             LOGGER.debug("Unable to locate table '{}' schema, ignoring event.", event.getTableId());
@@ -138,29 +163,29 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
         final Set<Integer> lobPositions = getLobColumnPositions(table);
         final boolean sameRow = isForGroupRow(event, lobPositions);
         switch (classify(event, lobPositions)) {
-            case CONTINUES -> group.add(event, transactionSequence);
+            case CONTINUES -> group.add(event);
             case COMPLETES -> {
-                group.add(event, transactionSequence);
+                group.add(event);
                 group.complete = true;
             }
-            case DEFERRED -> pendingLocator = new PendingLocator(table, lobPositions, (SelectLobLocatorEvent) event, transactionId, transactionSequence);
+            case DEFERRED -> pendingLocator = new PendingLocator(table, lobPositions, (SelectLobLocatorEvent) event, transactionId);
             case STARTS -> {
                 flush(sameRow);
-                group = new Group(table, lobPositions, event, transactionId, transactionSequence);
+                group = new Group(table, lobPositions, event, transactionId);
             }
             case STARTS_COMPLETE -> {
                 flush(sameRow);
-                group = new Group(table, lobPositions, event, transactionId, transactionSequence);
+                group = new Group(table, lobPositions, event, transactionId);
                 group.complete = true;
             }
             case STANDALONE -> {
                 flush();
-                dispatch(event, transactionId, transactionSequence);
+                dispatch(event, transactionId, event.getTransactionSequence());
             }
         }
     }
 
-    private void acceptFragmentEvent(LogMinerEvent event, long transactionSequence) {
+    private void acceptFragmentEvent(LogMinerEvent event) {
         if (group == null) {
             // Happens when streaming starts in the middle of a LOB operation (DBZ-4367)
             LOGGER.debug("Got {} without a preceding row event; ignoring {}.", event.getEventType(), event);
@@ -173,7 +198,7 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
             }
         }
         else if (group.accepts(event)) {
-            group.add(event, transactionSequence);
+            group.add(event);
         }
         else {
             LOGGER.debug("Got {} without a preceding locator or begin event; ignoring {}.", event.getEventType(), event);
@@ -229,10 +254,10 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
         if (next instanceof LobWriteEvent) {
             // The locator is written to, which makes it the start of another statement for the same row
             flush(true);
-            group = new Group(pending.table, pending.lobPositions, pending.event, pending.transactionId, pending.transactionSequence);
+            group = new Group(pending.table, pending.lobPositions, pending.event, pending.transactionId);
         }
         else {
-            group.add(pending.event, pending.transactionSequence);
+            group.add(pending.event);
         }
     }
 
@@ -413,8 +438,9 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
     private void dispatch(LogMinerEvent event, String transactionId, long transactionSequence) throws InterruptedException {
         // Must be one based so that START_SCN/START_SCN_TS assignment works in delegate
         final long eventIndex = ++dispatchEventIndex;
-        LOGGER.trace("\tEmitting event #{}: {} {}", eventIndex, event.getEventType(), event);
-        delegate.accept(event, eventIndex, transactionId, transactionSequence, totalEvents);
+        final long sequence = sequenceSource == SequenceSource.DISPATCH_ORDER ? eventIndex : transactionSequence;
+        LOGGER.trace("\tEmitting event #{} with sequence {}: {} {}", eventIndex, sequence, event.getEventType(), event);
+        delegate.accept(event, transactionId, sequence);
     }
 
     private Set<Integer> getLobColumnPositions(Table table) {
@@ -528,7 +554,7 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
     /**
      * A locator and what is needed to add it to the cached group or to start a group with it.
      */
-    private record PendingLocator(Table table, Set<Integer> lobPositions, SelectLobLocatorEvent event, String transactionId, long transactionSequence) {
+    private record PendingLocator(Table table, Set<Integer> lobPositions, SelectLobLocatorEvent event, String transactionId) {
     }
 
     /**
@@ -551,18 +577,18 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
         boolean extendedStringColumn;
         int openXmlPosition = -1;
 
-        Group(Table table, Set<Integer> lobPositions, DmlEvent first, String transactionId, long transactionSequence) {
+        Group(Table table, Set<Integer> lobPositions, DmlEvent first, String transactionId) {
             this.table = table;
             this.lobPositions = lobPositions;
             this.first = first;
             this.transactionId = transactionId;
-            add(first, transactionSequence);
+            add(first);
         }
 
-        void add(LogMinerEvent event, long transactionSequence) {
+        void add(LogMinerEvent event) {
             events.add(event);
             // The sequence of the last event, so a restart skips every event of the group
-            this.transactionSequence = transactionSequence;
+            this.transactionSequence = event.getTransactionSequence();
 
             if (event instanceof SelectLobLocatorEvent locator) {
                 locatorPositions.add(LogMinerHelper.getColumnIndexByName(locator.getColumnName(), table));
@@ -1018,10 +1044,33 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
     }
 
     /**
+     * Where the sequence handed to the delegate with each event comes from.
+     */
+    public enum SequenceSource {
+        /**
+         * The position of the event among the events the consumer dispatches for the transaction, starting at one.
+         * A group of events squashed into one counts once.
+         */
+        DISPATCH_ORDER,
+
+        /**
+         * The event's transaction sequence, the row's {@code SEQUENCE#}. A group of events squashed
+         * into one has the sequence of its last event, so a resumed transaction skips the whole group.
+         */
+        LOGMINER_SEQUENCE
+    }
+
+    /**
      * Receives the events emitted by the consumer.
      */
     @FunctionalInterface
     public interface Handler<T> {
-        void accept(T event, long eventIndex, String eventTrxId, long eventTrxSeq, long eventsProcessed) throws InterruptedException;
+        /**
+         * @param event the event, never {@code null}
+         * @param transactionId the transaction identifier supplied with the event
+         * @param sequence the event's sequence within the transaction, see {@link SequenceSource}
+         * @throws InterruptedException if the thread is interrupted
+         */
+        void accept(T event, String transactionId, long sequence) throws InterruptedException;
     }
 }

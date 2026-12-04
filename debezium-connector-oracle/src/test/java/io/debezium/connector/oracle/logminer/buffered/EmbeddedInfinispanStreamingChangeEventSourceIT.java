@@ -31,7 +31,6 @@ public class EmbeddedInfinispanStreamingChangeEventSourceIT extends AbstractBuff
         Testing.Files.delete(Testing.Files.createTestingPath("data/transactions.dat").toAbsolutePath());
         Testing.Files.delete(Testing.Files.createTestingPath("data/committed-transactions.dat").toAbsolutePath());
         Testing.Files.delete(Testing.Files.createTestingPath("data/rollback-transactions.dat").toAbsolutePath());
-        Testing.Files.delete(Testing.Files.createTestingPath("data/schema-changes.dat").toAbsolutePath());
     }
 
     @Override
