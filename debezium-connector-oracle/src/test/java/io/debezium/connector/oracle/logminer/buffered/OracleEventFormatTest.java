@@ -149,6 +149,48 @@ public class OracleEventFormatTest {
         assertThat(events.get(2).getTableId()).isEqualTo(other);
     }
 
+    @Test
+    @FixFor("debezium/dbz#2504")
+    public void shouldTruncateAndAppendAgainAtTheSamePositions() throws Exception {
+        final LogMinerRedoEvent unpacked = event(EventType.INSERT, "1", TABLE);
+        for (int i = 0; i < 9; i++) {
+            append(ANCHOR, insert(i));
+        }
+        append(ANCHOR, unpacked);
+        append(ANCHOR, insert(10));
+
+        assertThat(cache.truncateTo(TRANSACTION_ID, 9)).isEqualTo(2);
+        final OracleEventFormat metadata = cache.format(TRANSACTION_ID);
+        assertThat(metadata.count()).isEqualTo(9);
+
+        // The position that held the unpacked rs id is given to an event with a packed one
+        final LogMinerRedoEvent packed = insert(20);
+        append(ANCHOR, packed);
+        assertThat(metadata.rsId(9)).isEqualTo(RS_ID);
+        final List<LogMinerRedoEvent> events = read();
+        assertThat(events).hasSize(10);
+        assertThat(events.get(8)).isEqualTo(insert(8));
+        assertThat(events.get(9)).isEqualTo(packed);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2504")
+    public void shouldRemoveTheTransactionWhenTruncatedToZero() throws Exception {
+        for (int i = 0; i < 9; i++) {
+            append(ANCHOR, insert(i));
+        }
+
+        assertThat(cache.truncateTo(TRANSACTION_ID, 0)).isEqualTo(9);
+        assertThat(cache.count(TRANSACTION_ID)).isZero();
+        assertThat(cache.format(TRANSACTION_ID)).isNull();
+        assertThat(cache.truncateTo(TRANSACTION_ID, 0)).isZero();
+
+        // A transaction mined again from its start gets a new format
+        final Scn anchor = Scn.valueOf(ANCHOR.longValue() + 100);
+        append(anchor, insert(0, anchor));
+        assertThat(read()).containsExactly(insert(0, anchor));
+    }
+
     private void append(Scn anchor, LogMinerRedoEvent event) {
         cache.append(TRANSACTION_ID, () -> new OracleEventFormat(anchor, tables, codec, GROWTH_MAX), event);
     }
