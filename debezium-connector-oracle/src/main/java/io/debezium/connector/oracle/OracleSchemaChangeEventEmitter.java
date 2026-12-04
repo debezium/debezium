@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 
 import io.debezium.connector.oracle.antlr.OracleDdlParser;
 import io.debezium.connector.oracle.logminer.AbstractLogMinerStreamingAdapter;
+import io.debezium.connector.oracle.relational.OracleTable;
 import io.debezium.connector.oracle.relational.SegmentColumnIds;
 import io.debezium.pipeline.spi.SchemaChangeEventEmitter;
 import io.debezium.relational.Attribute;
@@ -91,8 +92,8 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
         // These are only provided by LogMiner
         this.objectId = objectId;
         this.dataObjectId = dataObjectId;
-        // The row data positions of the table's columns as read along with its DDL, which a table created by
-        // this schema change is given, see OracleColumn#segmentColumnId()
+        // The row data positions of the table's columns after this schema change, as read along with its DDL or
+        // from the changes to SYS.COL$ that came with it, see OracleColumn#segmentColumnId()
         this.segmentColumnIds = segmentColumnIds;
     }
 
@@ -182,7 +183,17 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
         tableIds.add(event.tableId());
 
         applyTableObjectAttributes(event.tableId());
-        applySegmentColumnIds(event.tableId(), table -> SegmentColumnIds.carryOver(tableBeforeChange, table));
+        applySegmentColumnIds(event.tableId(), table -> {
+            if (segmentColumnIds != null) {
+                // A rename or modify changes no position but a column's name, which the changes to SYS.COL$
+                // name only by the column's other identifiers, so the positions it carries are kept instead
+                final Table changed = SegmentColumnIds.apply(table, segmentColumnIds);
+                if (changed instanceof OracleTable oracleTable && oracleTable.hasSegmentColumnIds()) {
+                    return changed;
+                }
+            }
+            return SegmentColumnIds.carryOver(tableBeforeChange, table);
+        });
         offsetContext.tableEvent(tableIds, changeTime);
         if (tableId == null) {
             return SchemaChangeEvent.ofAlter(
