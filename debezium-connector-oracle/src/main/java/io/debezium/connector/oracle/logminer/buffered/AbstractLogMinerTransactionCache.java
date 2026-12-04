@@ -5,10 +5,8 @@
  */
 package io.debezium.connector.oracle.logminer.buffered;
 
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -23,7 +21,6 @@ import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 public abstract class AbstractLogMinerTransactionCache implements LogMinerTransactionCache {
 
     private final Set<String> abandonedTransactions = new HashSet<>();
-    private final Map<String, LogMinerEvent> lastEnqueuedEventByTransactionId = new HashMap<>();
     // Transactions with a rollback row, the only ones whose events need the undo pass at commit time
     private final Set<String> transactionsWithRollbacks = new HashSet<>();
     private final ProcessedTransactions processedTransactions;
@@ -109,22 +106,11 @@ public abstract class AbstractLogMinerTransactionCache implements LogMinerTransa
     }
 
     @Override
-    public LogMinerEvent putLastEnqueuedEvent(String transactionId, LogMinerEvent event) {
-        return lastEnqueuedEventByTransactionId.put(transactionId, event);
-    }
-
-    @Override
-    public LogMinerEvent removeLastEnqueuedEvent(String transactionId) {
-        return lastEnqueuedEventByTransactionId.remove(transactionId);
-    }
-
-    @Override
     public void beginBatch() {
         // Zero means that no pass is in progress, and a transaction never marked has the pass number zero
         lastBatch = lastBatch == Integer.MAX_VALUE ? 1 : lastBatch + 1;
         activeBatch = lastBatch;
-        transactions(stream -> stream.forEach(transaction -> transaction.markBatchStart(activeBatch, getTransactionEventCount(transaction),
-                lastEnqueuedEventByTransactionId.get(transaction.getTransactionId()))));
+        transactions(stream -> stream.forEach(transaction -> transaction.markBatchStart(activeBatch, getTransactionEventCount(transaction))));
     }
 
     @Override
@@ -143,7 +129,6 @@ public abstract class AbstractLogMinerTransactionCache implements LogMinerTransa
                 .filter(transaction -> !transaction.isMarkedByBatch(activeBatch))
                 .toList());
         for (Transaction transaction : added) {
-            lastEnqueuedEventByTransactionId.remove(transaction.getTransactionId());
             removeTransactionEvents(transaction);
             removeTransaction(transaction);
         }
@@ -155,14 +140,6 @@ public abstract class AbstractLogMinerTransactionCache implements LogMinerTransa
             transactionEvents -= truncateTransactionEvents(transaction, transaction.getEventCountAtBatchStart());
             // The pass may have advanced the event keys without adding an event, so they rewind on their own
             transaction.rewindToBatchStart();
-
-            final LogMinerEvent lastEnqueuedEvent = transaction.getLastEnqueuedEventAtBatchStart();
-            if (lastEnqueuedEvent == null) {
-                lastEnqueuedEventByTransactionId.remove(transaction.getTransactionId());
-            }
-            else {
-                lastEnqueuedEventByTransactionId.put(transaction.getTransactionId(), lastEnqueuedEvent);
-            }
         }));
 
         activeBatch = 0;

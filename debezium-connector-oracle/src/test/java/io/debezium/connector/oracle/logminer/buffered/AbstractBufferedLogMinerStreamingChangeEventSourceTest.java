@@ -726,30 +726,6 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
-    @FixFor("debezium/dbz#2504")
-    public void testLastEnqueuedEventIsRestoredWhenAPassIsDiscarded() throws Exception {
-        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
-        try (var source = getChangeEventSource(config)) {
-            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
-            source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
-            source.processEvent(getUpdateLogMinerEventRow(3, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'update'"));
-
-            // The pass stores the INTERNAL row that follows the UPDATE, which becomes the last enqueued event, then fails
-            source.getTransactionCache().beginBatch();
-            source.processEvent(getInternalLogMinerEventRow(4, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", "TEST_TABLE"));
-            assertTransactionEvents(source.getTransactionCache(), 3);
-            source.getTransactionCache().discardBatch();
-
-            assertTransactionEvents(source.getTransactionCache(), 2);
-            assertThat(source.getLastEnqueuedEventByTransactionId().get(TRANSACTION_ID_1).getEventType()).isEqualTo(EventType.UPDATE);
-
-            // Mined again, the INTERNAL row follows the UPDATE as before
-            source.processEvent(getInternalLogMinerEventRow(4, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", "TEST_TABLE"));
-            assertTransactionEvents(source.getTransactionCache(), 3);
-        }
-    }
-
-    @Test
     @FixFor("debezium/dbz#2935")
     public void testRereadOfCommittedTransactionsForgottenByTheProcessedCapDoesNotDuplicateEvents() throws Exception {
         if (!isTransactionAbandonmentSupported()) {
@@ -1402,123 +1378,51 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
-    @FixFor("debezium/dbz#1960")
-    public void testLastEnqueuedEventIsForgottenWhenTransactionCommits() throws Exception {
-        try (var source = getChangeEventSource(getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build())) {
-            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
-            source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1));
-
-            assertThat(source.getLastEnqueuedEventByTransactionId()).containsOnlyKeys(TRANSACTION_ID_1);
-
-            source.processEvent(getCommitLogMinerEventRow(3, TRANSACTION_ID_1));
-
-            assertThat(source.getLastEnqueuedEventByTransactionId()).isEmpty();
-        }
-    }
-
-    @Test
-    @FixFor("debezium/dbz#1960")
-    public void testLastEnqueuedEventIsForgottenWhenPartialRollbackIsAppliedByPrefixAndTransactionCommits() throws Exception {
-        try (var source = getChangeEventSource(getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build())) {
-            source.processEvent(getStartLogMinerEventRow(1, PARTIAL_TXN_ID_FULL));
-            source.processEvent(getInsertLogMinerEventRow(2, PARTIAL_TXN_ID_FULL, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
-            source.processEvent(getUpdateLogMinerEventRow(3, PARTIAL_TXN_ID_FULL, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'update'"));
-            source.processEvent(getRollbackToSavepointLogMinerEventRow(4, PARTIAL_TXN_ID_PARTIAL, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
-            source.processEvent(getCommitLogMinerEventRow(5, PARTIAL_TXN_ID_FULL));
-
-            // The undo was attributed to PARTIAL_TXN_ID_FULL, so committing it must leave nothing behind
-            assertThat(source.getLastEnqueuedEventByTransactionId()).isEmpty();
-        }
-    }
-
-    @Test
     @FixFor("debezium/dbz#2666")
-    public void testInternalEventIsNotTrackedWhenInternalEventsAreExcluded() throws Exception {
+    public void testInternalEventIsNotStoredWhenInternalEventsAreExcluded() throws Exception {
         try (var source = getChangeEventSource(getConfig().build())) {
             source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
             source.processEvent(getUpdateLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'update'"));
 
-            // Nothing is tracked while INTERNAL events are excluded, so a stray INTERNAL row is dropped
-            assertThat(source.getLastEnqueuedEventByTransactionId()).isEmpty();
-
+            // A stray INTERNAL row is dropped while INTERNAL events are excluded
             source.processEvent(getInternalLogMinerEventRow(3, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", "TEST_TABLE"));
 
             assertTransactionEvents(source.getTransactionCache(), 1);
-            assertThat(source.getLastEnqueuedEventByTransactionId()).isEmpty();
         }
     }
 
     @Test
-    @FixFor("debezium/dbz#2666")
-    public void testInternalEventAfterUpdateOfSameRowIsEnqueuedWithLobDisabled() throws Exception {
+    @FixFor({ "debezium/dbz#2666", "debezium/dbz#2634" })
+    public void testInternalEventIsStoredWhateverPrecedesIt() throws Exception {
         final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
         try (var source = getChangeEventSource(config)) {
             source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
-            source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
-            source.processEvent(getUpdateLogMinerEventRow(3, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'update'"));
-
-            // The DBMS_LOB marker row carries the table and follows the UPDATE of the same row
+            // The first event of the transaction, which an undo never reads
+            source.processEvent(getInternalLogMinerEventRow(2, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", null));
+            source.processEvent(getInsertLogMinerEventRow(3, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
+            // After an INSERT of the same row, and of another row, which an undo never reads either
             source.processEvent(getInternalLogMinerEventRow(4, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", "TEST_TABLE"));
+            source.processEvent(getInternalLogMinerEventRow(5, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAC", null));
 
-            assertTransactionEvents(source.getTransactionCache(), 3);
-            assertThat(source.getLastEnqueuedEventByTransactionId().get(TRANSACTION_ID_1).getEventType()).isEqualTo(EventType.INTERNAL);
-
-            // The row-piece update carries no table and follows the marker row
-            source.processEvent(getInternalLogMinerEventRow(5, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", null));
-
+            // Each mined INTERNAL row is stored, and which ones an undo reads is decided at commit
             assertTransactionEvents(source.getTransactionCache(), 4);
-            assertThat(source.getLastEnqueuedEventByTransactionId().get(TRANSACTION_ID_1).getEventType()).isEqualTo(EventType.INTERNAL);
         }
     }
 
     @Test
     @FixFor("debezium/dbz#2666")
-    public void testInternalEventAfterInsertOfSameRowIsDroppedWithLobDisabled() throws Exception {
+    public void testInternalEventIsNotStoredForATransactionNotInTheBuffer() throws Exception {
         final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
         try (var source = getChangeEventSource(config)) {
-            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
-            source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
-            source.processEvent(getInternalLogMinerEventRow(3, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", "TEST_TABLE"));
+            source.processEvent(getInternalLogMinerEventRow(1, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", null));
 
-            assertTransactionEvents(source.getTransactionCache(), 1);
-            assertThat(source.getLastEnqueuedEventByTransactionId()).isEmpty();
+            assertThat(source.getTransactionCache().getTransactionCount()).isZero();
         }
     }
 
     @Test
-    @FixFor("debezium/dbz#2666")
-    public void testInternalEventOfDifferentRowIsDroppedWithLobDisabled() throws Exception {
-        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
-        try (var source = getChangeEventSource(config)) {
-            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
-            source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
-            source.processEvent(getUpdateLogMinerEventRow(3, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'update'"));
-            source.processEvent(getInternalLogMinerEventRow(4, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAC", "TEST_TABLE"));
-
-            assertTransactionEvents(source.getTransactionCache(), 2);
-            assertThat(source.getLastEnqueuedEventByTransactionId()).isEmpty();
-        }
-    }
-
-    @Test
-    @FixFor("debezium/dbz#2666")
-    public void testInternalEventAfterEmptyRowIdIsEnqueuedWithLobDisabled() throws Exception {
-        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
-        try (var source = getChangeEventSource(config)) {
-            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
-            // An UPDATE that sets an out-of-line LOB has an empty ROW_ID, and the final INTERNAL row of the
-            // statement carries the real one
-            source.processEvent(getUpdateLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAA", "'update'"));
-            source.processEvent(getInternalLogMinerEventRow(3, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", null));
-
-            assertTransactionEvents(source.getTransactionCache(), 2);
-            assertThat(source.getLastEnqueuedEventByTransactionId().get(TRANSACTION_ID_1).getEventType()).isEqualTo(EventType.INTERNAL);
-        }
-    }
-
-    @Test
-    @FixFor("debezium/dbz#2666")
-    public void testInternalEventAfterUpdateOfSameRowIsDroppedWithLobEnabled() throws Exception {
+    @FixFor({ "debezium/dbz#2666", "debezium/dbz#2634" })
+    public void testInternalEventAfterUpdateOfSameRowIsNotReadByAnUndoWithLobEnabled() throws Exception {
         final Configuration config = getConfig()
                 .with(OracleConnectorConfig.LOB_ENABLED, "true")
                 .with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true")
@@ -1527,12 +1431,16 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
             source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
             source.processEvent(getUpdateLogMinerEventRow(3, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'update'"));
-
-            // With LOB mining enabled the marker row is only kept after a SELECT_LOB_LOCATOR or LOB_* row
+            // With LOB columns mined, an undo only reads an INTERNAL row after a SELECT_LOB_LOCATOR or LOB_* row
             source.processEvent(getInternalLogMinerEventRow(4, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", "TEST_TABLE"));
+            source.processEvent(getRollbackToSavepointLogMinerEventRow(5, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'insert'"));
+            source.processEvent(getCommitLogMinerEventRow(6, TRANSACTION_ID_1));
 
-            assertTransactionEvents(source.getTransactionCache(), 2);
-            assertThat(source.getLastEnqueuedEventByTransactionId()).isEmpty();
+            // The undo reverts the UPDATE, so only the INSERT is dispatched
+            Mockito.verify(dispatcher, Mockito.times(1))
+                    .dispatchDataChangeEvent(any(), any(), argThat(emitter -> emitter.getOperation() == Operation.CREATE));
+            Mockito.verify(dispatcher, Mockito.never())
+                    .dispatchDataChangeEvent(any(), any(), argThat(emitter -> emitter.getOperation() == Operation.UPDATE));
         }
     }
 
@@ -2640,13 +2548,6 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             var field = AbstractLogMinerStreamingChangeEventSource.class.getDeclaredField("currentRedoThreadState");
             field.setAccessible(true);
             field.set(this, state);
-        }
-
-        @SuppressWarnings("unchecked")
-        public Map<String, LogMinerEvent> getLastEnqueuedEventByTransactionId() throws Exception {
-            var field = AbstractLogMinerTransactionCache.class.getDeclaredField("lastEnqueuedEventByTransactionId");
-            field.setAccessible(true);
-            return (Map<String, LogMinerEvent>) field.get(this.getTransactionCache());
         }
 
         public int getDeferredTransactionCount() throws Exception {

@@ -683,7 +683,7 @@ public abstract class AbstractPartialRollbackFilterTest {
         for (LogMinerEvent event : events) {
             addEvent(cache, transaction, event);
         }
-        final PartialRollbackFilter filter = (PartialRollbackFilter) PartialRollbackFilter.forTransaction(cache, transaction);
+        final PartialRollbackFilter filter = (PartialRollbackFilter) PartialRollbackFilter.forTransaction(cache, transaction, isLobMined(cache, transaction));
         final List<LogMinerEvent> result = new ArrayList<>();
         cache.forEachEventFiltered(transaction, filter, result::add);
         assertThat(result).isEqualTo(expected);
@@ -711,6 +711,98 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "3"),
                 event(EventType.DELETE, 1, "EEEEEEEEEEEEEEEEEE", "3"),
                 event(EventType.DELETE, 1, "DDDDDDDDDDDDDDDDDD", "3"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
+    @Test
+    @FixFor({ "debezium/dbz#2666", "debezium/dbz#2634" })
+    public void testInternalEventAfterInsertOfSameRowIsNotReadByAnUndo() throws Exception {
+        // Without LOB columns mined, an undo only reads an INTERNAL row after an UPDATE or INTERNAL row of the same
+        // row, or after an event without a row id
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "2"),
+                event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
+    @Test
+    @FixFor({ "debezium/dbz#2666", "debezium/dbz#2634" })
+    public void testInternalEventOfAnotherRowIsNotReadByAnUndo() throws Exception {
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
+                event(EventType.INTERNAL, 0, "CCCCCCCCCCCCCCCCCC", "3"),
+                event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "4"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "4"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
+    @Test
+    @FixFor({ "debezium/dbz#2666", "debezium/dbz#2634" })
+    public void testInternalEventAfterAnInternalEventThatIsNotReadIsNotReadEither() throws Exception {
+        // The second INTERNAL row follows one of the same row, but that one completes nothing, so neither does it
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
+                event(EventType.INTERNAL, 0, "CCCCCCCCCCCCCCCCCC", "3"),
+                event(EventType.INTERNAL, 0, "CCCCCCCCCCCCCCCCCC", "4", null),
+                event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "5"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "5"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
+    @Test
+    @FixFor({ "debezium/dbz#2666", "debezium/dbz#2634" })
+    public void testRollbackLobWriteEndingInTwoInternalEvents() throws Exception {
+        // CREATE TABLE DBZ1960_15(ID NUMERIC(9,0) PRIMARY KEY, LOB0 CLOB);
+        // INSERT INTO DBZ1960_15 (ID, LOB0) VALUES (1, 'LOB0-1-0');
+        // SAVEPOINT s1;
+        // DECLARE
+        // loc CLOB;
+        // BEGIN
+        // SELECT LOB0 INTO loc FROM DBZ1960_15 WHERE ID = 1 FOR UPDATE;
+        // DBMS_LOB.WRITE(loc, 1985, 1, RPAD('LOB0-1-', 1985, '1'));
+        // END;
+        // ROLLBACK TO SAVEPOINT s1;
+        // INSERT INTO DBZ1960_15 (ID) VALUES (2);
+        // Version: 21c, with LOB columns mined and both INTERNAL rows stored: the block ends in the marker row and
+        // the row-piece update without a table, and an undo reads the marker row only
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
+                event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "BBBBBBBBBBBBBBBBBB", "3"),
+                event(EventType.LOB_WRITE, 0, "BBBBBBBBBBBBBBBBBB", "4"),
+                event(EventType.LOB_WRITE, 0, "BBBBBBBBBBBBBBBBBB", "4"),
+                event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "5"),
+                event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "6", null),
+                event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "7"),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "8"),
+                event(EventType.UPDATE, 0, "CCCCCCCCCCCCCCCCCC", "9"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
+                event(EventType.UPDATE, 0, "BBBBBBBBBBBBBBBBBB", "2"),
+                event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "7"),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "8"),
+                event(EventType.UPDATE, 0, "CCCCCCCCCCCCCCCCCC", "9"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
         assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
@@ -1687,8 +1779,26 @@ public abstract class AbstractPartialRollbackFilterTest {
 
     private LogMinerEvent[] events(LogMinerTransactionCache cache, Transaction transaction) throws InterruptedException {
         List<LogMinerEvent> result = new ArrayList<>(transaction.getNumberOfEvents());
-        cache.forEachEventFiltered(transaction, PartialRollbackFilter.forTransaction(cache, transaction), result::add);
+        cache.forEachEventFiltered(transaction, PartialRollbackFilter.forTransaction(cache, transaction, isLobMined(cache, transaction)), result::add);
         return result.toArray(new LogMinerEvent[result.size()]);
+    }
+
+    /**
+     * LOB, XML and extended string rows are only mined, and so only stored, when LOB columns are mined.
+     */
+    private static boolean isLobMined(LogMinerTransactionCache cache, Transaction transaction) {
+        final OracleEventFormat format = cache.getEventFormat(transaction);
+        for (int id = 0; format != null && id < format.count(); id++) {
+            switch (format.eventType(id)) {
+                case SELECT_LOB_LOCATOR, LOB_WRITE, LOB_TRIM, LOB_ERASE, XML_BEGIN, XML_WRITE, XML_END,
+                        EXTENDED_STRING_BEGIN, EXTENDED_STRING_WRITE, EXTENDED_STRING_END -> {
+                    return true;
+                }
+                default -> {
+                }
+            }
+        }
+        return false;
     }
 
     protected abstract CacheProvider getCacheProvider();

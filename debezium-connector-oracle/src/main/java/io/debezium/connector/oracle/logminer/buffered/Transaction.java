@@ -9,7 +9,6 @@ import java.time.Instant;
 import java.util.Objects;
 
 import io.debezium.connector.oracle.Scn;
-import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
 
 /**
@@ -35,7 +34,6 @@ public class Transaction {
     private int batch;
     private int numberOfEventsAtBatchStart;
     private int eventCountAtBatchStart;
-    private LogMinerEvent lastEnqueuedEventAtBatchStart;
 
     public Transaction(String transactionId, Scn startScn, Instant changeTime, String userName, Integer redoThreadId, String clientId) {
         this.transactionId = transactionId;
@@ -155,13 +153,11 @@ public class Transaction {
      *
      * @param batch the number of the mining pass, never {@code 0}
      * @param eventCount the number of events the cache holds for the transaction
-     * @param lastEnqueuedEvent the event last enqueued for the transaction, or {@code null} if there is none
      */
-    void markBatchStart(int batch, int eventCount, LogMinerEvent lastEnqueuedEvent) {
+    void markBatchStart(int batch, int eventCount) {
         this.batch = batch;
         this.numberOfEventsAtBatchStart = numberOfEvents;
         this.eventCountAtBatchStart = eventCount;
-        this.lastEnqueuedEventAtBatchStart = lastEnqueuedEvent;
     }
 
     /**
@@ -176,13 +172,6 @@ public class Transaction {
      */
     int getEventCountAtBatchStart() {
         return eventCountAtBatchStart;
-    }
-
-    /**
-     * @return the event last enqueued for the transaction at the start of the mining pass, or {@code null}
-     */
-    LogMinerEvent getLastEnqueuedEventAtBatchStart() {
-        return lastEnqueuedEventAtBatchStart;
     }
 
     /**

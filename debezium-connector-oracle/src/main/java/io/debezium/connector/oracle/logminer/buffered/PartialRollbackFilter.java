@@ -49,8 +49,9 @@ import io.debezium.util.Loggings;
  * A {@code DBMS_LOB} procedure is stored as a {@code SELECT_LOB_LOCATOR} with the real row id, then one or more
  * {@code LOB_WRITE} or {@code LOB_ERASE} with the real or an empty row id ({@code LOB_TRIM} is not stored), then an
  * {@code INTERNAL} marker row with the real row id and the table, followed by the {@code INTERNAL} row-piece update
- * with the real row id and no table. With {@code lob.enabled=false} both {@code INTERNAL} rows are stored and are
- * the only trace of the procedure; otherwise only the marker row is stored.
+ * with the real row id and no table. With {@code lob.enabled=false} an undo reads both {@code INTERNAL} rows, which
+ * are the only trace of the procedure; otherwise it reads only the marker row. The mined {@code INTERNAL} rows are all
+ * stored, and the ones an undo does not read are left out before the walks.
  *
  * @author Chris Cranford
  */
@@ -100,10 +101,11 @@ public final class PartialRollbackFilter implements IntPredicate {
      *
      * @param cache the transaction cache, should not be {@code null}
      * @param transaction the transaction, should not be {@code null}
+     * @param lobEnabled whether LOB columns are mined, which decides the {@code INTERNAL} rows an undo reads
      * @return the filter, accepting the positions of the events to supply, never {@code null}
      * @throws InterruptedException thrown if the thread is interrupted
      */
-    public static IntPredicate forTransaction(LogMinerTransactionCache cache, Transaction transaction) throws InterruptedException {
+    public static IntPredicate forTransaction(LogMinerTransactionCache cache, Transaction transaction, boolean lobEnabled) throws InterruptedException {
         if (!cache.hasRollbackEvents(transaction)) {
             return ACCEPT_ALL;
         }
@@ -115,6 +117,8 @@ public final class PartialRollbackFilter implements IntPredicate {
 
         final PartialRollbackFilter filter = new PartialRollbackFilter(transaction.getTransactionId(), format,
                 position -> cache.getTransactionEvent(transaction, position));
+        filter.skipInternalEventsNotRead(lobEnabled);
+
         for (int id = 0; id < format.count(); id++) {
             if (format.isRollback(id)) {
                 filter.skipRolledBackRange(id);
@@ -127,6 +131,48 @@ public final class PartialRollbackFilter implements IntPredicate {
     @Override
     public boolean test(int position) {
         return !skipped.get(position);
+    }
+
+    /**
+     * Leaves the {@code INTERNAL} rows that an undo does not read out of the walks. The {@code INTERNAL} rows the query
+     * returns are all stored with their transaction, and one is read only when it completes the event before it: an event
+     * without a row id, or an event of the same row that a LOB statement ends in, which is a {@code SELECT_LOB_LOCATOR}
+     * or {@code LOB_*} row when LOB columns are mined, and an {@code UPDATE} or another read {@code INTERNAL} row when
+     * they are not. An {@code INTERNAL} row that is left out completes nothing, so neither does the one after it.
+     *
+     * @param lobEnabled whether LOB columns are mined
+     */
+    private void skipInternalEventsNotRead(boolean lobEnabled) {
+        int previous = NONE;
+        for (int id = 0; id < tx.count(); id++) {
+            if (tx.eventType(id) != EventType.INTERNAL) {
+                previous = id;
+            }
+            else if (previous != NONE && completes(id, previous, lobEnabled)) {
+                previous = id;
+            }
+            else {
+                skipped.set(id);
+                previous = NONE;
+            }
+        }
+    }
+
+    private boolean completes(int internal, int previous, boolean lobEnabled) {
+        if (tx.hasEmptyRowId(previous)) {
+            return true;
+        }
+
+        if (!tx.sameRowId(previous, internal)) {
+            return false;
+        }
+
+        final EventType previousType = tx.eventType(previous);
+        if (lobEnabled) {
+            return previousType == EventType.SELECT_LOB_LOCATOR || isLobOperation(previousType);
+        }
+
+        return previousType == EventType.INTERNAL || previousType == EventType.UPDATE;
     }
 
     /**
