@@ -100,6 +100,12 @@ The following list describes select fields in the preceding initial snapshot not
 `type`::
 The `type` field can contain one of the following values:
 
+* `STARTED`
+* `DATA_COLLECTIONS_RESOLVED`
+* `IN_PROGRESS`
+* `TABLE_CHUNK_IN_PROGRESS`
+* `TABLE_CHUNK_COMPLETED`
+* `TABLE_SCAN_COMPLETED`
 * `COMPLETED`
 * `ABORTED`
 * `SKIPPED`
@@ -123,6 +129,23 @@ a|[source, json]
       "timestamp": "1695817046353"
 }
 ----
+|DATA_COLLECTIONS_RESOLVED
+a|[source, json]
+----
+{
+   "id":"2b6f0f2e-61c5-4d7c-9e3a-6c1f8b2d4e10",
+   "aggregate_type":"Initial Snapshot",
+   "type":"DATA_COLLECTIONS_RESOLVED",
+   "additional_data":{
+      "connector_name":"my-connector",
+      "data_collections":"table1, table2"
+   },
+   "timestamp": "1695817046353"
+}
+----
+{prodname} sends this notification after it determines which data collections the snapshot includes, and before it starts to read data from them.
+The `data_collections` field lists the data collections that the snapshot captures.
+
 |IN_PROGRESS
 a|[source, json]
 ----
@@ -139,6 +162,54 @@ a|[source, json]
 }
 ----
 The field `data_collection` is not supported for the MongoDB connector.
+
+|TABLE_CHUNK_IN_PROGRESS
+a|[source, json]
+----
+{
+   "id":"9c4e1a7b-0d3f-4f2a-8b6e-5a2c7d9e1f34",
+   "aggregate_type":"Initial Snapshot",
+   "type":"TABLE_CHUNK_IN_PROGRESS",
+   "additional_data":{
+      "connector_name":"my-connector",
+      "current_collection_in_progress":"table1",
+      "chunk_index":"0",
+      "total_chunks":"4",
+      "total_rows_scanned":"0"
+   },
+   "timestamp": "1695817046353"
+}
+----
+{prodname} sends this notification when it starts to read a chunk of a table during a chunk-based parallel snapshot.
+Chunk notifications are sent only when the snapshot is divided into chunks, that is, when `snapshot.max.threads` or `snapshot.max.threads.multiplier` is greater than `1`, and `legacy.snapshot.max.threads` is not enabled.
+
+`chunk_index`:: The index of the chunk that the connector starts to read, from `0` up to `total_chunks` minus `1`.
+`total_chunks`:: The number of chunks that the connector divides the table into.
+`total_rows_scanned`:: The number of rows that the connector has read from the table so far.
+
+|TABLE_CHUNK_COMPLETED
+a|[source, json]
+----
+{
+   "id":"4f8d2c6a-7e1b-4a9d-b3c5-0e6f9a2d8b71",
+   "aggregate_type":"Initial Snapshot",
+   "type":"TABLE_CHUNK_COMPLETED",
+   "additional_data":{
+      "connector_name":"my-connector",
+      "data_collections":"table1, table2",
+      "scanned_collection":"table1",
+      "chunk_index":"0",
+      "total_chunks":"4",
+      "status":"SUCCEEDED"
+   },
+   "timestamp": "1695817046353"
+}
+----
+{prodname} sends this notification after it finishes reading a chunk of a table during a chunk-based parallel snapshot.
+The `chunk_index` and `total_chunks` fields have the same meaning as in the `TABLE_CHUNK_IN_PROGRESS` notification.
+Because chunks are read in parallel, chunk notifications for the same table might not arrive in `chunk_index` order.
+The last chunk of a table always completes after the other chunks of that table.
+After the last chunk completes, the connector sends a `TABLE_SCAN_COMPLETED` notification for the table.
 
 |TABLE_SCAN_COMPLETED
 a|[source, json]
@@ -228,6 +299,23 @@ a|[source, json]
       "timestamp": "1695817046353"
 }
 ----
+|Data collections resolved
+a|[source, json]
+----
+{
+   "id":"7a3d5e91-2c4b-4f6a-9d8e-1b0c3f5a7e26",
+   "aggregate_type":"Incremental Snapshot",
+   "type":"DATA_COLLECTIONS_RESOLVED",
+   "additional_data":{
+      "connector_name":"my-connector",
+      "data_collections":"table1, table2"
+   },
+   "timestamp": "1695817046353"
+}
+----
+{prodname} sends this notification right after the `STARTED` notification, when it has determined which data collections the incremental snapshot includes.
+The `data_collections` field lists the data collections that the snapshot captures.
+
 |Paused
 a|[source, json]
 ----
