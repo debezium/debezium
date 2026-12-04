@@ -15,7 +15,7 @@
     <cache alias="events">
         <!-- Debezium specifically sets the key/value types -->
         <key-type>java.lang.String</key-type>
-        <value-type>[B</value-type>
+        <value-type>byte[]</value-type>
         ${log.mining.buffer.ehcache.events.config}
     </cache>
 
