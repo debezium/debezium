@@ -10,6 +10,8 @@ import java.util.Map;
 
 import io.debezium.DebeziumException;
 import io.debezium.connector.oracle.OracleConnectorConfig;
+import io.debezium.connector.oracle.relational.OracleColumn;
+import io.debezium.connector.oracle.relational.OracleTable;
 import io.debezium.relational.Column;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
@@ -27,6 +29,7 @@ import io.debezium.relational.TableId;
 public class LogMinerColumnResolverDmlParser extends LogMinerDmlParser {
 
     private Map<TableId, Map<String, Integer>> tableColumnPositionCache = new HashMap<>();
+    private final Map<TableId, SegmentColumnIndexes> segmentColumnIndexCache = new HashMap<>();
 
     public LogMinerColumnResolverDmlParser(OracleConnectorConfig connectorConfig) {
         super(connectorConfig);
@@ -35,6 +38,10 @@ public class LogMinerColumnResolverDmlParser extends LogMinerDmlParser {
     @Override
     protected int getColumnIndexByName(String columnName, Table table) {
         if (columnName.matches("COL \\d*")) {
+            if (columnName.length() > 4 && table instanceof OracleTable oracleTable && oracleTable.hasSegmentColumnIds()) {
+                return getColumnIndexBySegmentColumnId(Integer.parseInt(columnName.substring(4)), oracleTable);
+            }
+
             Map<String, Integer> tableColumnPositions = tableColumnPositionCache.get(table.id());
             if (tableColumnPositions == null || !tableColumnPositions.containsKey(columnName)) {
                 tableColumnPositions = updateTableColumnPositionCache(table);
@@ -50,6 +57,62 @@ public class LogMinerColumnResolverDmlParser extends LogMinerDmlParser {
         return super.getColumnIndexByName(columnName, table);
     }
 
+    @Override
+    protected int getMaxColumnCount(Table table) {
+        if (table instanceof OracleTable oracleTable && oracleTable.hasSegmentColumnIds()) {
+            return table.columns().size() + oracleTable.hiddenSegmentColumnIds().size();
+        }
+        return super.getMaxColumnCount(table);
+    }
+
+    /**
+     * Resolves a {@code COL n} column by its row data position, which LogMiner names the column by, see
+     * {@link OracleColumn#segmentColumnId()}.
+     *
+     * @param segmentColumnId the row data position, the {@code n} of the column name
+     * @param table the table, which has row data positions for all of its columns
+     * @return the column's index, or {@link #SKIPPED_COLUMN} when the position belongs to a hidden column
+     */
+    private int getColumnIndexBySegmentColumnId(int segmentColumnId, OracleTable table) {
+        SegmentColumnIndexes indexes = segmentColumnIndexCache.get(table.id());
+        if (indexes == null || indexes.table() != table) {
+            // The positions change along with the table, which is then a new instance
+            indexes = SegmentColumnIndexes.of(table);
+            segmentColumnIndexCache.put(table.id(), indexes);
+        }
+
+        final Integer index = indexes.indexBySegmentColumnId().get(segmentColumnId);
+        if (index != null) {
+            return index;
+        }
+
+        if (table.hiddenSegmentColumnIds().contains(segmentColumnId)) {
+            return SKIPPED_COLUMN;
+        }
+
+        throw new DebeziumException("Column COL " + segmentColumnId + " of table '" + table.id() + "' does not match any column "
+                + "position of the table, which means the table changed in a way the connector did not see.");
+    }
+
+    /**
+     * The column indexes of a table by row data position.
+     *
+     * @param table the table the indexes were computed for
+     * @param indexBySegmentColumnId the 0-based column index by row data position
+     */
+    private record SegmentColumnIndexes(OracleTable table, Map<Integer, Integer> indexBySegmentColumnId) {
+        static SegmentColumnIndexes of(OracleTable table) {
+            final Map<Integer, Integer> indexes = new HashMap<>();
+            for (Column column : table.columns()) {
+                final int segmentColumnId = ((OracleColumn) column).segmentColumnId();
+                if (segmentColumnId > 0) {
+                    indexes.put(segmentColumnId, column.position() - 1);
+                }
+            }
+            return new SegmentColumnIndexes(table, indexes);
+        }
+    }
+
     /**
      * Removes the given table from the internal table column position cache.
      *
@@ -57,6 +120,7 @@ public class LogMinerColumnResolverDmlParser extends LogMinerDmlParser {
      */
     public void removeTableFromCache(TableId tableId) {
         tableColumnPositionCache.remove(tableId);
+        segmentColumnIndexCache.remove(tableId);
     }
 
     /**
