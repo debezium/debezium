@@ -31,6 +31,23 @@ public interface OracleColumnEditor extends ColumnEditor {
      */
     OracleColumnEditor octetLength(int octetLength);
 
+    /**
+     * Get the column's position in the row data.
+     *
+     * @return the position, {@code 0} for a virtual column, or {@link io.debezium.relational.Column#UNSET_INT_VALUE}
+     *         when not known
+     */
+    int segmentColumnId();
+
+    /**
+     * Set the column's position in the row data, see {@link OracleColumn#segmentColumnId()}.
+     *
+     * @param segmentColumnId the position, {@code 0} for a virtual column, or
+     *            {@link io.debezium.relational.Column#UNSET_INT_VALUE} when not known
+     * @return this editor so methods can be chained together; never null
+     */
+    OracleColumnEditor segmentColumnId(int segmentColumnId);
+
     @Override
     OracleColumn create();
 }
