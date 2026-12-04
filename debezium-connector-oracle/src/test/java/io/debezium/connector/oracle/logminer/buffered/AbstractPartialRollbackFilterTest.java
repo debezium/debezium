@@ -65,7 +65,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "2"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -85,7 +85,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -105,7 +105,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -132,7 +132,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "6"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -159,7 +159,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "6"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     // UPDATE
@@ -183,7 +183,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -208,7 +208,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "5"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -233,7 +233,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "5"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -272,7 +272,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "9"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -305,7 +305,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "6"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -337,7 +337,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "8"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -371,7 +371,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "7"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -408,7 +408,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "9"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -440,7 +440,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "8"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -471,7 +471,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "6"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -502,7 +502,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "6"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     // DELETE
@@ -542,7 +542,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.INSERT, 1, "BBBBBBBBBBBBBBBBBB", "7"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     // Rollback multiple operations
@@ -577,7 +577,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "DDDDDDDDDDDDDDDDDD", "8"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -607,7 +607,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "2"),
                 event(EventType.UPDATE, 1, "CCCCCCCCCCCCCCCCCC", "5"), });
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -648,7 +648,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "8"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -691,7 +691,7 @@ public abstract class AbstractPartialRollbackFilterTest {
         // Only the first rollback row walks back to the statement
         assertThat(filter.walks()).isEqualTo(1);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -714,7 +714,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "DDDDDDDDDDDDDDDDDD", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -731,7 +731,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -748,7 +748,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "4"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -767,7 +767,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "5"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -806,7 +806,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 0, "CCCCCCCCCCCCCCCCCC", "9"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -828,7 +828,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "7"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -849,7 +849,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1152,7 +1152,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "6"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -1175,7 +1175,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "4"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -1205,7 +1205,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "8"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -1237,7 +1237,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "9"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -1264,7 +1264,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "5"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -1304,7 +1304,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "9"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -1349,7 +1349,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "10"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1380,7 +1380,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "6"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -1411,7 +1411,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "6"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     // Not supported without INTERNAL: silently remove valid events because the event sequence is ambiguous
@@ -1444,7 +1444,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "4"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1477,7 +1477,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "5"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1511,7 +1511,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "5"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1549,7 +1549,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "5"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     // Manual investigation is required
@@ -1568,7 +1568,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.INSERT, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1586,7 +1586,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.INSERT, 1, "BBBBBBBBBBBBBBBBBB", "4"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -1603,7 +1603,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1621,7 +1621,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.INSERT, 1, "BBBBBBBBBBBBBBBBBB", "4"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -1638,7 +1638,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
     }
 
     @Test
@@ -1657,7 +1657,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "4"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1674,7 +1674,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.INSERT, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1693,7 +1693,7 @@ public abstract class AbstractPartialRollbackFilterTest {
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("has a different TABLE_NAME '" + OTHER_TABLE + "'")).isTrue();
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1743,7 +1743,7 @@ public abstract class AbstractPartialRollbackFilterTest {
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("has a different ROW_ID 'DDDDDDDDDDDDDDDDDD'")).isTrue();
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1761,7 +1761,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("unexpected TABLE_NAME '" + OTHER_TABLE + "'")).isTrue();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isTrue();
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
     }
 
@@ -1794,7 +1794,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "6"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1829,7 +1829,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "8"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1863,7 +1863,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "8"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1900,7 +1900,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "9"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1938,7 +1938,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "10"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -1969,7 +1969,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "6"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -2014,7 +2014,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "12"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     @Test
@@ -2056,7 +2056,7 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "11"), };
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
-        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
     private LogMinerEvent event(EventType eventType, int rollback, String rowId, String rsId) {

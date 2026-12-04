@@ -676,16 +676,25 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withDefault(false)
             .withValidation(OracleConnectorConfig::validateLogMiningIncludeRedoSql);
 
-    public static final Field LOG_MINING_INCLUDE_INTERNAL_EVENTS = Field.create("log.mining.include.internal.events")
-            .withDisplayName("Specifies whether the connector supports mining INTERNAL events")
+    public static final Field LOG_MINING_INCLUDE_INTERNAL_EVENTS = Field.createInternal("log.mining.include.internal.events")
+            .withDisplayName("Specifies whether the connector mines INTERNAL events")
             .withType(Type.BOOLEAN)
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
-            .withDefault(false)
-            .withDescription("When set to 'false', the default, INTERNAL events will not be captured. " +
-                    "When 'lob.enabled' is 'true' and all LOB columns of an operation are stored out-of-line, " +
-                    "INTERNAL events provide the ROW_IDs necessary for accurate ROLLBACK TO SAVEPOINT handling. " +
-                    "NOTE: Enabling this may significantly increase the volume of events returned by LogMiner.");
+            .withDefault(true)
+            .withDescription("When 'true', the default, every INTERNAL event is mined and buffered with its transaction, without its redo SQL. "
+                    + "The buffered adapter reads them when the transaction commits, to resolve a ROLLBACK TO SAVEPOINT of an out-of-line LOB "
+                    + "change and to leave out the abandoned attempt of a statement that Oracle rolled back and ran again. "
+                    + "Setting it to 'false' is only meant for diagnosis.");
+
+    @Deprecated
+    public static final Field LOG_MINING_INCLUDE_INTERNAL_EVENTS_REMOVED = Field.create("log.mining.include.internal.events")
+            .withDisplayName("Specifies whether the connector mines INTERNAL events")
+            .withType(Type.BOOLEAN)
+            .withWidth(Width.SHORT)
+            .withImportance(Importance.LOW)
+            .withValidation(OracleConnectorConfig::validateRemovedIncludeInternalEventsOption)
+            .withDescription("No longer used; INTERNAL events are always mined.");
 
     public static final Field LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG = Field.create("log.mining.buffer.ehcache.global.config")
             .withDisplayName("Defines any global configuration for the Ehcache transaction buffer")
@@ -933,7 +942,8 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                     LOG_MINING_LOG_QUERY_MAX_RETRIES, LOG_MINING_LOG_BACKOFF_INITIAL_DELAY_MS,
                     LOG_MINING_LOG_BACKOFF_MAX_DELAY_MS, LOG_MINING_SESSION_MAX_MS, LOG_MINING_WINDOW_MAX_MS, LOG_MINING_TRANSACTION_SNAPSHOT_BOUNDARY_MODE,
                     LOG_MINING_READ_ONLY, LOG_MINING_FLUSH_TABLE_NAME, LOG_MINING_QUERY_FILTER_MODE, LOG_MINING_RESTART_CONNECTION, LOG_MINING_MAX_SCN_DEVIATION_MS,
-                    LOG_MINING_SCHEMA_CHANGES_USERNAME_EXCLUDE_LIST, LOG_MINING_INCLUDE_REDO_SQL, LOG_MINING_INCLUDE_INTERNAL_EVENTS, OLR_SOURCE, OLR_HOST, OLR_PORT,
+                    LOG_MINING_SCHEMA_CHANGES_USERNAME_EXCLUDE_LIST, LOG_MINING_INCLUDE_REDO_SQL, LOG_MINING_INCLUDE_INTERNAL_EVENTS,
+                    LOG_MINING_INCLUDE_INTERNAL_EVENTS_REMOVED, OLR_SOURCE, OLR_HOST, OLR_PORT,
                     LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG, LOG_MINING_BUFFER_EHCACHE_TRANSACTIONS_CONFIG, LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG,
                     LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG, LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG,
                     LOG_MINING_SQL_RELAXED_QUOTE_DETECTION, LOG_MINING_CLIENTID_INCLUDE_LIST, LOG_MINING_CLIENTID_EXCLUDE_LIST, LOG_MINING_RESUME_POSITION_INTERVAL_MS,
@@ -2729,6 +2739,17 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                     "The connector will use the standard LogMiner query instead, which emits transaction markers " +
                     "for all transactions and honors '{}' if set.",
                     LOG_MINING_USE_CTE_QUERY.name(), LOG_MINING_WINDOW_MAX_MS.name());
+        }
+        return 0;
+    }
+
+    public static int validateRemovedIncludeInternalEventsOption(Configuration config, Field field, ValidationOutput problems) {
+        if (config.hasKey(field.name())) {
+            // INTERNAL events are always mined, only inform the user that the option has no effect.
+            // This is done during validation rather than in the constructor so that it is logged on start-up
+            // and not every time a configuration object is created.
+            LOGGER.warn("The '{}' option is no longer used, INTERNAL events are always mined, so that ROLLBACK TO SAVEPOINT and statements "
+                    + "that Oracle rolls back and runs again are handled correctly. The option can be removed from the configuration.", field.name());
         }
         return 0;
     }

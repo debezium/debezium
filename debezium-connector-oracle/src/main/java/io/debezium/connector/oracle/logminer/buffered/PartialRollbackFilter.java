@@ -625,12 +625,12 @@ public final class PartialRollbackFilter implements IntPredicate {
     }
 
     private void logUnexpectedEventBeforeRollbackWarning(String fieldName, Object fieldValue) {
-        warn("An event with an unexpected {} '{}' is followed by the rollback event in transaction '{}' with SCN '{}' on table '{}' by row-id '{}'. Please enable 'log.mining.include.internal.events'.",
+        warn("An event with an unexpected {} '{}' is followed by the rollback event in transaction '{}' with SCN '{}' on table '{}' by row-id '{}'. The INTERNAL events of the transaction may be missing.",
                 fieldName, fieldValue, transactionId, tx.scn(rollbackEvent), tx.tableId(rollbackEvent), tx.rowIdAsString(rollbackEvent));
     }
 
     private void logUnexpectedEventWithEmptyRowIdWarning(String fieldName, Object fieldValue) {
-        warn("An event with an empty ROW_ID and an unexpected {} '{}' was detected while applying the undo change in transaction '{}' with SCN '{}' on table '{}' by row-id '{}'. Please enable 'log.mining.include.internal.events'.",
+        warn("An event with an empty ROW_ID and an unexpected {} '{}' was detected while applying the undo change in transaction '{}' with SCN '{}' on table '{}' by row-id '{}'. The INTERNAL events of the transaction may be missing.",
                 fieldName, fieldValue, transactionId, tx.scn(rollbackEvent), tx.tableId(rollbackEvent), tx.rowIdAsString(rollbackEvent));
     }
 
