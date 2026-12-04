@@ -543,6 +543,52 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
+    @FixFor("debezium/dbz#3177")
+    public void testMiningPassWhoseQueryFailsWithAnUnavailableLogIsReadAgain() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        try (var source = getChangeEventSource(getConfig().build())) {
+            // LogMiner validates the logs when the query starts, so the error is raised before any row is read
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(insertRow(101, XID_1)),
+                    List.of(cut(ORA_00310)),
+                    List.of(insertRow(101, XID_1), insertRow(102, XID_1)));
+
+            final ProcessResult first = mock.process(Scn.valueOf(100), Scn.valueOf(150));
+            assertThat(mock.isMiningPassIncomplete()).isFalse();
+
+            // The pass is read again, in a new mining session, with what earlier passes stored left as it was
+            final ProcessResult cutResult = mock.process(first.readStartScn(), Scn.valueOf(150));
+            assertThat(cutResult.readStartScn()).isEqualTo(first.readStartScn());
+            assertThat(mock.isMiningPassIncomplete()).isTrue();
+            assertThat(source.getTransactionCache().getTransactionEvents()).isEqualTo(1);
+
+            mock.process(cutResult.readStartScn(), Scn.valueOf(150));
+            assertThat(mock.isMiningPassIncomplete()).isFalse();
+            assertThat(source.getTransactionCache().getTransactionEvents()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3177")
+    public void testMiningPassWhoseQueryFailsWithAnotherErrorIsThrownAtOnce() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        try (var source = getChangeEventSource(getConfig().build())) {
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(cut("ORA-03113: end-of-file on communication channel")));
+
+            assertThatThrownBy(() -> mock.process(Scn.valueOf(100), Scn.valueOf(150)))
+                    .isInstanceOf(SQLException.class)
+                    .hasMessageStartingWith("ORA-03113");
+        }
+    }
+
+    @Test
     @FixFor("debezium/dbz#2504")
     public void testMiningPassCutRepeatedlyIsGivenUpAfterBoundedRetries() throws Exception {
         if (!isTransactionAbandonmentSupported()) {
@@ -2442,9 +2488,15 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
 
         final PreparedStatement[] statements = new PreparedStatement[steps.length];
         for (int i = 0; i < steps.length; i++) {
-            final ResultSet rs = minedResultSet(steps[i]);
             statements[i] = Mockito.mock(PreparedStatement.class);
-            Mockito.when(statements[i].executeQuery()).thenReturn(rs);
+            if (!steps[i].isEmpty() && steps[i].get(0).eventType() == null) {
+                // A step cut before its first row fails when the query starts
+                Mockito.when(statements[i].executeQuery()).thenThrow(new SQLException(steps[i].get(0).redoSql()));
+            }
+            else {
+                final ResultSet rs = minedResultSet(steps[i]);
+                Mockito.when(statements[i].executeQuery()).thenReturn(rs);
+            }
         }
         Mockito.doReturn(statements[0], Arrays.copyOfRange(statements, 1, statements.length, Object[].class))
                 .when(mock).createQueryStatement();
@@ -2538,6 +2590,12 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         public void processEvent(LogMinerEventRow event) throws SQLException, InterruptedException {
             // Necessary for mock purposes only
             super.processEvent(event);
+        }
+
+        @Override
+        public boolean isMiningPassIncomplete() {
+            // Necessary for assertions only
+            return super.isMiningPassIncomplete();
         }
 
         public void setCurrentRedoThreadState(RedoThreadState state) throws Exception {
