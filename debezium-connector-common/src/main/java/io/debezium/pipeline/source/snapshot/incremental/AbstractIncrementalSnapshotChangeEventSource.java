@@ -266,6 +266,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             // This commit should be unnecessary and might be removed later
             jdbcConnection.commit();
             context.startNewChunk();
+            final DataCollection<T> windowDataCollection = context.currentDataCollectionId();
             emitWindowOpen(partition, offsetContext);
             windowOpened = true;
             LOGGER.trace("Window open emitted");
@@ -319,6 +320,11 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                                 maybeRedactSensitiveData(context.maximumKey().orElse(new Object[0])));
                     }
                     context.totalRows(resolveTotalRowCount(currentTable, context.currentDataCollectionId().getAdditionalCondition(), maximumKey));
+                }
+                // A window only holds chunks of the data collection its watermarks name. Queue entries are compared
+                // by identity, as another signal may queue the same data collection again.
+                if (context.currentDataCollectionId() != windowDataCollection) {
+                    break;
                 }
 
                 try {
