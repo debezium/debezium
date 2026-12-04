@@ -111,6 +111,13 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
     private static final int MINING_START_RETRIES = 5;
     private static final int MINING_PASS_ATTEMPTS = 5;
+
+    // The errors raised when a mined log changes after the logs were collected, which a new mining session resolves
+    private static final Set<Integer> MINING_PASS_LOG_ERRORS = Set.of(
+            308, // ORA-00308 cannot open archived log, an online log renamed by a log switch with dynamic names
+            310, // ORA-00310 archived log contains sequence *; sequence * required, an online log reused
+            1368); // ORA-01368 redo log file header mismatch, an online log reused with static names
+
     private static final int MAXIMUM_NAME_LENGTH = 30;
     private static final Long SMALL_REDO_LOG_WARNING = 524_288_000L;
 
@@ -474,10 +481,11 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
     /**
      * Handles a mining pass whose query or result set failed, so that the pass is incomplete. What the pass stored is
-     * discarded first, see {@link #discardMiningPass()}. When the failure is a redo log that became unavailable while
-     * it was read ({@code ORA-00310}), the pass is treated as exhausted and {@link #isMiningPassIncomplete()} tells the
-     * outer loop to start a new mining session, with the logs collected again, and to read the same range again. This
-     * happens when a log switch renames or reuses an online redo log that LogMiner validated when the session started.
+     * discarded first, see {@link #discardMiningPass()}. When the failure is a redo log that changed after the logs were
+     * collected ({@code ORA-00308}, {@code ORA-00310} or {@code ORA-01368}), the pass is treated as exhausted and
+     * {@link #isMiningPassIncomplete()} tells the outer loop to start a new mining session, with the logs collected
+     * again, and to read the same range again. This happens when a log switch renames or reuses an online redo log,
+     * for example while the log writer is slow, between collecting the logs and LogMiner reading them.
      * The retry is bounded: when {@link #MINING_PASS_ATTEMPTS} consecutive passes have failed this way without one
      * reaching the end of its result set, the error is thrown. Any other failure is thrown at once.
      *
@@ -488,7 +496,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         miningPassIncomplete = true;
         // The pass is incomplete whatever happens next, so what it stored is dropped first
         discardMiningPass();
-        if (e.getMessage() == null || !e.getMessage().startsWith("ORA-00310")) {
+        if (!isMiningPassLogError(e)) {
             throw e;
         }
         if (++incompleteMiningPasses >= MINING_PASS_ATTEMPTS) {
@@ -497,6 +505,11 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         }
         LOGGER.warn("The mining pass was aborted by '{}', the range will be read again (attempt {}/{}).",
                 e.getMessage(), incompleteMiningPasses, MINING_PASS_ATTEMPTS);
+    }
+
+    private static boolean isMiningPassLogError(SQLException e) {
+        // The vendor code of the first error, which the message follows with any errors it caused
+        return MINING_PASS_LOG_ERRORS.contains(e.getErrorCode());
     }
 
     /**
