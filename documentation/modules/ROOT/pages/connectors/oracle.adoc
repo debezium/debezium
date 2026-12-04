@@ -6091,6 +6091,14 @@ Unlike xref:oracle-streaming-metrics-abandoned-transaction-count[`AbandonedTrans
 A high value can indicate that a long-running transactions is ongoing and is preventing the connector from flushing the most recently processed system change number to the connector's offsets.
 When conditions are optimal, the value should be close to or equal to `0`.
 
+|[[oracle-streaming-metrics-ambiguous-transaction-id-count]]<<oracle-streaming-metrics-ambiguous-transaction-id-count, `+AmbiguousTransactionIdCount+`>>
+|`long`
+|The number of times that a row whose transaction id has no sequence matched more than one transaction in flight with the same undo segment and slot.
+LogMiner reports a transaction id without its sequence when the transaction started before the mining session.
+Oracle reuses an undo slot only after its transaction has ended, so the connector assigns the row to the most recent of those transactions.
+The connector counts this, and logs a warning, once per mining pass for each older transaction, for as long as that transaction remains in the buffer.
+A value greater than `0` means that the connector never saw the commit or rollback for one or more transactions.
+
 |[[oracle-streaming-metrics-total-schema-change-parse-error-count]]<<oracle-streaming-metrics-total-schema-change-parse-error-count, `+TotalSchemaChangeParseErrorCount+`>>
 |`int`
 |The number of DDL records that have been detected but could not be parsed by the DDL parser.

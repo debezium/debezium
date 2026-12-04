@@ -104,6 +104,10 @@ public class LogMinerEventRow {
         return transactionId;
     }
 
+    public void setTransactionId(String transactionId) {
+        this.transactionId = transactionId;
+    }
+
     public Long getTransactionSequence() {
         return transactionSequence;
     }
