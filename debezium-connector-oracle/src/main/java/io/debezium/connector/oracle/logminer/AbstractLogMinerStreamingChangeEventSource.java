@@ -672,7 +672,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                 preProcessEvent(event);
 
                 switch (event.getEventType()) {
-                    case INTERNAL -> handleInternalEvent(event);
+                    case INTERNAL, UNNAMED_OPCODE_118 -> handleInternalEvent(event);
                     case MISSING_SCN -> handleMissingScnEvent(event);
                     case START -> handleStartEvent(event);
                     case COMMIT -> handleCommitEvent(event);

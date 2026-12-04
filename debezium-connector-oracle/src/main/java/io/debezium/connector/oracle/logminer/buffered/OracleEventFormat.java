@@ -172,6 +172,13 @@ public final class OracleEventFormat implements EventFormat<LogMinerRedoEvent> {
         return rowIdHigh[id] == RowIdCodec.EMPTY_ROW_ID.high() && rowIdLow[id] == RowIdCodec.EMPTY_ROW_ID.low();
     }
 
+    /**
+     * @return whether the event's row id has no row location, which includes an empty row id
+     */
+    public boolean hasEmptyRowLocation(int id) {
+        return RowIdCodec.hasEmptyRowLocation(rowIdHigh[id], rowIdLow[id]);
+    }
+
     public String rowIdAsString(int id) {
         return RowIdCodec.decode(rowId(id));
     }
