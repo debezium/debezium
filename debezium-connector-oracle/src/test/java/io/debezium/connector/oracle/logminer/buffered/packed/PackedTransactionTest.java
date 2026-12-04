@@ -30,6 +30,13 @@ public class PackedTransactionTest {
 
     @Test
     @FixFor("debezium/dbz#2935")
+    public void shouldLoadLz4() {
+        // Otherwise the tests that pass the LZ4 compressor would silently run without compression
+        assertThat(ChunkCompressor.lz4()).isNotNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2935")
     public void shouldReadBackEventsInOrder() throws Exception {
         final PackedTransaction<String, StringFormat> transaction = transaction(ChunkCompressor.lz4());
         appendUpTo(transaction, 40);

@@ -12,6 +12,7 @@ import java.util.function.IntPredicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.annotation.VisibleForTesting;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.util.Loggings;
@@ -82,6 +83,9 @@ public final class PartialRollbackFilter implements IntPredicate {
     // How far the rollback rows of a multi-row insert have reverted its rows
     private final MultiRowInsertCursor multiRowInsert = new MultiRowInsertCursor();
 
+    // The rollback rows resolved by a walk rather than by the cursor
+    private int walks;
+
     private PartialRollbackFilter(String transactionId, OracleEventFormat metadata, IntFunction<LogMinerEvent> eventLoader) {
         this.transactionId = transactionId;
         this.tx = metadata;
@@ -133,6 +137,14 @@ public final class PartialRollbackFilter implements IntPredicate {
     }
 
     /**
+     * @return the number of rollback rows that were resolved by a walk rather than by the multi-row insert cursor
+     */
+    @VisibleForTesting
+    int walks() {
+        return walks;
+    }
+
+    /**
      * Marks the events that the rollback row at {@code markerId} undoes, from the matched change up to, and
      * excluding, the first rollback row of the run that ends at it.
      */
@@ -154,6 +166,7 @@ public final class PartialRollbackFilter implements IntPredicate {
         }
         multiRowInsert.reset();
 
+        walks++;
         if (findChangeOfRow() && extendOverStatement()) {
             skipRolledBackStatement();
         }
