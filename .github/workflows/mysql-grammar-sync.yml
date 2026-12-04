@@ -1,0 +1,138 @@
+name: MySQL Grammar Sync
+
+# Checks the upstream Oracle MySQL ANTLR grammar (antlr/grammars-v4) for changes and, if there are any, opens a
+# pull request with the result of a three-way merge into the customized Debezium grammar.
+# See debezium-ddl-parser/README.md for details.
+on:
+  schedule:
+    # 04:30 UTC every Monday
+    - cron: "30 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run even outside the debezium/debezium repository (for testing)"
+        type: boolean
+        default: false
+
+# Only one run at a time, so two runs can never race to create the same pull request
+concurrency:
+  group: mysql-grammar-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  SYNC_SCRIPT: .github/scripts/sync-mysql-grammar/sync.py
+  GRAMMAR_DIR: debezium-ddl-parser/src/main/antlr4/io/debezium/ddl/parser/mysql/generated
+  SYNC_DIR: debezium-ddl-parser/upstream-sync
+  PR_LABEL: mysql-grammar-sync
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  sync:
+    name: Sync MySQL grammar with upstream
+    runs-on: ubuntu-latest
+    if: github.repository == 'debezium/debezium' || inputs.force == true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Configure sync output directory
+        run: echo "OUT_DIR=${RUNNER_TEMP}/mysql-grammar-sync" >> "${GITHUB_ENV}"
+
+      - name: Three-way merge with upstream
+        id: merge
+        run: python3 ${SYNC_SCRIPT} merge
+
+      - name: Apply merge result
+        if: steps.merge.outputs.status == 'merged'
+        run: python3 ${SYNC_SCRIPT} apply
+
+      - name: Set up Java
+        if: steps.merge.outputs.status == 'merged'
+        uses: ./.github/actions/setup-java
+
+      - name: Restore Maven cache
+        if: steps.merge.outputs.status == 'merged'
+        uses: ./.github/actions/maven-cache
+        with:
+          key: maven-debezium-test-push-build-${{ hashFiles('**/pom.xml') }}
+
+      - name: Generate parser and run MySQL DDL parser tests
+        id: tests
+        if: steps.merge.outputs.status == 'merged'
+        continue-on-error: true
+        run: >
+          ./mvnw clean install -B -ntp
+          -pl debezium-ddl-parser,debezium-connector-binlog,debezium-connector-mysql -am
+          -DskipITs=true -Ddocker.skip=true -Dcheckstyle.skip=true -Dformat.skip=true
+          -Dsurefire.failIfNoSpecifiedTests=false
+          -Dtest='MySqlAntlrDdlParserTest,MySqlPtAntlrDdlParserTest,DdlNormalizerTest,MySqlDatabaseSchemaTest,MySqlDefaultValueTest'
+
+      - name: Create pull request
+        if: steps.merge.outputs.status == 'merged' || steps.merge.outputs.status == 'conflict'
+        env:
+          MERGE_STATUS: ${{ steps.merge.outputs.status }}
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          BASE_SHA: ${{ steps.merge.outputs.base-sha }}
+          NEW_SHA: ${{ steps.merge.outputs.new-sha }}
+        run: |
+          set -euo pipefail
+          # Unique per run, so a new pull request is always opened and the earlier ones are closed as superseded
+          branch="automation/mysql-grammar-sync-$(date -u +%F)-${GITHUB_RUN_ID}"
+          report="${OUT_DIR}/report.md"
+          body="${OUT_DIR}/pr-body.md"
+
+          if [[ "${MERGE_STATUS}" == "merged" && "${TESTS_OUTCOME}" == "success" ]]; then
+            python3 ${SYNC_SCRIPT} bump
+            title="MySQL grammar sync with upstream (${BASE_SHA:0:8}..${NEW_SHA:0:8})"
+            draft=""
+            validation="Grammar generation, compilation and the MySQL DDL parser tests **passed**. The baseline in the manifest was bumped."
+            paths=("${GRAMMAR_DIR}" "${SYNC_DIR}/mysql-grammar.properties")
+          else
+            # Conflict or failed validation: the grammar files and the baseline stay untouched, the merge result is
+            # handed over for manual resolution
+            git checkout -- "${GRAMMAR_DIR}"
+            python3 ${SYNC_SCRIPT} draft
+            title="[NEEDS MANUAL MERGE] MySQL grammar sync with upstream (${BASE_SHA:0:8}..${NEW_SHA:0:8})"
+            draft="--draft"
+            if [[ "${MERGE_STATUS}" == "conflict" ]]; then
+              validation="Tests were **not run**: the three-way merge has conflicts. Resolve them as described in \`debezium-ddl-parser/README.md\`."
+            else
+              validation="The textual merge was clean but grammar generation or the MySQL DDL parser tests **failed**. See the [workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}). Grammar files and baseline were NOT changed."
+            fi
+            paths=("${SYNC_DIR}/pending")
+          fi
+
+          {
+            cat "${report}"
+            echo
+            echo "### Validation"
+            echo
+            echo "${validation}"
+            echo
+            echo "This pull request is not merged automatically. If it is left open, the next scheduled run supersedes it with a fresh pull request and closes this one."
+          } > "${body}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "${branch}"
+          git add -- "${paths[@]}"
+          git commit -s -m "MySQL grammar sync with upstream ${BASE_SHA:0:8}..${NEW_SHA:0:8}"
+          git push --force origin "${branch}"
+
+          repo="${GITHUB_REPOSITORY}"
+          gh label create "${PR_LABEL}" -R "${repo}" --description "Automated MySQL grammar sync" --force
+          new_pr=$(gh pr create -R "${repo}" --base "${GITHUB_REF_NAME}" --head "${branch}" --title "${title}" \
+            --body-file "${body}" --label "${PR_LABEL}" ${draft})
+          echo "Opened ${new_pr}" | tee -a "${GITHUB_STEP_SUMMARY}"
+
+          for number in $(gh pr list -R "${repo}" --state open --label "${PR_LABEL}" --json number,headRefName \
+            --jq '.[] | select(.headRefName != "'"${branch}"'") | .number'); do
+            gh pr close "${number}" -R "${repo}" --comment "Superseded by ${new_pr}, which includes these changes and the latest upstream commits."
+            echo "Closed superseded pull request #${number}" >> "${GITHUB_STEP_SUMMARY}"
+          done
+
+          cat "${body}" >> "${GITHUB_STEP_SUMMARY}"
