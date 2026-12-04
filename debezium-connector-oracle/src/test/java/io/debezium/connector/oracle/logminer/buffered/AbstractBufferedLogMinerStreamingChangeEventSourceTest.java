@@ -36,6 +36,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -568,6 +570,35 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             mock.process(cutResult.readStartScn(), Scn.valueOf(150));
             assertThat(mock.isMiningPassIncomplete()).isFalse();
             assertThat(source.getTransactionCache().getTransactionEvents()).isEqualTo(2);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "ORA-00308: cannot open archived log '/u01/app/oracle/oradata/ORCLCDB/redo02.log'",
+            "ORA-01368: Redo log file header mismatch for thread 1 sequence 1611." })
+    @FixFor("debezium/dbz#2813")
+    public void testMiningPassFailingBecauseAMinedLogChangedIsReadAgain(String error) throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        try (var source = getChangeEventSource(getConfig().build())) {
+            // The log switched between collecting the logs and LogMiner reading them, at the query or during the read
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(cut(error)),
+                    List.of(insertRow(101, XID_1), cut(error)),
+                    List.of(insertRow(101, XID_1)));
+
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                assertThat(mock.process(Scn.valueOf(100), Scn.valueOf(150)).readStartScn()).isEqualTo(Scn.valueOf(100));
+                assertThat(mock.isMiningPassIncomplete()).isTrue();
+                assertThat(source.getTransactionCache().getTransactionEvents()).isZero();
+            }
+
+            mock.process(Scn.valueOf(100), Scn.valueOf(150));
+            assertThat(mock.isMiningPassIncomplete()).isFalse();
+            assertThat(source.getTransactionCache().getTransactionEvents()).isEqualTo(1);
         }
     }
 
@@ -2469,6 +2500,13 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     /**
+     * The exception the Oracle driver raises for the message, with the vendor code of its leading {@code ORA-NNNNN}.
+     */
+    private static SQLException oracleError(String message) {
+        return new SQLException(message, null, Integer.parseInt(message.substring(4, 9)));
+    }
+
+    /**
      * The point at which advancing the result set of a mining step fails with the given message.
      */
     private static MinedRow cut(String message) {
@@ -2491,7 +2529,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             statements[i] = Mockito.mock(PreparedStatement.class);
             if (!steps[i].isEmpty() && steps[i].get(0).eventType() == null) {
                 // A step cut before its first row fails when the query starts
-                Mockito.when(statements[i].executeQuery()).thenThrow(new SQLException(steps[i].get(0).redoSql()));
+                Mockito.when(statements[i].executeQuery()).thenThrow(oracleError(steps[i].get(0).redoSql()));
             }
             else {
                 final ResultSet rs = minedResultSet(steps[i]);
@@ -2528,7 +2566,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             }
             if (rows.get(index[0]).eventType() == null) {
                 // The pass is cut here, see cut(String)
-                throw new SQLException(rows.get(index[0]).redoSql());
+                throw oracleError(rows.get(index[0]).redoSql());
             }
             return true;
         });

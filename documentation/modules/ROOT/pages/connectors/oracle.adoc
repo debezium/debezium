@@ -1345,8 +1345,10 @@ When xref:oracle-property-log-mining-buffer-compression[`log.mining.buffer.compr
 The LZ4 library is provided by the Kafka clients; if it cannot be loaded, the connector logs a warning and stores the chunks uncompressed.
 The most recent chunk of each transaction stays on the heap, and the buffer type determines where the full chunks are stored.
 
-If a mining pass fails, for example because a redo log became unavailable while the connector was reading it (`ORA-00310`), the connector drops from the buffer what that pass added to the transactions that are still in progress, and reads the same range again in a new LogMiner session, so that the buffer never holds a change twice.
-The connector stops with the error if five consecutive mining passes fail this way without one completing.
+If a mining pass fails, for example because a redo log changed after the connector collected it (`ORA-00308`, `ORA-00310` or `ORA-01368`), the connector drops from the buffer what that pass added to the transactions that are still in progress, and reads the same range again in a new LogMiner session, so that the buffer never holds a change twice.
+If five consecutive mining passes fail this way without one completing, the connector no longer reads the range again and raises the error.
+The connector treats `ORA-00310` and `ORA-01368` as retriable errors and restarts as xref:oracle-property-errors-max-retires[`errors.max.retries`] specifies.
+After an `ORA-00308` error, the connector stops.
 
 You can configure the buffering mechanism that the connector uses by setting the property xref:oracle-property-log-mining-buffer-type[`log.mining.buffer.type`].
 
