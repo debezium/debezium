@@ -158,6 +158,17 @@ public class LogMinerEventRowTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#2634")
+    void testContinuedSqlRedoThatTheQueryBlanks() throws Exception {
+        // The query blanks the redo SQL of INTERNAL rows, which may still be continued
+        when(resultSet.getInt(6)).thenReturn(1).thenReturn(0);
+        when(resultSet.getString(2)).thenReturn(null).thenReturn(null);
+
+        final LogMinerEventRow row = LogMinerEventRow.fromResultSet(resultSet, null, defaultIndexes());
+        assertThat(row.getRedoSql()).isEmpty();
+    }
+
+    @Test
     void testSqlRedo() throws Exception {
         when(resultSet.getInt(6)).thenReturn(0);
         when(resultSet.getString(2)).thenReturn("short_sql");
