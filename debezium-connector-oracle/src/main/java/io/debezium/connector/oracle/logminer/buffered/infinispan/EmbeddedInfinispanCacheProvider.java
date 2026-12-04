@@ -6,9 +6,6 @@
 package io.debezium.connector.oracle.logminer.buffered.infinispan;
 
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS;
-import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_PROCESSED_TRANSACTIONS;
-import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_SCHEMA_CHANGES;
-import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS;
 
 import java.util.Map;
 import java.util.Objects;
@@ -16,6 +13,7 @@ import java.util.Objects;
 import org.infinispan.commons.api.BasicCache;
 import org.infinispan.configuration.cache.Configuration;
 import org.infinispan.configuration.cache.ConfigurationBuilder;
+import org.infinispan.configuration.cache.StoreConfigurationBuilder;
 import org.infinispan.configuration.global.GlobalConfiguration;
 import org.infinispan.configuration.global.GlobalConfigurationBuilder;
 import org.infinispan.configuration.parsing.ConfigurationBuilderHolder;
@@ -29,24 +27,23 @@ import io.debezium.DebeziumException;
 import io.debezium.config.Field;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.logminer.buffered.AbstractCacheProvider;
-import io.debezium.connector.oracle.logminer.buffered.LogMinerCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
+import io.debezium.connector.oracle.logminer.buffered.PackedLogMinerTransactionCache;
 
 /**
- * Provides access to various transaction-focused caches to store transaction details in Infinispan
- * embedded mode while processing change events from Oracle LogMiner's buffered implementation.
+ * Provides access to various transaction-focused caches while processing change events from Oracle LogMiner's
+ * buffered implementation. Transactions and the per-event arrays of their events are kept on the heap, and the
+ * sealed payload chunks of the events in the embedded Infinispan {@code events} cache.
  *
  * @author Chris Cranford
  */
-public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider<InfinispanTransaction> {
+public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EmbeddedInfinispanCacheProvider.class);
 
     private final boolean dropBufferOnStop;
     private final EmbeddedCacheManager cacheManager;
-    private final InfinispanLogMinerTransactionCache transactionCache;
-    private final InfinispanLogMinerCache<String, String> processedTransactionsCache;
-    private final InfinispanLogMinerCache<String, String> schemaChangesCache;
+    private final PackedLogMinerTransactionCache transactionCache;
 
     public EmbeddedInfinispanCacheProvider(OracleConnectorConfig connectorConfig) {
         LOGGER.info("Using Infinispan in embedded mode to buffer transactions");
@@ -55,25 +52,11 @@ public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider<Infin
         this.cacheManager = new DefaultCacheManager(createGlobalConfig(connectorConfig));
 
         this.transactionCache = createTransactionCache(connectorConfig);
-        this.processedTransactionsCache = createProcessedTransactionsCache(connectorConfig);
-        this.schemaChangesCache = createSchemaChangesCache(connectorConfig);
-
-        displayCacheStatistics();
     }
 
     @Override
-    public LogMinerTransactionCache<InfinispanTransaction> getTransactionCache() {
+    public LogMinerTransactionCache getTransactionCache() {
         return transactionCache;
-    }
-
-    @Override
-    public LogMinerCache<String, String> getSchemaChangesCache() {
-        return schemaChangesCache;
-    }
-
-    @Override
-    public LogMinerCache<String, String> getProcessedTransactionsCache() {
-        return processedTransactionsCache;
     }
 
     @Override
@@ -83,13 +66,8 @@ public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider<Infin
             if (dropBufferOnStop) {
                 LOGGER.info("Clearing infinispan caches");
                 transactionCache.clear();
-                schemaChangesCache.clear();
-                processedTransactionsCache.clear();
 
                 // this block should only be used by tests, should we wrap this in case admin rights aren't given?
-                cacheManager.administration().removeCache(TRANSACTIONS_CACHE_NAME);
-                cacheManager.administration().removeCache(PROCESSED_TRANSACTIONS_CACHE_NAME);
-                cacheManager.administration().removeCache(SCHEMA_CHANGES_CACHE_NAME);
                 cacheManager.administration().removeCache(EVENTS_CACHE_NAME);
             }
             LOGGER.info("Shutting down infinispan embedded caches");
@@ -102,20 +80,17 @@ public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider<Infin
         }
     }
 
-    private InfinispanLogMinerTransactionCache createTransactionCache(OracleConnectorConfig connectorConfig) {
-        return new InfinispanLogMinerTransactionCache(
-                createCache(TRANSACTIONS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS),
-                createCache(EVENTS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS));
-    }
+    private PackedLogMinerTransactionCache createTransactionCache(OracleConnectorConfig connectorConfig) {
+        final BasicCache<String, byte[]> events = createCache(EVENTS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS);
 
-    private InfinispanLogMinerCache<String, String> createProcessedTransactionsCache(OracleConnectorConfig connectorConfig) {
-        return new InfinispanLogMinerCache<>(
-                createCache(PROCESSED_TRANSACTIONS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_PROCESSED_TRANSACTIONS));
-    }
+        clearBufferLeftByPreviousRun(new InfinispanLogMinerCache<>(events));
 
-    private InfinispanLogMinerCache<String, String> createSchemaChangesCache(OracleConnectorConfig connectorConfig) {
-        return new InfinispanLogMinerCache<>(
-                createCache(SCHEMA_CHANGES_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_SCHEMA_CHANGES));
+        return new PackedLogMinerTransactionCache(
+                new InfinispanChunkStore(events),
+                connectorConfig.getLogMiningBufferChunkSize(),
+                connectorConfig.getLogMiningBufferGrowthMax(),
+                connectorConfig.isLogMiningBufferCompression(),
+                connectorConfig.getLogMiningBufferProcessedTransactionsMax());
     }
 
     private <K, V> BasicCache<K, V> createCache(String cacheName, OracleConnectorConfig connectorConfig, Field field) {
@@ -146,8 +121,8 @@ public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider<Infin
         //
         // The purpose of these checks is to allow the user to supply a cache configuration with any valid
         // Infinispan name, and we automatically map that configuration to the cache names used by Debezium.
-        // So for example, a user could supply a cache config named "processed_transactions" and we would
-        // allow that being mapped to our internal cache name of "processed-transactions". Using iterators
+        // So for example, a user could supply a cache config named "buffer_events" and we would
+        // allow that being mapped to our internal cache name of "events". Using iterators
         // avoids a NullPointerException in the event the user supplies a name that doesn't match to our
         // internal names exactly.
         final ConfigurationBuilderHolder builderHolder = new ParserRegistry().parse(configuration);
@@ -161,7 +136,17 @@ public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider<Infin
                     "' contained no valid cache configuration. Please check your connector configuration");
         }
         else {
-            return builders.values().iterator().next().build();
+            final ConfigurationBuilder builder = builders.values().iterator().next();
+
+            // The buffer is transient, so a persisted store is purged when the cache starts, without reading the
+            // entries that a previous run left, which an earlier version may have written in a format that this
+            // version cannot read. Infinispan does not allow preloading a store that is purged, and a purged store
+            // has nothing to preload.
+            for (StoreConfigurationBuilder<?, ?> store : builder.persistence().stores()) {
+                store.preload(false).purgeOnStartup(true);
+            }
+
+            return builder.build();
         }
     }
 }

@@ -6,7 +6,7 @@
 package io.debezium.connector.oracle;
 
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_ARCHIVE_LOG_ONLY_MODE;
-import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS;
+import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_TYPE;
 import static io.debezium.connector.oracle.OracleConnectorConfig.SIGNAL_DATA_COLLECTION;
 import static io.debezium.connector.oracle.OracleConnectorConfig.validateEhCacheGlobalConfigField;
@@ -338,7 +338,7 @@ public class OracleConnectorConfigTest {
     @FixFor("DBZ-8886")
     public void shouldReturnDefaultValueForInvalidLogMiningBufferWhenValidateLogMiningInfinispanCache() {
         Configuration configuration = Configuration.create()
-                .with(LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS.name(), "aValue")
+                .with(LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS.name(), "aValue")
                 .with(LOG_MINING_BUFFER_TYPE.name(), "null")
                 .build();
 
@@ -374,7 +374,7 @@ public class OracleConnectorConfigTest {
     @FixFor("DBZ-8886")
     public void shouldReturnValidValueForLogMiningBufferWhenValidateLogMiningBufferType() {
         final Configuration configuration = Configuration.create()
-                .with(LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS.name(), "A_CORRECT_VALUE")
+                .with(LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS.name(), "A_CORRECT_VALUE")
                 .with(LOG_MINING_BUFFER_TYPE.name(), "infinispan_embedded")
                 .build();
 
@@ -650,6 +650,39 @@ public class OracleConnectorConfigTest {
 
         final List<Field> fields = List.of(OracleConnectorConfig.LOG_MINING_POLL_INTERVAL_MS);
         assertThat(config.validateAndRecord(fields, LOGGER::error)).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    @SuppressWarnings("deprecation")
+    public void shouldWarnButPassValidationWhenRemovedSchemaChangesCacheOptionsAreSet() {
+        final LogInterceptor logInterceptor = new LogInterceptor(OracleConnectorConfig.class);
+        final Configuration config = logMinerConfig("logminer")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, OracleConnectorConfig.LogMiningBufferType.INFINISPAN_EMBEDDED)
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_SCHEMA_CHANGES, "<local-cache/>")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG, "<cache/>")
+                .build();
+
+        final List<Field> fields = List.of(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_SCHEMA_CHANGES,
+                OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG);
+        assertThat(config.validateAndRecord(fields, LOGGER::error)).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The 'log.mining.buffer.infinispan.cache.schema_changes' option is no longer used")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The 'log.mining.buffer.ehcache.schemachanges.config' option is no longer used")).isTrue();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    @SuppressWarnings("deprecation")
+    public void shouldNotRequireRemovedSchemaChangesCacheOptions() {
+        final LogInterceptor logInterceptor = new LogInterceptor(OracleConnectorConfig.class);
+        final Configuration config = logMinerConfig("logminer")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, OracleConnectorConfig.LogMiningBufferType.INFINISPAN_EMBEDDED)
+                .build();
+
+        final List<Field> fields = List.of(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_SCHEMA_CHANGES,
+                OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG);
+        assertThat(config.validateAndRecord(fields, LOGGER::error)).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("schema changes cache has been removed")).isFalse();
     }
 
     private static Configuration.Builder logMinerConfig(String adapter) {
