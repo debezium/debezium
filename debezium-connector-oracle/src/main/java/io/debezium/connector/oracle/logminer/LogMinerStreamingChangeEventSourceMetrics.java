@@ -78,6 +78,7 @@ public class LogMinerStreamingChangeEventSourceMetrics
     private final AtomicLong oversizedTransactionCount = new AtomicLong();
     private final AtomicLong changesCount = new AtomicLong();
     private final AtomicLong scnFreezeCount = new AtomicLong();
+    private final AtomicLong ambiguousTransactionIdCount = new AtomicLong();
     private final AtomicLong partialRollbackCount = new AtomicLong();
     private final AtomicLong numberOfBufferedEvents = new AtomicLong();
     private final AtomicLong numberOfCommittedEvents = new AtomicLong();
@@ -131,6 +132,7 @@ public class LogMinerStreamingChangeEventSourceMetrics
         rolledBackTransactionCount.set(0);
         oversizedTransactionCount.set(0);
         scnFreezeCount.set(0);
+        ambiguousTransactionIdCount.set(0);
         partialRollbackCount.set(0);
         numberOfBufferedEvents.set(0);
         numberOfCommittedEvents.set(0);
@@ -273,6 +275,11 @@ public class LogMinerStreamingChangeEventSourceMetrics
     @Override
     public long getScnFreezeCount() {
         return scnFreezeCount.get();
+    }
+
+    @Override
+    public long getAmbiguousTransactionIdCount() {
+        return ambiguousTransactionIdCount.get();
     }
 
     @Override
@@ -598,6 +605,13 @@ public class LogMinerStreamingChangeEventSourceMetrics
     }
 
     /**
+     * Increments the number of times a transaction id without a sequence matched more than one transaction in flight.
+     */
+    public void incrementAmbiguousTransactionIdCount() {
+        ambiguousTransactionIdCount.incrementAndGet();
+    }
+
+    /**
      * Sets the duration of the last LogMiner query execution.
      *
      * @param duration duration of the last LogMiner query
@@ -800,6 +814,7 @@ public class LogMinerStreamingChangeEventSourceMetrics
                 ", oversizedTransactionCount=" + oversizedTransactionCount +
                 ", changesCount=" + changesCount +
                 ", scnFreezeCount=" + scnFreezeCount +
+                ", ambiguousTransactionIdCount=" + ambiguousTransactionIdCount +
                 ", batchProcessingDuration=" + batchProcessingDuration +
                 ", fetchQueryDuration=" + fetchQueryDuration +
                 ", commitDuration=" + commitDuration +

@@ -235,10 +235,13 @@ public class LogMinerStreamMetricsTest extends OracleStreamingMetricsTest<LogMin
     }
 
     @Test
-    @FixFor({ "DBZ-6899", "debezium/dbz#2428" })
+    @FixFor({ "DBZ-6899", "debezium/dbz#2428", "debezium/dbz#3236" })
     void testOtherMetrics() {
         metrics.incrementScnFreezeCount();
         assertThat(metrics.getScnFreezeCount()).isEqualTo(1);
+
+        metrics.incrementAmbiguousTransactionIdCount();
+        assertThat(metrics.getAmbiguousTransactionIdCount()).isEqualTo(1);
 
         metrics.incrementErrorCount();
         assertThat(metrics.getErrorCount()).isEqualTo(1);
