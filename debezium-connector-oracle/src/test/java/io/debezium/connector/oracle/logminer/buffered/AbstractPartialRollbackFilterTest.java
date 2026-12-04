@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
@@ -849,6 +850,281 @@ public abstract class AbstractPartialRollbackFilterTest {
         assertThat(cache(events)).isEqualTo(expected);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
         assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2634")
+    public void testRestartOfACommittedStatementIsSuppliedOnce() throws Exception {
+        // Captured from DBZ1960_25 on 19c: the committed UPDATE of EXT0 and XML0 before the savepoint was rolled back by
+        // Oracle after its XML group and run again, both attempts were mined, and both were dispatched. The first attempt
+        // reaches no row with a real row location, and is closed by an INTERNAL row with the undo flag on the LOB segment
+        // that no undone change is next to; the second attempt repeats its changes and ends in the final INTERNAL row.
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e301.017c", TABLE, 1L),
+                event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e303.0094", TABLE, 2L),
+                event(EventType.XML_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e303.0094", TABLE, 3L),
+                event(EventType.XML_END, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e303.0094", TABLE, 4L),
+                event(EventType.UPDATE, 0, "AAASmFAAMAAACtTAAA", "0x00001b.0005e307.0184", TABLE, 5L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e30a.0010", null, 1L),
+                event(EventType.INTERNAL, 0, "AAASmGAAAAAAAAAAAA", "0x00001b.0005e621.0050", null, 2L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e30a.0010", TABLE, 3L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e622.0088", TABLE, 4L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e622.0138", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e622.0138", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e622.0138", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e622.0138", TABLE, 1L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e622.0088", TABLE, 2L),
+                event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e635.00b4", TABLE, 4L),
+                event(EventType.XML_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e635.00b4", TABLE, 1L),
+                event(EventType.XML_END, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e635.00b4", TABLE, 1L),
+                event(EventType.INTERNAL, 1, "AAASmGAAAAAAAAAAAA", "0x00001b.0005e647.0090", null, 1L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e647.01a4", null, 1L),
+                event(EventType.INTERNAL, 0, "AAASmGAAAAAAAAAAAA", "0x00001b.0005e648.01dc", null, 2L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e647.01a4", TABLE, 3L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e64a.0038", TABLE, 4L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e64a.00e8", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e64a.00e8", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e64a.00e8", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e64a.00e8", TABLE, 1L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e64a.0038", TABLE, 2L),
+                event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e65c.00c0", TABLE, 4L),
+                event(EventType.XML_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e65c.00c0", TABLE, 1L),
+                event(EventType.XML_END, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e65c.00c0", TABLE, 1L),
+                event(EventType.INTERNAL, 0, "AAASmFAAMAAACtTAAA", "0x00001b.0005e65c.014c", null, 1L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e65e.0010", null, 1L),
+                event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e65f.0144", TABLE, 2L),
+                event(EventType.XML_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e65f.0144", TABLE, 3L),
+                event(EventType.XML_END, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e65f.0144", TABLE, 4L),
+                event(EventType.UPDATE, 0, "AAASmFAAMAAACtTAAA", "0x00001b.0005e65f.01d0", TABLE, 5L),
+                event(EventType.UPDATE, 1, "AAASmFAAMAAACtTAAA", "0x00001b.0005e660.01d0", TABLE, 1L),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e662.0010", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASmFAAMAAACtTAAB", "0x00001b.0005e662.00e0", TABLE, 2L), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e301.017c", TABLE, 1L),
+                event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e303.0094", TABLE, 2L),
+                event(EventType.XML_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e303.0094", TABLE, 3L),
+                event(EventType.XML_END, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e303.0094", TABLE, 4L),
+                event(EventType.UPDATE, 0, "AAASmFAAMAAACtTAAA", "0x00001b.0005e307.0184", TABLE, 5L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e647.01a4", TABLE, 3L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e64a.00e8", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e64a.00e8", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e64a.00e8", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e64a.00e8", TABLE, 1L),
+                event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e65c.00c0", TABLE, 4L),
+                event(EventType.XML_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e65c.00c0", TABLE, 1L),
+                event(EventType.XML_END, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e65c.00c0", TABLE, 1L),
+                event(EventType.UPDATE, 1, "AAASmFAAMAAACtTAAA", "0x00001b.0005e660.01d0", TABLE, 1L),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005e662.0010", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASmFAAMAAACtTAAB", "0x00001b.0005e662.00e0", TABLE, 2L), };
+        assertThat(changes(cache(events))).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2634")
+    public void testRestartOfAStatementUndoneByASavepointRollbackLeavesNothing() throws Exception {
+        // Captured from DBZ1960_13 on 23.26: the UPDATE of LOB0, EXT0 and XML0 after the savepoint was rolled back by Oracle
+        // and run again before the transaction rolled back to the savepoint. The undo reverts the second attempt, so the
+        // first attempt was dispatched with values that were never committed.
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004ad4a.0180", TABLE, 1L),
+                event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004ad4d.00fc", TABLE, 2L),
+                event(EventType.XML_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004ad4d.00fc", TABLE, 3L),
+                event(EventType.XML_END, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004ad4d.00fc", TABLE, 4L),
+                event(EventType.UPDATE, 0, "AAASW0AAAAAAAwOAAA", "0x000016.0004ad51.005c", TABLE, 5L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004ad55.0010", null, 1L),
+                event(EventType.INTERNAL, 0, "AAASW1AAAAAAAAAAAA", "0x000016.0004afad.01b8", null, 2L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004ad55.0010", TABLE, 3L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004afae.00c4", TABLE, 4L),
+                event(EventType.INTERNAL, 0, "AAASW7AAAAAAAAAAAA", "0x000016.0004b20e.01b4", null, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004afae.0174", TABLE, 2L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004afae.0174", TABLE, 2L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004ad55.0010", TABLE, 4L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b20f.01bc", TABLE, 5L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b210.007c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b210.007c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b210.007c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b210.007c", TABLE, 1L),
+                event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b221.0184", TABLE, 1L),
+                event(EventType.XML_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b221.0184", TABLE, 1L),
+                event(EventType.XML_END, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b221.0184", TABLE, 1L),
+                event(EventType.INTERNAL, 1, "AAASW7AAAAAAAAAAAA", "0x000016.0004b222.0074", null, 1L),
+                event(EventType.INTERNAL, 1, "AAASW1AAAAAAAAAAAA", "0x000016.0004b222.01dc", null, 1L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b224.0050", null, 1L),
+                event(EventType.INTERNAL, 0, "AAASW1AAAAAAAAAAAA", "0x000016.0004b225.01dc", null, 2L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b224.0050", TABLE, 3L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b226.00bc", TABLE, 4L),
+                event(EventType.INTERNAL, 0, "AAASW7AAAAAAAAAAAA", "0x000016.0004b22f.0190", null, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b226.016c", TABLE, 2L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b226.016c", TABLE, 2L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b224.0050", TABLE, 4L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b230.0198", TABLE, 5L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b231.0058", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b231.0058", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b231.0058", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b231.0058", TABLE, 1L),
+                event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b242.0160", TABLE, 1L),
+                event(EventType.XML_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b242.0160", TABLE, 1L),
+                event(EventType.XML_END, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b242.0160", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASW0AAAAAAAwOAAA", "0x000016.0004b243.0010", TABLE, 1L),
+                event(EventType.UPDATE, 1, "AAASW0AAAAAAAwOAAA", "0x000016.0004b245.0010", TABLE, 1L),
+                event(EventType.INTERNAL, 1, "AAASW7AAAAAAAAAAAA", "0x000016.0004b246.0074", null, 1L),
+                event(EventType.INTERNAL, 1, "AAASW1AAAAAAAAAAAA", "0x000016.0004b246.01dc", null, 1L),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b248.0010", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASW0AAAAAAAwOAAB", "0x000016.0004b248.00e4", TABLE, 2L), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004ad4a.0180", TABLE, 1L),
+                event(EventType.XML_BEGIN, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004ad4d.00fc", TABLE, 2L),
+                event(EventType.XML_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004ad4d.00fc", TABLE, 3L),
+                event(EventType.XML_END, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004ad4d.00fc", TABLE, 4L),
+                event(EventType.UPDATE, 0, "AAASW0AAAAAAAwOAAA", "0x000016.0004ad51.005c", TABLE, 5L),
+                event(EventType.UPDATE, 1, "AAASW0AAAAAAAwOAAA", "0x000016.0004b245.0010", TABLE, 1L),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x000016.0004b248.0010", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASW0AAAAAAAwOAAB", "0x000016.0004b248.00e4", TABLE, 2L), };
+        assertThat(changes(cache(events))).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2634")
+    public void testRestartEndingInTheUnnamedOperationIsSuppliedOnce() throws Exception {
+        // Captured from DBZ1960_29 on 19c: the committed UPDATE of EXT0 was rolled back by Oracle after its LOB writes, where
+        // the first attempt's LOB_TRIM is mined as the unnamed operation 118, and run again; the later UPDATE of STR0 is undone
+        // by the rollback to the savepoint.
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f36a.017c", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASmVAAMAAABtnAAA", "0x00001b.0005f36f.0010", TABLE, 2L),
+                event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f371.0010", TABLE, 1L),
+                event(EventType.INTERNAL, 0, "AAASmYAAAAAAAAAAAA", "0x00001b.0005f5bf.0098", null, 2L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f371.0010", TABLE, 3L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5c0.00cc", TABLE, 4L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5c1.015c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5c1.015c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5c1.015c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5c1.015c", TABLE, 1L),
+                event(EventType.ABANDONED_LOB_TRIM, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5d9.0010", null, 2L),
+                event(EventType.INTERNAL, 1, "AAASmYAAAAAAAAAAAA", "0x00001b.0005f5da.0074", null, 3L),
+                event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5db.0120", TABLE, 1L),
+                event(EventType.INTERNAL, 0, "AAASmYAAAAAAAAAAAA", "0x00001b.0005f5dd.0070", null, 2L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5db.0120", TABLE, 3L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.009c", TABLE, 4L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.014c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.014c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.014c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.014c", TABLE, 1L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.009c", TABLE, 2L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5f2.0100", TABLE, 3L),
+                event(EventType.INTERNAL, 0, "AAASmVAAMAAABtnAAA", "0x00001b.0005f5f2.0178", null, 4L),
+                event(EventType.UPDATE, 0, "AAASmVAAMAAABtnAAA", "0x00001b.0005f5f3.00e0", TABLE, 1L),
+                event(EventType.UPDATE, 1, "AAASmVAAMAAABtnAAA", "0x00001b.0005f5f4.0030", TABLE, 1L),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5f4.0124", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASmVAAMAAABtnAAB", "0x00001b.0005f5f4.01c8", TABLE, 2L), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f36a.017c", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASmVAAMAAABtnAAA", "0x00001b.0005f36f.0010", TABLE, 2L),
+                event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5db.0120", TABLE, 1L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5db.0120", TABLE, 3L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.014c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.014c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.014c", TABLE, 1L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.014c", TABLE, 1L),
+                event(EventType.UPDATE, 1, "AAASmVAAMAAABtnAAA", "0x00001b.0005f5f4.0030", TABLE, 1L),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5f4.0124", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASmVAAMAAABtnAAB", "0x00001b.0005f5f4.01c8", TABLE, 2L), };
+        assertThat(changes(cache(events))).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2634")
+    public void testRestartWithoutLobColumnsMinedHasNothingToLeaveOut() throws Exception {
+        // Captured from DBZ2666_1 on 19c with lob.enabled=false: the DBMS_LOB block after the savepoint was rolled back by
+        // Oracle and run again, but without LOB columns mined its attempts are only INTERNAL rows, which are never read.
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.000595ed.017c", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASkdAAMAAABE3AAA", "0x00001b.000595f2.0010", TABLE, 2L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.000595f4.0010", null, 1L),
+                event(EventType.INTERNAL, 0, "AAASkeAAAAAAAAAAAA", "0x00001b.00059843.004c", null, 2L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.00059843.0148", TABLE, 4L),
+                event(EventType.ABANDONED_LOB_TRIM, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.00059851.01c8", null, 2L),
+                event(EventType.INTERNAL, 1, "AAASkeAAAAAAAAAAAA", "0x00001b.00059853.003c", null, 3L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.00059854.00ec", null, 1L),
+                event(EventType.INTERNAL, 0, "AAASkeAAAAAAAAAAAA", "0x00001b.00059859.0050", null, 2L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005985a.0144", TABLE, 4L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005985a.0144", TABLE, 2L),
+                event(EventType.INTERNAL, 0, "AAASkdAAMAAABE3AAA", "0x00001b.00059867.0070", null, 4L),
+                event(EventType.UPDATE, 1, "AAASkdAAMAAABE3AAA", "0x00001b.0005986a.00c8", TABLE, 1L),
+                event(EventType.INTERNAL, 1, "AAASkeAAAAAAAAAAAA", "0x00001b.0005986b.01d0", null, 1L),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005986d.012c", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASkdAAMAAABE3AAB", "0x00001b.0005986d.01d0", TABLE, 2L), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.000595ed.017c", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASkdAAMAAABE3AAA", "0x00001b.000595f2.0010", TABLE, 2L),
+                event(EventType.UPDATE, 1, "AAASkdAAMAAABE3AAA", "0x00001b.0005986a.00c8", TABLE, 1L),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005986d.012c", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASkdAAMAAABE3AAB", "0x00001b.0005986d.01d0", TABLE, 2L), };
+        assertThat(changes(cache(events))).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2634")
+    public void testRestartWithAnUpdateHeadIsSuppliedOnceWithoutLobColumnsMined() throws Exception {
+        // The DBZ1960_29 capture as stored with lob.enabled=false: each attempt of the restarted UPDATE of EXT0 starts with
+        // the UPDATE with an empty row id that holds its inline values, which is the only change of the abandoned attempt.
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f36a.017c", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASmVAAMAAABtnAAA", "0x00001b.0005f36f.0010", TABLE, 2L),
+                event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f371.0010", TABLE, 1L),
+                event(EventType.INTERNAL, 0, "AAASmYAAAAAAAAAAAA", "0x00001b.0005f5bf.0098", null, 2L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5c0.00cc", TABLE, 4L),
+                event(EventType.ABANDONED_LOB_TRIM, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5d9.0010", null, 2L),
+                event(EventType.INTERNAL, 1, "AAASmYAAAAAAAAAAAA", "0x00001b.0005f5da.0074", null, 3L),
+                event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5db.0120", TABLE, 1L),
+                event(EventType.INTERNAL, 0, "AAASmYAAAAAAAAAAAA", "0x00001b.0005f5dd.0070", null, 2L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.009c", TABLE, 4L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5df.009c", TABLE, 2L),
+                event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5f2.0100", TABLE, 3L),
+                event(EventType.INTERNAL, 0, "AAASmVAAMAAABtnAAA", "0x00001b.0005f5f2.0178", null, 4L),
+                event(EventType.UPDATE, 0, "AAASmVAAMAAABtnAAA", "0x00001b.0005f5f3.00e0", TABLE, 1L),
+                event(EventType.UPDATE, 1, "AAASmVAAMAAABtnAAA", "0x00001b.0005f5f4.0030", TABLE, 1L),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5f4.0124", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASmVAAMAAABtnAAB", "0x00001b.0005f5f4.01c8", TABLE, 2L), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f36a.017c", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASmVAAMAAABtnAAA", "0x00001b.0005f36f.0010", TABLE, 2L),
+                event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5db.0120", TABLE, 1L),
+                event(EventType.UPDATE, 1, "AAASmVAAMAAABtnAAA", "0x00001b.0005f5f4.0030", TABLE, 1L),
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "0x00001b.0005f5f4.0124", TABLE, 1L),
+                event(EventType.UPDATE, 0, "AAASmVAAMAAABtnAAB", "0x00001b.0005f5f4.01c8", TABLE, 2L), };
+        assertThat(changes(cache(events))).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2634")
+    public void testAbandonedAttemptWithoutItsReExecutionIsKept() throws Exception {
+        // The run of INTERNAL rows with the undo flag closes an unfinished LOB statement, but what follows is not a repeat
+        // of it, so nothing is left out
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "1", TABLE, 1L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "2", TABLE, 3L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "3", TABLE, 1L),
+                event(EventType.INTERNAL, 1, "AAASmYAAAAAAAAAAAA", "4", null, 3L),
+                event(EventType.INSERT, 0, "AAASmVAAMAAABtnAAB", "5", TABLE, 1L), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "1", TABLE, 1L),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "2", TABLE, 3L),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "3", TABLE, 1L),
+                event(EventType.INSERT, 0, "AAASmVAAMAAABtnAAB", "5", TABLE, 1L), };
+        assertThat(changes(cache(events))).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("is not followed by its re-execution")).isTrue();
     }
 
     // Supported without INTERNAL
@@ -1825,6 +2101,16 @@ public abstract class AbstractPartialRollbackFilterTest {
         List<LogMinerEvent> result = new ArrayList<>(transaction.getNumberOfEvents());
         cache.forEachEventFiltered(transaction, PartialRollbackFilter.forTransaction(cache, transaction, isLobMined(cache, transaction)), result::add);
         return result.toArray(new LogMinerEvent[result.size()]);
+    }
+
+    /**
+     * @return the events that carry changes, without the {@code INTERNAL} rows and the unnamed operation 118, which are
+     *         never dispatched
+     */
+    private static LogMinerEvent[] changes(LogMinerEvent[] events) {
+        return Arrays.stream(events)
+                .filter(event -> event.getEventType() != EventType.INTERNAL && event.getEventType() != EventType.ABANDONED_LOB_TRIM)
+                .toArray(LogMinerEvent[]::new);
     }
 
     /**
