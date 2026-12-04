@@ -17,6 +17,7 @@ import io.debezium.util.Interner;
 final class OracleColumnEditorImpl extends ColumnEditorImpl implements OracleColumnEditor {
 
     private int octetLength = Column.UNSET_INT_VALUE;
+    private int segmentColumnId = Column.UNSET_INT_VALUE;
 
     @Override
     public int octetLength() {
@@ -26,6 +27,17 @@ final class OracleColumnEditorImpl extends ColumnEditorImpl implements OracleCol
     @Override
     public OracleColumnEditor octetLength(int octetLength) {
         this.octetLength = octetLength;
+        return this;
+    }
+
+    @Override
+    public int segmentColumnId() {
+        return segmentColumnId;
+    }
+
+    @Override
+    public OracleColumnEditor segmentColumnId(int segmentColumnId) {
+        this.segmentColumnId = segmentColumnId;
         return this;
     }
 
