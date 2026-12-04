@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Decimal;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaAndValue;
@@ -75,6 +76,7 @@ import io.debezium.common.annotation.Incubating;
  */
 @Incubating
 @ThreadSafe
+@SuppressKafkaInternalApiUsage("JsonConverter cannot be inlined, remove once public")
 public final class ConnectValueSerde {
 
     // ASCII "DBZ": marks the bytes as Debezium-serialized, e.g. when inspecting a shared store.

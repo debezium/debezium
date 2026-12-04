@@ -27,6 +27,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.file.FileStreamSourceConnector;
@@ -72,6 +73,7 @@ import ch.qos.logback.classic.Level;
  *
  * @author vjuranek
  */
+@SuppressKafkaInternalApiUsage("FileStreamSourceConnector cannot be inlined, tests need a real source")
 public class AsyncEmbeddedEngineTest {
     private static final Logger LOGGER = LoggerFactory.getLogger(AsyncEmbeddedEngineTest.class);
 

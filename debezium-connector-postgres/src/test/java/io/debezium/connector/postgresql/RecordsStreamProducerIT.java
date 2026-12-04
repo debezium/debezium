@@ -55,6 +55,7 @@ import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
 import org.apache.commons.lang3.RandomStringUtils;
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Decimal;
 import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Schema;
@@ -133,6 +134,7 @@ import io.debezium.util.Testing;
  *
  * @author Horia Chiorean (hchiorea@redhat.com)
  */
+@SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
 public class RecordsStreamProducerIT extends AbstractRecordsProducerTest {
 
     private TestConsumer consumer;

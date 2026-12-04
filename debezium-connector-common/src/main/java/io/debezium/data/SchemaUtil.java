@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Schema.Type;
@@ -35,6 +36,7 @@ import com.fasterxml.jackson.core.io.JsonStringEncoder;
  *
  * @author Randall Hauch
  */
+@SuppressKafkaInternalApiUsage("SchemaUtil can be inlined")
 public class SchemaUtil {
 
     private SchemaUtil() {
