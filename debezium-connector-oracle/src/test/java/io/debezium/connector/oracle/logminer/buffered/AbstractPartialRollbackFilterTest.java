@@ -808,6 +808,49 @@ public abstract class AbstractPartialRollbackFilterTest {
         assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
     }
 
+    @Test
+    @FixFor({ "debezium/dbz#2666", "debezium/dbz#2634" })
+    public void testBookkeepingInternalEventsAreIgnoredByAnUndo() throws Exception {
+        // Every INTERNAL row is mined, so the rows the query used to leave out follow the INTERNAL row that completes
+        // the rolled-back insert and precede its undo: an undo of an internal operation, one without a row location,
+        // the final row of a statement with a sequence of one, and the unnamed operation 118
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
+                event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "2", null),
+                event(EventType.INTERNAL, 1, "BBBBBBBBBBBBBBBBBB", "3", null),
+                event(EventType.INTERNAL, 0, "CCCCCCAAAAAAAAAAAA", "4", null),
+                event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "5", null, 1L),
+                event(EventType.ABANDONED_LOB_TRIM, 0, "BBBBBBBBBBBBBBBBBB", "6", null),
+                event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "7"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "7"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2634")
+    public void testInternalEventWithTheUndoFlagIsNotAnUndo() throws Exception {
+        // CREATE TABLE DBZ1960_01(ID NUMERIC(9,0) PRIMARY KEY, STR0 VARCHAR(50));
+        // SAVEPOINT s1;
+        // INSERT INTO DBZ1960_01 (ID, STR0) VALUES (1, 'STR0-1-0');
+        // ROLLBACK TO SAVEPOINT s1;
+        // Version: 19c, with every INTERNAL row mined: the undo of the insert starts with an INTERNAL row with the undo
+        // flag on another object, which marks nothing as undone
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INTERNAL, 1, "CCCCCCAAAAAAAAAAAA", "2", null),
+                event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.DELETE, 1, "BBBBBBBBBBBBBBBBBB", "3"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
+    }
+
     // Supported without INTERNAL
 
     @Test
@@ -1745,7 +1788,8 @@ public abstract class AbstractPartialRollbackFilterTest {
     }
 
     private LogMinerEvent event(EventType eventType, int rollback, String rowId, String rsId, TableId tableId) {
-        return event(eventType, rollback, rowId, rsId, tableId, 1L);
+        // An INTERNAL row that an undo reads has a sequence above one; one with a sequence of one is bookkeeping
+        return event(eventType, rollback, rowId, rsId, tableId, eventType == EventType.INTERNAL ? 2L : 1L);
     }
 
     private LogMinerEvent event(EventType eventType, int rollback, String rowId, String rsId, long transactionSequence) {

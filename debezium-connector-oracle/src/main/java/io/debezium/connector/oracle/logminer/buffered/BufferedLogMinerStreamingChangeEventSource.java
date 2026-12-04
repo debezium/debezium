@@ -396,9 +396,9 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     }
 
     /**
-     * Stores an {@code INTERNAL} row with its transaction. The row is never dispatched: when the transaction commits,
-     * {@link PartialRollbackFilter} decides which of these rows an undo reads, so nothing is judged here. A row of a
-     * transaction the buffer does not hold is dropped, and no transaction is created for one.
+     * Stores an {@code INTERNAL} row, or an unnamed operation 118, with its transaction. The row is never dispatched:
+     * when the transaction commits, {@link PartialRollbackFilter} decides which of these rows an undo reads, so nothing
+     * is judged here. A row of a transaction the buffer does not hold is dropped, and no transaction is created for one.
      */
     @Override
     protected void handleInternalEvent(LogMinerEventRow event) throws InterruptedException {
@@ -1331,7 +1331,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             getMetrics().setBufferedEventCount(getTransactionCache().getTransactionEvents());
         }
 
-        if (event.isRollbackFlag()) {
+        // An INTERNAL row with the undo flag is bookkeeping, not an undo of a stored change
+        if (event.isRollbackFlag() && event.getEventType() != EventType.INTERNAL) {
             getMetrics().increasePartialRollbackCount();
             getBatchMetrics().partialRollbackObserved();
 

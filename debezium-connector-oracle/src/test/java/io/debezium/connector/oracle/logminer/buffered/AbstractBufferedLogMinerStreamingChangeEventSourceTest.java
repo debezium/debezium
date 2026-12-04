@@ -1410,6 +1410,27 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
+    @FixFor("debezium/dbz#2634")
+    public void testUnnamedOperationAndInternalEventWithTheUndoFlagAreStoredButNotCountedAsUndos() throws Exception {
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
+        try (var source = getChangeEventSource(config)) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getUpdateLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAA", "'update'"));
+
+            final LogMinerEventRow unnamed = getInternalLogMinerEventRow(3, TRANSACTION_ID_1, "AAASmYAAMAAAB0HAAA", null);
+            Mockito.when(unnamed.getEventType()).thenReturn(EventType.ABANDONED_LOB_TRIM);
+            source.processEvent(unnamed);
+
+            final LogMinerEventRow undoFlag = getInternalLogMinerEventRow(4, TRANSACTION_ID_1, "AAASmYAAAAAAAAAAAA", null);
+            Mockito.when(undoFlag.isRollbackFlag()).thenReturn(true);
+            source.processEvent(undoFlag);
+
+            assertTransactionEvents(source.getTransactionCache(), 3);
+            assertThat(metrics.getNumberOfPartialRollbackCount()).isZero();
+        }
+    }
+
+    @Test
     @FixFor("debezium/dbz#2666")
     public void testInternalEventIsNotStoredForATransactionNotInTheBuffer() throws Exception {
         final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
