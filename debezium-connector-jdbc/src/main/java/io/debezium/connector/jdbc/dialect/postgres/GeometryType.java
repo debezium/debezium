@@ -22,6 +22,7 @@ import io.debezium.data.geometry.Geometry;
 import io.debezium.sink.SinkConnectorConfig;
 import io.debezium.sink.column.ColumnDescriptor;
 import io.debezium.sink.valuebinding.ValueBindDescriptor;
+import io.debezium.spatial.GeometryBytes;
 import io.debezium.spatial.WkbReader;
 
 public class GeometryType extends AbstractGeometryType {
@@ -77,7 +78,10 @@ public class GeometryType extends AbstractGeometryType {
             }
             return List.of(new ValueBindDescriptor(index, reconstructNativeText(nativeType.get(), requireStruct(value))));
         }
-        return super.bind(index, schema, value);
+        // PostgreSQL binds empty collections as-is, so skip the empty-collection check,
+        // whose WKB traversal rejects curve and polyhedral types
+        final GeometryBytes geometry = getGeometry(value);
+        return geometry == null ? getNullGeometryBinding(index) : getGeometryBinding(index, geometry);
     }
 
     /**
