@@ -1189,6 +1189,14 @@ If Oracle LogMiner successfully reconstructs the SQL, {prodname} processes the e
 If the connector detects that Oracle LogMiner could not reconstruct the SQL, the connector attempts to reconstruct the SQL directly by using the schema history for that table object.
 The connector reports a failure only if both Oracle LogMiner and the connector are unable to reconstruct the SQL.
 
+When Oracle LogMiner cannot reconstruct the SQL, it names the columns of the row by their position in the row data, for example `COL 3`, rather than by their names.
+That position is not always the position of the column in the table.
+A column that is made invisible and then visible again keeps its original position, and when you add a column with a default value to a table that already contains rows, Oracle adds a hidden column with a position of its own.
+To map these columns correctly, the connector records the row data position of each column, which Oracle reports as `SEGMENT_COLUMN_ID` in `ALL_TAB_COLS`, when it reads the structure of the tables during a schema snapshot.
+While streaming, the connector keeps the positions current by mining the changes that schema changes make to the `SYS.COL$` data dictionary table, which does not require any additional database privileges.
+For a table whose schema history was written by an earlier version of the connector, the connector maps the columns by their order in the table until a schema snapshot, for example one taken with the `recovery` snapshot mode, records their positions.
+The XStream and OpenLogReplicator adapters cannot keep the positions current, so they clear them when they start streaming.
+
 [IMPORTANT]
 ====
 You cannot use the `hybrid` mining strategy if the xref:oracle-property-lob-enabled[`lob.enabled`] property is set to `true`.

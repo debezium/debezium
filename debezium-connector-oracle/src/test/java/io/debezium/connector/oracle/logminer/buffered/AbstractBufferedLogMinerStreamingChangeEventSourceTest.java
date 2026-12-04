@@ -33,6 +33,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -70,7 +72,10 @@ import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
 import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.connector.oracle.logminer.parser.DmlParserException;
+import io.debezium.connector.oracle.relational.OracleColumn;
 import io.debezium.connector.oracle.relational.OracleRelationalMetadataFactory;
+import io.debezium.connector.oracle.relational.OracleTable;
+import io.debezium.connector.oracle.relational.SegmentColumnIds;
 import io.debezium.connector.oracle.util.TestHelper;
 import io.debezium.data.Envelope.Operation;
 import io.debezium.doc.FixFor;
@@ -79,6 +84,8 @@ import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.pipeline.DataChangeEvent;
 import io.debezium.pipeline.EventDispatcher;
 import io.debezium.pipeline.source.spi.ChangeEventSource.ChangeEventSourceContext;
+import io.debezium.pipeline.spi.SchemaChangeEventEmitter;
+import io.debezium.relational.Attribute;
 import io.debezium.relational.CustomConverterRegistry;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
@@ -2021,6 +2028,85 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         }
     }
 
+    @Test
+    @FixFor({ "debezium/dbz#1283", "debezium/dbz#1348" })
+    public void testSchemaChangeKeepsColumnPositionsFromColumnDictionaryChanges() throws Exception {
+        final TableId tableId = TableId.parse("ORCLPDB1.DEBEZIUM.TEST_TABLE");
+        schema.refresh(withObjectId(SegmentColumnIds.apply(schema.tableFor(tableId), Map.of("ID", 1, "DATA", 2)), 12345L));
+        applySchemaChangesOfDispatcher();
+
+        try (var source = getChangeEventSourceRecordingSchemaChanges()) {
+            source.processEvent(getStartLogMinerEventRow(100, TRANSACTION_ID_1));
+            source.processEvent(getDdlLogMinerEventRow(101, TRANSACTION_ID_1));
+            // Oracle records the dictionary change of an added column after the DDL
+            source.processEvent(getColumnDictionaryLogMinerEventRow(102, TRANSACTION_ID_1, EventType.INSERT,
+                    "insert into \"SYS\".\"COL$\"(\"OBJ#\",\"COL#\",\"SEGCOL#\",\"NAME\") values ('12345','3','3','DATA2');"));
+            source.processEvent(getCommitLogMinerEventRow(103, TRANSACTION_ID_1, 1));
+
+            final OracleTable table = (OracleTable) schema.tableFor(tableId);
+            assertThat(table.hasSegmentColumnIds()).isTrue();
+            assertThat(table.columnWithName("DATA2").unwrap(OracleColumn.class).segmentColumnId()).isEqualTo(3);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#1283")
+    public void testColumnPositionsAreClearedWhenChangedWithoutSchemaChange() throws Exception {
+        final TableId tableId = TableId.parse("ORCLPDB1.DEBEZIUM.TEST_TABLE");
+        schema.refresh(withObjectId(SegmentColumnIds.apply(schema.tableFor(tableId), Map.of("ID", 1, "SYS_C00002_X$", 2, "DATA", 3)), 12345L));
+
+        try (var source = getChangeEventSourceRecordingSchemaChanges()) {
+            // The DDL that dropped the unused column was made by a user whose schema changes are excluded
+            source.processEvent(getStartLogMinerEventRow(100, TRANSACTION_ID_1));
+            source.processEvent(getColumnDictionaryLogMinerEventRow(101, TRANSACTION_ID_1, EventType.UPDATE,
+                    "update \"SYS\".\"COL$\" set \"SEGCOL#\" = '2' where \"OBJ#\" = '12345' and \"SEGCOL#\" = '3' and \"INTCOL#\" = '3';"));
+            source.processEvent(getCommitLogMinerEventRow(102, TRANSACTION_ID_1, 1));
+
+            assertThat(SegmentColumnIds.hasAny(schema.tableFor(tableId))).isFalse();
+        }
+    }
+
+    private BufferedStreamingChangeEventSource getChangeEventSourceRecordingSchemaChanges() throws Exception {
+        // A schema change event is built from the partition and the offsets
+        Mockito.when(offsetContext.getOffset()).thenReturn(Map.of());
+        Mockito.when(offsetContext.getSourceInfo()).thenReturn(new Struct(SchemaBuilder.struct().build()));
+        final BufferedStreamingChangeEventSource source = getChangeEventSource(getConfig().build());
+        source.setPartition(new OraclePartition(TestHelper.SERVER_NAME, TestHelper.getDatabaseName()));
+        return source;
+    }
+
+    private void applySchemaChangesOfDispatcher() throws Exception {
+        Mockito.doAnswer(invocation -> {
+            final SchemaChangeEventEmitter emitter = invocation.getArgument(3);
+            emitter.emitSchemaChangeEvent(event -> event.getTableChanges().forEach(change -> schema.refresh(change.getTable())));
+            return null;
+        }).when(dispatcher).dispatchSchemaChangeEvent(any(), any(), any(), any());
+    }
+
+    private static Table withObjectId(Table table, long objectId) {
+        return table.edit()
+                .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create())
+                .create();
+    }
+
+    private LogMinerEventRow getColumnDictionaryLogMinerEventRow(long scn, String transactionId, EventType eventType, String redoSql) {
+        final LogMinerEventRow row = mockLogMinerEventRow();
+        Mockito.when(row.getEventType()).thenReturn(eventType);
+        Mockito.when(row.getTransactionId()).thenReturn(transactionId);
+        Mockito.when(row.getScn()).thenReturn(Scn.valueOf(scn));
+        Mockito.when(row.getChangeTime()).thenReturn(Instant.now());
+        Mockito.when(row.getThread()).thenReturn(1);
+        Mockito.when(row.getRowId()).thenReturn("AAAAAAAAAAAAAAAAAC");
+        Mockito.when(row.getTableName()).thenReturn("COL$");
+        Mockito.when(row.getTableId()).thenReturn(TableId.parse("ORCLPDB1.SYS.COL$"));
+        Mockito.when(row.getTablespaceName()).thenReturn("SYS");
+        Mockito.when(row.getRedoSql()).thenReturn(redoSql);
+        Mockito.when(row.getObjectId()).thenReturn(21L);
+        Mockito.when(row.getRsId()).thenReturn("A.B.D");
+        Mockito.when(row.getUserName()).thenReturn(TestHelper.SCHEMA_USER);
+        return row;
+    }
+
     private void assertSchemaChangeIsAppliedOnceWhenRereadAfterAnotherTransactionEnds(boolean rollback) throws Exception {
         try (var source = getChangeEventSource(getConfig().build())) {
             source.processEvent(getStartLogMinerEventRow(100, TRANSACTION_ID_1));
@@ -2617,6 +2703,12 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         public boolean isMiningPassIncomplete() {
             // Necessary for assertions only
             return super.isMiningPassIncomplete();
+        }
+
+        public void setPartition(OraclePartition partition) throws Exception {
+            var field = AbstractLogMinerStreamingChangeEventSource.class.getDeclaredField("partition");
+            field.setAccessible(true);
+            field.set(this, partition);
         }
 
         public void setCurrentRedoThreadState(RedoThreadState state) throws Exception {

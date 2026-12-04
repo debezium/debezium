@@ -6,6 +6,7 @@
 package io.debezium.connector.oracle;
 
 import java.nio.ByteBuffer;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -163,6 +164,7 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
         for (TableId tableId : new ArrayList<>(tables().tableIds())) {
             final Table table = tables().forTable(tableId);
             if (table != null && SegmentColumnIds.hasAny(table)) {
+                offsetContext.tableEvent(tableId, Instant.now());
                 applySchemaChange(SchemaChangeEvent.ofAlter(partition, offsetContext, tableId.catalog(), tableId.schema(), null,
                         SegmentColumnIds.clear(table)));
                 cleared++;
@@ -170,6 +172,25 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
         }
         if (cleared > 0) {
             LOGGER.info("Cleared the column positions of {} table(s), which this adapter does not keep current.", cleared);
+        }
+    }
+
+    /**
+     * Clears the row data positions of a table, see {@link SegmentColumnIds}, and records that in the schema history
+     * without a schema change event, for a change of the positions that no schema change of the table came with.
+     *
+     * @param partition the partition, should not be {@code null}
+     * @param offsetContext the offset the history record is written at, should not be {@code null}
+     * @param tableId the table, should not be {@code null}
+     */
+    public void clearSegmentColumnIds(OraclePartition partition, OracleOffsetContext offsetContext, TableId tableId) {
+        final Table table = tables().forTable(tableId);
+        if (table != null && SegmentColumnIds.hasAny(table)) {
+            LOGGER.warn("The column positions of table '{}' changed without a schema change the connector applied, so they are "
+                    + "cleared and LogMiner rows that it cannot describe are mapped to the table's columns by their order.", tableId);
+            offsetContext.tableEvent(tableId, Instant.now());
+            applySchemaChange(SchemaChangeEvent.ofAlter(partition, offsetContext, tableId.catalog(), tableId.schema(), null,
+                    SegmentColumnIds.clear(table)));
         }
     }
 
