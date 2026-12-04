@@ -1368,7 +1368,7 @@ For example, the following illustrates what an embedded configuration would look
 ----
 <local-cache name="transactions">
   <persistence passivation="false">
-    <file-store read-only="false" preload="true" shared="false">
+    <file-store read-only="false" preload="false" shared="false">
       <data path="./data"/>
       <index path="./index"/>
     </file-store>
@@ -1380,6 +1380,7 @@ Looking at the configuration in-depth, the cache is configured to be persistent.
 The connector does not reuse the buffer across restarts.
 When it starts, it clears whatever a previous run left in the caches, and mines the in-progress transactions again from its offsets.
 Which rows the buffer stores depends on the connector configuration, for example the table include list, so a buffer written by a previous run cannot be safely reused.
+For this reason, the connector turns off `preload` for the embedded caches, since preloading would only read entries that are about to be removed.
 Additionally, the location where the cache is kept is defined by the `path` attribute and this should be a shared location accessible all possible runtime environments.
 
 [IMPORTANT]

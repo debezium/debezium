@@ -151,7 +151,12 @@ public class EmbeddedInfinispanCacheProvider extends AbstractCacheProvider<Infin
                     "' contained no valid cache configuration. Please check your connector configuration");
         }
         else {
-            return builders.values().iterator().next().build();
+            // The connector clears the buffer a previous run left when it starts, so preloading it only reads
+            // entries that are about to be removed; and an entry written by an earlier version in a format this
+            // version no longer reads would fail the start of the cache before the buffer could be cleared
+            final ConfigurationBuilder builder = builders.values().iterator().next();
+            builder.persistence().stores().forEach(store -> store.preload(false));
+            return builder.build();
         }
     }
 }
