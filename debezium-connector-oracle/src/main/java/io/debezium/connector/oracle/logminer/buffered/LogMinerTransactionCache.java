@@ -218,24 +218,6 @@ public interface LogMinerTransactionCache {
     boolean isAbandoned(String transactionId);
 
     /**
-     * Records the given event as the most recently enqueued event for the specified transaction.
-     *
-     * @param transactionId the transaction identifier, should not be {@code null}
-     * @param event the event to track, should not be {@code null}
-     * @return the previously tracked event for the transaction, or {@code null} if there was none
-     */
-    LogMinerEvent putLastEnqueuedEvent(String transactionId, LogMinerEvent event);
-
-    /**
-     * Removes the tracked last enqueued event for the specified transaction. This should be done
-     * whenever the transaction is removed from the cache, e.g. on commit, rollback, or abandonment.
-     *
-     * @param transactionId the transaction identifier, should not be {@code null}
-     * @return the removed event, or {@code null} if none was tracked
-     */
-    LogMinerEvent removeLastEnqueuedEvent(String transactionId);
-
-    /**
      * Clears the contents of the cache.
      */
     void clear();
@@ -284,8 +266,8 @@ public interface LogMinerTransactionCache {
     /**
      * Ends a mining pass that failed part-way, for example with {@code ORA-00310}, so that mining the same range again
      * rebuilds the transactions that are still in progress without duplicates. A transaction the pass added is removed
-     * with its events. Every other transaction drops the events the pass added, its event counter returns to its value
-     * at the start of the pass, and the event last enqueued for it is restored.
+     * with its events. Every other transaction drops the events the pass added, and its event counter returns to its value
+     * at the start of the pass.
      * <p>
      * A transaction that the pass committed, rolled back or abandoned is left as it is, as are the processed and
      * abandoned transactions: the pass observed how those transactions ended, which mining the range again recognizes.

@@ -53,7 +53,6 @@ import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
 import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.connector.oracle.logminer.events.RedoSqlDmlEvent;
-import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 import io.debezium.connector.oracle.logminer.events.TruncateEvent;
 import io.debezium.connector.oracle.logminer.logwriter.LogWriterFlushStrategy;
 import io.debezium.data.Envelope;
@@ -396,31 +395,15 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         return false;
     }
 
+    /**
+     * Stores an {@code INTERNAL} row with its transaction. The row is never dispatched: when the transaction commits,
+     * {@link PartialRollbackFilter} decides which of these rows an undo reads, so nothing is judged here. A row of a
+     * transaction the buffer does not hold is dropped, and no transaction is created for one.
+     */
     @Override
     protected void handleInternalEvent(LogMinerEventRow event) throws InterruptedException {
-        final LogMinerEvent lastEvent = getTransactionCache().removeLastEnqueuedEvent(event.getTransactionId());
-        if (lastEvent == null) {
-            return;
-        }
-
-        if (lastEvent.getRowId().equals(RowIdCodec.EMPTY_ROW_ID)) {
+        if (getConfig().isLogMiningIncludeInternalEvents() && getTransactionCache().containsTransaction(event.getTransactionId())) {
             enqueueEvent(event, new LogMinerRedoEvent(event));
-        }
-        else if (lastEvent.getRowId().equals(RowIdCodec.encode(event.getRowId()))) {
-            if (getConfig().isLobEnabled()) {
-                if (lastEvent.getEventType() == EventType.SELECT_LOB_LOCATOR
-                        || lastEvent.getEventType() == EventType.LOB_WRITE
-                        || lastEvent.getEventType() == EventType.LOB_TRIM
-                        || lastEvent.getEventType() == EventType.LOB_ERASE) {
-                    enqueueEvent(event, new LogMinerRedoEvent(event));
-                }
-            }
-            else {
-                if (lastEvent.getEventType() == EventType.INTERNAL
-                        || lastEvent.getEventType() == EventType.UPDATE) {
-                    enqueueEvent(event, new LogMinerRedoEvent(event));
-                }
-            }
         }
     }
 
@@ -666,28 +649,29 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             try (StatementGroupCommitConsumer commitConsumer = new StatementGroupCommitConsumer(delegate,
                     SequenceSource.DISPATCH_ORDER, getConfig(), getSchema(),
                     (table, column, event) -> reselectLobValue(table, column, event, commitScn))) {
-                getTransactionCache().forEachEventFiltered(transaction, PartialRollbackFilter.forTransaction(getTransactionCache(), transaction), event -> {
-                    if (!getContext().isRunning()) {
-                        return false;
-                    }
-                    if (event.getEventType() == EventType.INTERNAL || event.isRollbackFlag()) {
-                        return true;
-                    }
-                    if (isStoredSchemaChange(event)) {
-                        // Events held for grouping are dispatched first, and the schema change has its own place in
-                        // the transaction, so that a resumed transaction skips it like any other event, and the
-                        // rows after it are parsed with the changed schema
-                        LOGGER.trace("Dispatching event {}", event.getEventType());
-                        commitConsumer.acceptBarrier(event, transactionId);
-                    }
-                    else {
-                        resolveAtCommit((LogMinerRedoEvent) event, transactionId, resolved -> {
-                            LOGGER.trace("Dispatching event {}", resolved.getEventType());
-                            commitConsumer.accept(resolved, transactionId);
+                getTransactionCache().forEachEventFiltered(transaction,
+                        PartialRollbackFilter.forTransaction(getTransactionCache(), transaction, getConfig().isLobEnabled()), event -> {
+                            if (!getContext().isRunning()) {
+                                return false;
+                            }
+                            if (event.getEventType() == EventType.INTERNAL || event.isRollbackFlag()) {
+                                return true;
+                            }
+                            if (isStoredSchemaChange(event)) {
+                                // Events held for grouping are dispatched first, and the schema change has its own place in
+                                // the transaction, so that a resumed transaction skips it like any other event, and the
+                                // rows after it are parsed with the changed schema
+                                LOGGER.trace("Dispatching event {}", event.getEventType());
+                                commitConsumer.acceptBarrier(event, transactionId);
+                            }
+                            else {
+                                resolveAtCommit((LogMinerRedoEvent) event, transactionId, resolved -> {
+                                    LOGGER.trace("Dispatching event {}", resolved.getEventType());
+                                    commitConsumer.accept(resolved, transactionId);
+                                });
+                            }
+                            return true;
                         });
-                    }
-                    return true;
-                });
             }
 
             if (!getContext().isRunning()) {
@@ -897,7 +881,6 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         final Transaction transaction = getTransactionCache().getTransaction(transactionId);
         if (transaction != null) {
             LOGGER.debug("Skipping GoldenGate replication marker for transaction {} with SCN {}", transactionId, event.getScn());
-            getTransactionCache().removeLastEnqueuedEvent(transaction.getTransactionId());
             getTransactionCache().removeTransactionEvents(transaction);
             getTransactionCache().removeTransaction(transaction);
         }
@@ -1162,7 +1145,6 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         else {
             getTransactionCache().removeAbandonedTransaction(transaction.getTransactionId());
         }
-        getTransactionCache().removeLastEnqueuedEvent(transaction.getTransactionId());
         getTransactionCache().removeTransactionEvents(transaction);
     }
 
@@ -1275,7 +1257,6 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         if (rollbackEvent) {
             final Transaction transaction = getTransactionCache().getTransaction(transactionId);
             if (transaction != null) {
-                getTransactionCache().removeLastEnqueuedEvent(transaction.getTransactionId());
                 getTransactionCache().removeTransactionEvents(transaction);
                 getTransactionCache().removeTransaction(transaction);
             }
@@ -1338,15 +1319,6 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
                 getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());
             }
-        }
-
-        if (getConfig().isLogMiningIncludeInternalEvents()) {
-            // Key by the resolved transaction's id rather than the event row's. When the undo above was matched
-            // by the transaction prefix, the row carries the unresolved "ffffffff" id while the transaction it
-            // was attributed to carries its real id. Every removal from this map is keyed by the real id, so an
-            // entry stored under the row's id would never be removed and would be retained for the life of the
-            // task.
-            getTransactionCache().putLastEnqueuedEvent(transaction.getTransactionId(), new LogMinerEvent(event));
         }
 
         final int eventId = transaction.getNextEventId();
