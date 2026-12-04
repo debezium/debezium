@@ -31,8 +31,8 @@ import io.debezium.relational.TableId;
  * and they are what {@link PartialRollbackFilter} reads. Everything else the event carries, which is mostly its
  * redo SQL, is encoded by {@link OraclePayloadCodec} into the payload.
  * <p>
- * Positions are only ever appended, so an event's position never changes. The arrays double until a growth step
- * reaches the configured cap and grow by the cap from then on.
+ * Positions are appended, and a truncation only drops the latest ones, so an event's position never changes. The
+ * arrays double until a growth step reaches the configured cap and grow by the cap from then on.
  *
  * @author Chris Cranford
  */
@@ -115,6 +115,19 @@ public final class OracleEventFormat implements EventFormat<LogMinerRedoEvent> {
     public LogMinerRedoEvent read(int position, byte[] payload, int offset, int length) {
         return OraclePayloadCodec.decode(payload, offset, length, eventType(position), isRollback(position), scn(position), tableId(position),
                 rowId(position), rsId(position), changeTime[position], sequence[position]);
+    }
+
+    @Override
+    public void truncateTo(int newCount) {
+        if (newCount >= count) {
+            return;
+        }
+
+        // The trailing slots of the arrays are overwritten by the next appends
+        count = newCount;
+        if (unpackedRsIds != null) {
+            unpackedRsIds.keySet().removeIf(id -> id >= newCount);
+        }
     }
 
     /**

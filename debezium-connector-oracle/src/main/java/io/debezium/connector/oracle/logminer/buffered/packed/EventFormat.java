@@ -11,7 +11,8 @@ package io.debezium.connector.oracle.logminer.buffered.packed;
  * typically in primitive arrays, and encodes everything else the event carries into a payload, which the
  * packed transaction writes into its chunks.
  * <p>
- * Positions are assigned in append order starting at {@code 0}, and an event's position never changes.
+ * Positions are assigned in append order starting at {@code 0}, and an event's position never changes; a
+ * {@link #truncateTo truncation} only drops the latest positions, which are then assigned again.
  *
  * @param <E> the event type
  *
@@ -42,4 +43,11 @@ public interface EventFormat<E> {
      * @return the event, never {@code null}
      */
     E read(int position, byte[] payload, int offset, int length);
+
+    /**
+     * Drops every position from {@code count} on, so that the next {@link #append} is given position {@code count}.
+     *
+     * @param count the number of positions to keep, not more than the number of positions
+     */
+    void truncateTo(int count);
 }

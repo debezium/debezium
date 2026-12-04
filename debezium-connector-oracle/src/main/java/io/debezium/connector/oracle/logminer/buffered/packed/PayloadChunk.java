@@ -17,6 +17,9 @@ import io.debezium.DebeziumException;
  * fits, the transaction seals it and starts another. Sealing hands the bytes in use to the {@link ChunkStore},
  * as the {@link ChunkCompressor} returns them, and drops the chunk's own buffer, so a sealed chunk costs only
  * what the store keeps until it is read at commit.
+ * <p>
+ * A truncation of the transaction can cut into a chunk, which then drops its bytes past the cut and is open
+ * again, read back from the store first when it was sealed.
  *
  * @author Chris Cranford
  */
@@ -96,6 +99,22 @@ final class PayloadChunk {
                     "Its events cannot be read, so make sure that the cache that stores the buffer does not evict or expire entries.");
         }
         return compressor.decompress(stored, length);
+    }
+
+    /**
+     * Drops the bytes from {@code newLength} on, so that the next append writes there. A sealed chunk is read back
+     * from the store, decompressed if needed, and removed from the store, since it is open again; it keeps its key,
+     * so sealing it again stores it under the same key.
+     *
+     * @param newLength the number of bytes to keep, not more than {@link #length()}
+     */
+    void resetTo(int newLength) {
+        if (sealed) {
+            data = open();
+            store.remove(key);
+            sealed = false;
+        }
+        length = newLength;
     }
 
     /**

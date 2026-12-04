@@ -18,8 +18,9 @@ import java.util.function.IntPredicate;
  * arrays, indexed by the event's position, say where each event's payload lies. The last chunk stays open on
  * the heap, and every sealed chunk is kept by the {@link ChunkStore}.
  * <p>
- * Events are only ever appended, so a position never changes, and {@link #forEach} rebuilds each event whose
- * position a filter accepts, so a rejected event's payload is never decoded.
+ * Events are appended, and a {@link #truncateTo truncation} only drops the latest ones, so a position never changes,
+ * and {@link #forEach} rebuilds each event whose position a filter accepts, so a rejected event's payload is never
+ * decoded.
  *
  * @param <E> the event type
  * @param <F> the event format type
@@ -143,6 +144,38 @@ public final class PackedTransaction<E, F extends EventFormat<E>> {
                 return;
             }
         }
+    }
+
+    /**
+     * Drops the events from position {@code newCount} on, so that the next event appended is given position
+     * {@code newCount}. The chunks after the one that holds the last kept event's payload are dropped, and removed
+     * from the store when sealed. That chunk is open again and resumes right after the payload, read back from the
+     * store first when it was sealed. A payload is never split across chunks, so the cut always falls between two
+     * payloads.
+     * <p>
+     * The per-event arrays need no cleanup: their trailing slots are overwritten by the next appends.
+     *
+     * @param newCount the number of events to keep; a count at or above the number of events changes nothing
+     */
+    void truncateTo(int newCount) {
+        if (newCount >= count) {
+            return;
+        }
+
+        if (newCount == 0) {
+            release();
+        }
+        else {
+            final int lastKept = newCount - 1;
+            final int keptChunk = payloadChunk[lastKept];
+            final List<PayloadChunk> dropped = chunks.subList(keptChunk + 1, chunks.size());
+            dropped.forEach(PayloadChunk::release);
+            dropped.clear();
+            chunks.get(keptChunk).resetTo(payloadOffset[lastKept] + payloadLength[lastKept]);
+        }
+
+        format.truncateTo(newCount);
+        count = newCount;
     }
 
     /**

@@ -104,6 +104,29 @@ public final class PackedTransactionCache<E, F extends EventFormat<E>> {
     }
 
     /**
+     * Drops the events of the transaction from position {@code count} on. Truncating to {@code 0} removes the
+     * transaction, including its format, as if it never had an event.
+     *
+     * @param transactionId the transaction, should not be {@code null}
+     * @param count the number of events to keep
+     * @return the number of events dropped
+     */
+    public int truncateTo(String transactionId, int count) {
+        final PackedTransaction<E, F> transaction = transactions.get(transactionId);
+        if (transaction == null || count >= transaction.count()) {
+            return 0;
+        }
+
+        if (count == 0) {
+            return remove(transactionId);
+        }
+
+        final int dropped = transaction.count() - count;
+        transaction.truncateTo(count);
+        return dropped;
+    }
+
+    /**
      * Removes the transaction's events, including its sealed chunks from the store.
      *
      * @return the number of events removed
