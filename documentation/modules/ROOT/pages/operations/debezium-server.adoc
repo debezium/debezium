@@ -1661,11 +1661,12 @@ https://docs.microsoft.com/azure/event-hubs/event-hubs-about[Azure Event Hubs] i
 
 |[[dynamic-partition-routing]]<<dynamic-partition-routing, `debezium.sink.eventhubs.dynamicpartitionrouting`>>
 |
-| An optional setting that controls the behavior of dynamic partition routing. There are three possible values:
+| An optional setting that controls the behavior of dynamic partition routing. There are four possible values:
 
 - `default`: If the record key is not null, it is used as the batch partition key. Else, if the record's partition ID is not null, events are batched and routed to the specified partition ID. Otherwise, round-robin routing is applied. This is the default when no value is provided.
 - `key`: If the record key is not null, it is used as the batch partition key. Otherwise, round-robin routing is applied.
 - `partitionid`: If the record's partition ID is not null, events are batched and routed to the specified partition ID. Otherwise, round-robin routing is applied.
+- `keypartition`: If the record key is not null, it is used as the event's partition key, and the sink uses it to choose the partition. Events for the same partition can share a batch even if their keys differ. If the record key is null, events are routed in the same way as for `default`. Before you use this value, see <<debezium-server-azure-event-hubs-batching-by-partition, Batching events by partition>>.
 
 The `debezium.sink.eventhubs.dynamicpartitionrouting` configuration is only applied when **both** of the following options are unset:
 
@@ -1684,6 +1685,8 @@ The `debezium.sink.eventhubs.dynamicpartitionrouting` configuration is only appl
 |[[max-batch-size]]<<max-batch-size, `debezium.sink.eventhubs.maxbatchsize`>>
 |
 |Sets the maximum size for the batch of events, in bytes.
+This is a limit, not a target.
+The sink does not wait for a batch to fill before sending it.
 
 |[[hash-message-key-function]]<<hash-message-key-function, `debezium.sink.eventhubs.hashmessagekeyfunction`>>
 |No default value
@@ -1706,11 +1709,21 @@ Specify one of the following values:
 Azure Event Hubs supports multiple partition routing strategies that control how {prodname} distributes change events across partitions.
 You can specify fixed partition IDs, partition keys, or the Partition Routing transformer to match the throughput and ordering requirements in your deployment.
 
-By default, when neither of the optional <<partition-id, `debezium.sink.eventhubs.partitionid`>> or <<partition-key, `debezium.sink.eventhubs.partitionkey`>> properties are defined, the EventHubs sink will send events round-robin to all available partitions.
+By default, when neither of the optional <<partition-id, `debezium.sink.eventhubs.partitionid`>> or <<partition-key, `debezium.sink.eventhubs.partitionkey`>> properties are defined, the EventHubs sink uses the record key as the partition key, and Event Hubs chooses the partition.
+If a record has no key, the sink uses the record's partition ID.
+Only records that have neither a key nor a partition ID are sent round-robin to all available partitions.
+To change this behavior, set the <<dynamic-partition-routing, `debezium.sink.eventhubs.dynamicpartitionrouting`>> property.
+
+Partition keys can have at most 128 characters.
+If a record key is longer, the sink fails when it uses that key as the partition key.
+JSON keys that include their schema can exceed this limit even if the key has only one field.
+To shorten them, set `debezium.format.key.schemas.enable=false`, or use the <<hash-message-key-function, `debezium.sink.eventhubs.hashmessagekeyfunction`>> property.
+Either change results in different partition keys, so events for existing rows might move to other partitions.
+The `java` hash function can return the same value for different keys, so do not use it with compacted event hubs.
 
 You can enforce all messages to be sent to a single, fixed, partition by setting the <<partition-id, `debezium.sink.eventhubs.partitionid`>> property. Alternatively, you can use the <<partition-key, `debezium.sink.eventhubs.partitionkey`>> property to specify a fixed partition key that EventHubs will use to route all events to a specific partition.
 
-If you have more specific routing requirements you can use the xref:transformations/partition-routing.adoc[Partition Routing] transformer. Ensure that the number of partitions specified in the transformer's `partition.topic.num` setting is equal or less to the number of partitions available in your EventHubs namespace, so that events cannot be routed to non-existing partition IDs. As an example, to route all events to 5 partitions based on their source schema name, you can set the following in your application.properties:
+If you have more specific routing requirements you can use the xref:transformations/partition-routing.adoc[Partition Routing] transformer. Ensure that the number of partitions specified in the transformer's `partition.topic.num` setting is equal or less to the number of partitions available in your EventHubs namespace, so that events cannot be routed to non-existing partition IDs. Also set `debezium.sink.eventhubs.dynamicpartitionrouting` to `partitionid`. Otherwise, the sink ignores the partition set by the transformer for records that have a key. As an example, to route all events to 5 partitions based on their source schema name, you can set the following in your application.properties:
 
 [source]
 ----
@@ -1719,7 +1732,42 @@ debezium.transforms=PartitionRouter
 debezium.transforms.PartitionRouter.type=io.debezium.transforms.partitions.PartitionRouting
 debezium.transforms.PartitionRouter.partition.payload.fields=source.db
 debezium.transforms.PartitionRouter.partition.topic.num=5
+# Uses the partition set by the transformer, even if the record has a key.
+debezium.sink.eventhubs.dynamicpartitionrouting=partitionid
 ----
+
+When you send events to a specific partition, by using either a partition ID or a partition key, sending fails if that partition is unavailable.
+Events that have neither can be sent to the remaining partitions instead.
+For more information, see https://learn.microsoft.com/azure/event-hubs/event-hubs-availability-and-consistency[Availability and consistency in Event Hubs].
+
+[id="debezium-server-azure-event-hubs-batching-by-partition"]
+===== Batching events by partition
+
+With `default` and `key` routing, each batch contains events for only one record key.
+Each time the sink processes a group of records from the connector, it sends at least one batch for each different key, one batch at a time.
+If most records have different keys, batches are small and throughput is low.
+Increasing <<max-batch-size, `debezium.sink.eventhubs.maxbatchsize`>> does not help, because events with different keys cannot share a batch.
+
+To batch events by partition instead, set <<dynamic-partition-routing, `debezium.sink.eventhubs.dynamicpartitionrouting`>> to `keypartition`.
+Each event keeps its own partition key.
+If no batch reaches the size limit, the sink sends at most one batch for each partition, plus one for any records that have neither a key nor a partition ID.
+Small groups of records can still result in small batches, and frequently used keys can still overload a partition.
+
+[IMPORTANT]
+====
+With `keypartition`, the sink chooses partitions by using the same hash as the Azure SDK, but Event Hubs might place the same keys on different partitions.
+If you switch to or from `keypartition`, existing keys might move to other partitions, so events for the same key might be processed out of order.
+Do not switch an existing stream if you need to preserve the order of events for each key.
+
+Do not use `keypartition` with compacted event hubs.
+Batches that contain different keys have not been tested with https://learn.microsoft.com/azure/event-hubs/log-compaction[log compaction].
+Also, if a key moves, its old value might remain on the previous partition.
+====
+
+Adding partitions to an event hub can also move existing keys and affect their order, whether Event Hubs or the sink chooses the partition.
+With `keypartition`, the sink checks the partitions each time it processes a group of records, and logs a warning if their number or order changes.
+Event Hubs and the sink might not start using new partitions at the same time.
+For more information, see https://learn.microsoft.com/azure/event-hubs/dynamically-add-partitions[Dynamically add partitions to an event hub].
 
 [id="debezium-server-azure-event-hubs-injection-points"]
 ===== Injection points
