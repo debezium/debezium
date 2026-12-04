@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.Objects;
 
 import io.debezium.connector.oracle.Scn;
+import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
 
 /**
@@ -29,6 +30,12 @@ public class Transaction {
     private final String clientId;
 
     private int numberOfEvents;
+
+    // The state at the start of the mining pass that last marked the transaction, which a discarded pass restores
+    private int batch;
+    private int numberOfEventsAtBatchStart;
+    private int eventCountAtBatchStart;
+    private LogMinerEvent lastEnqueuedEventAtBatchStart;
 
     public Transaction(String transactionId, Scn startScn, Instant changeTime, String userName, Integer redoThreadId, String clientId) {
         this.transactionId = transactionId;
@@ -141,6 +148,51 @@ public class Transaction {
      */
     public void start() {
         numberOfEvents = 0;
+    }
+
+    /**
+     * Remembers the transaction's state at the start of a mining pass, which a discarded pass restores.
+     *
+     * @param batch the number of the mining pass, never {@code 0}
+     * @param eventCount the number of events the cache holds for the transaction
+     * @param lastEnqueuedEvent the event last enqueued for the transaction, or {@code null} if there is none
+     */
+    void markBatchStart(int batch, int eventCount, LogMinerEvent lastEnqueuedEvent) {
+        this.batch = batch;
+        this.numberOfEventsAtBatchStart = numberOfEvents;
+        this.eventCountAtBatchStart = eventCount;
+        this.lastEnqueuedEventAtBatchStart = lastEnqueuedEvent;
+    }
+
+    /**
+     * @return whether the given mining pass marked the transaction, which it did not when the pass added it
+     */
+    boolean isMarkedByBatch(int batch) {
+        return this.batch == batch;
+    }
+
+    /**
+     * @return the number of events the cache held for the transaction at the start of the mining pass
+     */
+    int getEventCountAtBatchStart() {
+        return eventCountAtBatchStart;
+    }
+
+    /**
+     * @return the event last enqueued for the transaction at the start of the mining pass, or {@code null}
+     */
+    LogMinerEvent getLastEnqueuedEventAtBatchStart() {
+        return lastEnqueuedEventAtBatchStart;
+    }
+
+    /**
+     * Rewinds the event identifier to its value at the start of the mining pass. This is called when the pass is
+     * discarded and the same range is mined again, so that its rows are given the positions they had. The identifier
+     * is not necessarily the number of events: a transaction that is re-read starts the pass from {@code 0} and
+     * matches the rows it already holds by position.
+     */
+    void rewindToBatchStart() {
+        numberOfEvents = numberOfEventsAtBatchStart;
     }
 
     @Override

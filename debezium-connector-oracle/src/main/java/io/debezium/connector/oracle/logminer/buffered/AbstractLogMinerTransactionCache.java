@@ -7,6 +7,7 @@ package io.debezium.connector.oracle.logminer.buffered;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -26,6 +27,11 @@ public abstract class AbstractLogMinerTransactionCache implements LogMinerTransa
     // Transactions with a rollback row, the only ones whose events need the undo pass at commit time
     private final Set<String> transactionsWithRollbacks = new HashSet<>();
     private final ProcessedTransactions processedTransactions;
+
+    // The number of the mining pass in progress, 0 when there is none; each transaction keeps its own state at the
+    // start of the pass, see discardBatch
+    private int activeBatch;
+    private int lastBatch;
 
     // Running total of the events cached across all transactions, maintained by the implementations
     // so that it does not have to be computed by iterating all transactions on every enqueued event
@@ -64,6 +70,7 @@ public abstract class AbstractLogMinerTransactionCache implements LogMinerTransa
     public void clear() {
         transactionsWithRollbacks.clear();
         processedTransactions.clear();
+        activeBatch = 0;
     }
 
     @Override
@@ -110,6 +117,64 @@ public abstract class AbstractLogMinerTransactionCache implements LogMinerTransa
     public LogMinerEvent removeLastEnqueuedEvent(String transactionId) {
         return lastEnqueuedEventByTransactionId.remove(transactionId);
     }
+
+    @Override
+    public void beginBatch() {
+        // Zero means that no pass is in progress, and a transaction never marked has the pass number zero
+        lastBatch = lastBatch == Integer.MAX_VALUE ? 1 : lastBatch + 1;
+        activeBatch = lastBatch;
+        transactions(stream -> stream.forEach(transaction -> transaction.markBatchStart(activeBatch, getTransactionEventCount(transaction),
+                lastEnqueuedEventByTransactionId.get(transaction.getTransactionId()))));
+    }
+
+    @Override
+    public void completeBatch() {
+        activeBatch = 0;
+    }
+
+    @Override
+    public List<Transaction> discardBatch() {
+        if (activeBatch == 0) {
+            return List.of();
+        }
+
+        // A transaction the pass did not mark was added by it
+        final List<Transaction> added = streamTransactionsAndReturn(stream -> stream
+                .filter(transaction -> !transaction.isMarkedByBatch(activeBatch))
+                .toList());
+        for (Transaction transaction : added) {
+            lastEnqueuedEventByTransactionId.remove(transaction.getTransactionId());
+            removeTransactionEvents(transaction);
+            removeTransaction(transaction);
+        }
+
+        // The others were in progress when the pass started; a transaction the pass committed is gone already
+        transactions(stream -> stream.forEach(transaction -> {
+            transactionEvents -= truncateTransactionEvents(transaction, transaction.getEventCountAtBatchStart());
+            // The pass may have advanced the event keys without adding an event, so they rewind on their own
+            transaction.rewindToBatchStart();
+
+            final LogMinerEvent lastEnqueuedEvent = transaction.getLastEnqueuedEventAtBatchStart();
+            if (lastEnqueuedEvent == null) {
+                lastEnqueuedEventByTransactionId.remove(transaction.getTransactionId());
+            }
+            else {
+                lastEnqueuedEventByTransactionId.put(transaction.getTransactionId(), lastEnqueuedEvent);
+            }
+        }));
+
+        activeBatch = 0;
+        return added;
+    }
+
+    /**
+     * Drops the events of a transaction from the given position on.
+     *
+     * @param transaction the transaction, should not be {@code null}
+     * @param count the number of events to keep
+     * @return the number of events dropped
+     */
+    protected abstract int truncateTransactionEvents(Transaction transaction, int count);
 
     @Override
     public void resetTransactionToStart(Transaction transaction) {
