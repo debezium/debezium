@@ -24,6 +24,7 @@ import io.debezium.connector.common.CdcSourceTaskContext;
 import io.debezium.connector.oracle.StreamingAdapter.TableNameCaseSensitivity;
 import io.debezium.connector.oracle.antlr.OracleDdlParser;
 import io.debezium.connector.oracle.relational.OracleColumn;
+import io.debezium.connector.oracle.relational.SegmentColumnIds;
 import io.debezium.relational.Attribute;
 import io.debezium.relational.Column;
 import io.debezium.relational.CustomConverterRegistry;
@@ -145,6 +146,30 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
                 schemaChange.getTables().stream().map(Table::id).anyMatch(getTableFilter()::isIncluded)) {
             LOGGER.debug("Recorded DDL statements for database '{}': {}", schemaChange.getDatabase(), schemaChange.getDdl());
             record(schemaChange, schemaChange.getTableChanges());
+        }
+    }
+
+    /**
+     * Clears the row data positions of every table, see {@link SegmentColumnIds}, and records that in the schema
+     * history without a schema change event. A streaming adapter that cannot keep the positions current through
+     * schema changes calls this when it starts, so that positions it would leave stale are never used again after
+     * the connector is switched back to an adapter that uses them.
+     *
+     * @param partition the partition, should not be {@code null}
+     * @param offsetContext the offset the history records are written at, should not be {@code null}
+     */
+    public void clearSegmentColumnIds(OraclePartition partition, OracleOffsetContext offsetContext) {
+        int cleared = 0;
+        for (TableId tableId : new ArrayList<>(tables().tableIds())) {
+            final Table table = tables().forTable(tableId);
+            if (table != null && SegmentColumnIds.hasAny(table)) {
+                applySchemaChange(SchemaChangeEvent.ofAlter(partition, offsetContext, tableId.catalog(), tableId.schema(), null,
+                        SegmentColumnIds.clear(table)));
+                cleared++;
+            }
+        }
+        if (cleared > 0) {
+            LOGGER.info("Cleared the column positions of {} table(s), which this adapter does not keep current.", cleared);
         }
     }
 

@@ -9,6 +9,7 @@ import java.math.BigInteger;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.sql.Types;
 import java.text.DecimalFormat;
 import java.time.Duration;
@@ -111,6 +112,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
     private static final int MINING_START_RETRIES = 5;
     private static final int MINING_PASS_ATTEMPTS = 5;
+    private static final int TABLE_DEFINITION_READ_ATTEMPTS = 3;
 
     // The errors raised when a mined log changes after the logs were collected, which a new mining session resolves
     private static final Set<Integer> MINING_PASS_LOG_ERRORS = Set.of(
@@ -1485,7 +1487,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                         getSchema(),
                         changeTime,
                         getMetrics(),
-                        truncateReceiver));
+                        truncateReceiver,
+                        null));
 
         if (isDictionaryMismatchPossible()) {
             // Remove table from the column-based parser cache
@@ -1978,7 +1981,9 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             }
 
             getBatchMetrics().tableMetadataQueryObserved();
-            final String tableDdl = connection.getTableMetadataDdl(tableId);
+            final TableDefinition definition = readTableDefinition(connection, tableId);
+            final String tableDdl = definition.ddl();
+            final Map<String, Integer> segmentColumnIds = definition.segmentColumnIds();
 
             final Long objectId = connection.getTableObjectId(tableId);
             final Long dataObjectId = connection.getTableDataObjectId(tableId);
@@ -2000,7 +2005,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                             getSchema(),
                             Instant.now(),
                             getMetrics(),
-                            null));
+                            null,
+                            segmentColumnIds));
 
             return getSchema().tableFor(tableId);
         }
@@ -2009,6 +2015,43 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             getMetrics().incrementWarningCount();
             return null;
         }
+    }
+
+    /**
+     * The DDL of a table and the row data positions of its columns, read together.
+     *
+     * @param ddl the DDL, never {@code null}
+     * @param segmentColumnIds the positions by column name, {@code null} if they could not be read along with the DDL
+     */
+    private record TableDefinition(String ddl, Map<String, Integer> segmentColumnIds) {
+    }
+
+    /**
+     * Reads the DDL of a table and the row data positions of its columns, see
+     * {@link io.debezium.connector.oracle.relational.OracleColumn#segmentColumnId()}. Both are read at the current
+     * time and are only used together when the table's last DDL time is the same before and after, which shows that
+     * no DDL changed the table in between; otherwise they are read again. The time has a granularity of a second, so
+     * it cannot tell apart two DDL changes made within the same second as the reads.
+     *
+     * @param connection the connection to read with, should not be {@code null}
+     * @param tableId the table, should not be {@code null}
+     * @return the DDL, with the positions when they could be read along with it
+     * @throws SQLException if a database exception occurred
+     * @throws NonRelationalTableException if the table is not a relational table
+     */
+    private TableDefinition readTableDefinition(OracleConnection connection, TableId tableId) throws SQLException, NonRelationalTableException {
+        String ddl = null;
+        for (int attempt = 1; attempt <= TABLE_DEFINITION_READ_ATTEMPTS; attempt++) {
+            final Timestamp before = connection.getTableLastDdlTime(tableId);
+            ddl = connection.getTableMetadataDdl(tableId);
+            final Map<String, Integer> segmentColumnIds = connection.getSegmentColumnIds(tableId);
+            if (before != null && before.equals(connection.getTableLastDdlTime(tableId)) && !segmentColumnIds.isEmpty()) {
+                return new TableDefinition(ddl, segmentColumnIds);
+            }
+        }
+        LOGGER.warn("The column positions of table '{}' could not be read along with its DDL, so LogMiner rows that it cannot "
+                + "describe are mapped to the table's columns by their order.", tableId);
+        return new TableDefinition(ddl, null);
     }
 
     /**
