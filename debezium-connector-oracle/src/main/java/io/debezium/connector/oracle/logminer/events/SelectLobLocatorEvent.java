@@ -5,11 +5,7 @@
  */
 package io.debezium.connector.oracle.logminer.events;
 
-import java.time.Instant;
-
-import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.parser.LogMinerDmlEntry;
-import io.debezium.relational.TableId;
 
 /**
  * A data modification event that represents a {@code SEL_LOB_LOCATOR} event type.
@@ -23,13 +19,6 @@ public class SelectLobLocatorEvent extends DmlEvent {
 
     public SelectLobLocatorEvent(LogMinerEventRow row, LogMinerDmlEntry dmlEntry, String columnName, boolean binary) {
         super(row, dmlEntry);
-        this.columnName = columnName;
-        this.binary = binary;
-    }
-
-    public SelectLobLocatorEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime,
-                                 Object[] oldValues, Object[] newValues, String columnName, boolean binary) {
-        super(eventType, scn, tableId, rowId, rsId, changeTime, oldValues, newValues);
         this.columnName = columnName;
         this.binary = binary;
     }

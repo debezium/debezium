@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -22,7 +23,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.debezium.connector.oracle.jdbc.OracleConnectionFactory;
+import io.debezium.connector.oracle.logminer.AbstractLogMinerStreamingAdapter;
 import io.debezium.connector.oracle.relational.OracleRelationalMetadataFactory;
+import io.debezium.connector.oracle.relational.SegmentColumnIds;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.pipeline.EventDispatcher;
 import io.debezium.pipeline.notification.NotificationService;
@@ -166,6 +169,30 @@ public class OracleSnapshotChangeEventSource extends RelationalSnapshotChangeEve
                     tableFilter,
                     null,
                     false);
+
+            if (connectorConfig.getAdapter() instanceof AbstractLogMinerStreamingAdapter) {
+                readSegmentColumnIds(snapshotContext.tables, schema);
+            }
+        }
+    }
+
+    /**
+     * Sets the row data positions of the tables of a schema, which LogMiner names its columns by when its data
+     * dictionary cannot describe a row, see {@link io.debezium.connector.oracle.relational.OracleColumn#segmentColumnId()}.
+     *
+     * @param tables the tables read from the schema, should not be {@code null}
+     * @param schema the schema, should not be {@code null}
+     * @throws SQLException if a database exception occurred
+     */
+    private void readSegmentColumnIds(Tables tables, String schema) throws SQLException {
+        final Map<String, Map<String, Integer>> segmentColumnIds = jdbcConnection.getSegmentColumnIds(schema);
+        for (TableId tableId : tables.tableIds()) {
+            if (schema.equals(tableId.schema())) {
+                final Map<String, Integer> tableSegmentColumnIds = segmentColumnIds.get(tableId.table());
+                if (tableSegmentColumnIds != null) {
+                    tables.overwriteTable(SegmentColumnIds.apply(tables.forTable(tableId), tableSegmentColumnIds));
+                }
+            }
         }
     }
 

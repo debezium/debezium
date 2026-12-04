@@ -10,7 +10,6 @@ import java.util.List;
 
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.logminer.AbstractLogMinerQueryBuilder;
-import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 import io.debezium.util.Strings;
 
 /**
@@ -43,7 +42,7 @@ public class BufferedLogMinerQueryBuilder extends AbstractLogMinerQueryBuilder {
             query.append(" AND ").append(multiTenantPredicate);
         }
 
-        query.append(" AND ");
+        query.append(" AND ((");
         if (!connectorConfig.storeOnlyCapturedTables()) {
             query.append("((");
         }
@@ -79,6 +78,8 @@ public class BufferedLogMinerQueryBuilder extends AbstractLogMinerQueryBuilder {
         if (!connectorConfig.storeOnlyCapturedTables()) {
             query.append(")").append(getDdlPredicate()).append(")");
         }
+
+        query.append(") OR ").append(COLUMN_DICTIONARY_PREDICATE).append(")");
 
         return query.toString();
     }
@@ -131,9 +132,10 @@ public class BufferedLogMinerQueryBuilder extends AbstractLogMinerQueryBuilder {
         operationInClause.withValues(getOperationCodesList());
         predicate.append("(").append(operationInClause.build());
 
-        // Handle INTERNAL operations that can contain ROW_IDs for INSERT/UPDATE operations with empty ROW_IDs
+        // Every INTERNAL row, and the unnamed operation 118, of which the undo resolution decides at commit which
+        // ones it reads; they carry no table, so the table filters never narrow them
         if (connectorConfig.isLogMiningIncludeInternalEvents()) {
-            predicate.append(getInternalPredicate());
+            predicate.append(" OR OPERATION_CODE IN (0, 118)");
         }
 
         // Handle DDL operations
@@ -144,13 +146,17 @@ public class BufferedLogMinerQueryBuilder extends AbstractLogMinerQueryBuilder {
         return predicate.append(")").toString();
     }
 
-    private static String getInternalPredicate() {
-        return " OR (OPERATION_CODE = 0 AND ROLLBACK = 0 AND ROW_ID NOT LIKE '%%%s' AND SEQUENCE# > 1)"
-                .formatted(RowIdCodec.EMPTY_ROW_ID_SUFFIX);
-    }
-
     private static String getDdlPredicate() {
         return " OR (OPERATION_CODE = 5 AND INFO NOT LIKE 'INTERNAL DDL%')";
+    }
+
+    @Override
+    protected String getSqlRedoColumn() {
+        // The redo SQL of an INTERNAL row is never read, so it is not sent
+        if (connectorConfig.isLogMiningIncludeInternalEvents()) {
+            return "CASE WHEN OPERATION_CODE IN (0, 118) THEN NULL ELSE SQL_REDO END SQL_REDO";
+        }
+        return super.getSqlRedoColumn();
     }
 
     private List<Integer> getOperationCodesList() {

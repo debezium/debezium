@@ -118,6 +118,8 @@
         <version.jackson.databind>2.21.7</version.jackson.databind>
         <version.org.slf4j>1.7.36</version.org.slf4j>
         <version.zstd-jni>1.5.7-17</version.zstd-jni>
+        <!-- Must reflect the lz4-java version that Kafka clients bring at runtime -->
+        <version.lz4-java>1.11.2</version.lz4-java>
 
         <!-- Scala version used to build Kafka -->
         <version.kafka.scala>2.13</version.kafka.scala>
