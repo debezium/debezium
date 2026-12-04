@@ -185,6 +185,20 @@ public class DefaultValueTest extends BinlogDefaultValueTest<MariaDbValueConvert
                 Arguments.of("VARCHAR(255)", "\"a\"", "ANSI_QUOTES", "'x'"));
     }
 
+    @Test
+    @FixFor("debezium/dbz#3232")
+    void shouldIgnoreColumnReferenceDefaultsStoredByOlderSchemaHistory() {
+        parser.parse("CREATE TABLE reference_defaults (v INT NOT NULL, s VARCHAR(255) NOT NULL)", tables);
+        final var table = tables.forTable(new TableId(null, null, "reference_defaults"));
+        final var recovered = table.edit()
+                .updateColumn(table.columnWithName("v").edit().defaultValueExpression("`a`").create())
+                .updateColumn(table.columnWithName("s").edit().defaultValueExpression("`b`").create())
+                .create();
+
+        assertThat(getColumnSchema(recovered, "v").defaultValue()).isNull();
+        assertThat(getColumnSchema(recovered, "s").defaultValue()).isNull();
+    }
+
     @Override
     protected MariaDbAntlrDdlParser getDdlParser() {
         return new MariaDbAntlrDdlParser(true, false, true, Tables.TableFilter.includeAll(), new MariaDbCharsetRegistry());
