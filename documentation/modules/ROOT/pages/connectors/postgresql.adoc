@@ -26,6 +26,13 @@ toc::[]
 
 endif::community[]
 The {prodname} PostgreSQL connector captures row-level changes in the schemas of a PostgreSQL database.
+
+// Type: concept
+// Title: Overview of {prodname} PostgreSQL connector
+// ModuleID: overview-of-debezium-postgresql-connector
+[[postgresql-overview]]
+== Overview
+
 ifdef::community[]
 For information about the PostgreSQL versions that are compatible with the connector, see the link:https://debezium.io/releases/[{prodname} release overview].
 endif::community[]
@@ -39,29 +46,9 @@ The connector generates data change event records and streams them to Kafka topi
 For each table, the default behavior is that the connector streams all generated events to a separate Kafka topic for that table.
 Applications and services consume data change event records from that topic.
 
-ifdef::product[]
-Information and procedures for using a {prodname} PostgreSQL connector is organized as follows:
-
-* xref:overview-of-debezium-postgresql-connector[]
-* xref:how-debezium-postgresql-connectors-work[]
-* xref:descriptions-of-debezium-postgresql-connector-data-change-events[]
-* xref:how-debezium-postgresql-connectors-map-data-types[]
-* xref:custom-postgres-connector-converters[]
-* xref:setting-up-postgresql-to-run-a-debezium-connector[]
-* xref:deployment-of-debezium-postgresql-connectors[]
-* xref:monitoring-debezium-postgresql-connector-performance[]
-* xref:how-debezium-postgresql-connectors-handle-faults-and-problems[]
-
-endif::product[]
-
-// Type: concept
-// Title: Overview of {prodname} PostgreSQL connector
-// ModuleID: overview-of-debezium-postgresql-connector
-[[postgresql-overview]]
-== Overview
-
-PostgreSQL's link:https://www.postgresql.org/docs/current/static/logicaldecoding-explanation.html[_logical decoding_] feature was introduced in version 9.4. It is a mechanism that allows the extraction of the changes that were committed to the transaction log and the processing of these changes in a user-friendly manner with the help of an link:https://www.postgresql.org/docs/current/static/logicaldecoding-output-plugin.html[_output plug-in_].
-The output plug-in enables clients to consume the changes.
+PostgreSQL introduced link:https://www.postgresql.org/docs/current/static/logicaldecoding-explanation.html[logical decoding] in version 9.4.
+Logical decoding extracts changes that are committed to the transaction log, and an link:https://www.postgresql.org/docs/current/static/logicaldecoding-output-plugin.html[output plug-in] formats those changes for consumption by client applications.
+The {prodname} PostgreSQL connector reads the change events that the output plug-in produces.
 
 The PostgreSQL connector contains two main parts that work together to read and process database changes:
 
@@ -73,25 +60,26 @@ You might need to install the output plug-in that you choose to use.
 By default, provided that {prodname} connects to the database as a user that has the required privileges, after the connector starts, it automatically creates the configured replication slot if it does not already exist.
 In production environments, if you want to assert greater control over the setup process, you can create the replication slot manually.
 You can configure the connector to use either of the following plug-ins:
++
 link:https://github.com/debezium/postgres-decoderbufs[`decoderbufs`]::: Decoding plug-in that is based on Protobuf and maintained by the {prodname} community.
 `pgoutput`::: The standard logical decoding output plug-in in PostgreSQL 10+.
 It is maintained by the PostgreSQL community, and used by PostgreSQL itself for link:https://www.postgresql.org/docs/current/logical-replication-architecture.html[logical replication].
 This plug-in is always present so no additional libraries need to be installed.
 The {prodname} connector interprets the raw replication event stream directly into change events.
-
-Java code:: The Kafka Connect connector that reads the changes produced by the chosen logical decoding output plug-in.
-The connector uses the PostgreSQL link:https://www.postgresql.org/docs/current/static/logicaldecoding-walsender.html[_streaming replication protocol_], by means of the PostgreSQL link:https://github.com/pgjdbc/pgjdbc[_JDBC driver_]
 endif::community[]
-
 ifdef::product[]
-* `pgoutput` is the standard logical decoding output plug-in in PostgreSQL 10+.
-This is the only supported logical decoding output plug-in in this {prodname} release.
-This plug-in is maintained by the PostgreSQL community, and used by PostgreSQL itself for link:https://www.postgresql.org/docs/current/logical-replication-architecture.html[logical replication].
-This plug-in is always present so no additional libraries need to be installed.
-The {prodname} connector interprets the raw replication event stream directly into change events.
-
-* Java code (the actual Kafka Connect connector) that reads the changes produced by the logical decoding output plug-in by using PostgreSQL's link:https://www.postgresql.org/docs/current/static/logicaldecoding-walsender.html[_streaming replication protocol_] and the PostgreSQL link:https://github.com/pgjdbc/pgjdbc[_JDBC driver_].
+`pgoutput`::
+The standard logical decoding plug-in in PostgreSQL 10 and later.
+This plug-in is always present so there is no need to install additional libraries.
+PostgreSQL native link:https://www.postgresql.org/docs/current/logical-replication-architecture.html[logical replication] uses the built-in pgoutput logical decoding plug-in to stream changes from published tables to subscribers.
+This is the only logical decoding output plug-in that {prodname} supports.
+`pgoutput` is maintained by the PostgreSQL community.
 endif::product[]
+
+Java code::
+The Kafka Connect connector that reads the changes produced by the logical decoding output plug-in.
+The connector uses the PostgreSQL link:https://www.postgresql.org/docs/current/static/logicaldecoding-walsender.html[_streaming replication protocol_], by means of the PostgreSQL link:https://github.com/pgjdbc/pgjdbc[_JDBC driver_]
+The connector interprets the decoded replication event stream directly into change events.
 
 The connector produces a _change event_ for every row-level insert, update, and delete operation that was captured and sends change event records for each table in a separate Kafka topic.
 Client applications read the Kafka topics that correspond to the database tables of interest, and can react to every row-level event they receive from those topics.
@@ -132,6 +120,22 @@ xref:postgresql-when-things-go-wrong[Behavior when things go wrong] describes ho
 With a single byte character encoding, it is not possible to correctly process strings that contain extended ASCII code characters.
 ====
 
+ifdef::product[]
+
+Information and procedures for using a {prodname} PostgreSQL connector is organized as follows:
+
+* xref:overview-of-debezium-postgresql-connector[]
+* xref:how-debezium-postgresql-connectors-work[]
+* xref:descriptions-of-debezium-postgresql-connector-data-change-events[]
+* xref:how-debezium-postgresql-connectors-map-data-types[]
+* xref:custom-postgres-connector-converters[]
+* xref:setting-up-postgresql-to-run-a-debezium-connector[]
+* xref:deployment-of-debezium-postgresql-connectors[]
+* xref:monitoring-debezium-postgresql-connector-performance[]
+* xref:how-debezium-postgresql-connectors-handle-faults-and-problems[]
+
+endif::product[]
+
 // Type: assembly
 // ModuleID: how-debezium-postgresql-connectors-work
 // Title: How {prodname} PostgreSQL connectors work
@@ -147,6 +151,7 @@ Details are in the following topics:
 * xref:debezium-postgresql-ad-hoc-snapshots[]
 * xref:debezium-postgresql-incremental-snapshots[]
 * xref:how-debezium-postgresql-connectors-stream-change-event-records[]
+* xref:postgresql-pgoutput-logical-decoding-support[]
 * xref:default-names-of-kafka-topics-that-receive-debezium-postgresql-change-event-records[]
 * xref:debezium-postgresql-connector-generated-events-that-represent-transaction-boundaries[]
 
@@ -274,18 +279,18 @@ include::{partialsdir}/modules/all-connectors/con-connector-ad-hoc-snapshots.ado
 
 include::{partialsdir}/modules/all-connectors/con-connector-incremental-snapshot.adoc[leveloffset=+1,tags=incremental-snapshots-abstract]
 
-[WARNING]
-====
-The {prodname} connector for PostgreSQL does not support schema changes while an incremental snapshot is running.
-If a schema change is performed _before_ the incremental snapshot start but _after_ sending the signal then passthrough config option `database.autosave` is set to `conservative` to correctly process the schema change.
-====
-
 // Type: concept
 // ModuleID: debezium-postgresql-incremental-snapshot-overview
 [id="postgresql-incremental-snapshot-overview"]
 ==== Overview of incremental snapshots
 
 include::{partialsdir}/modules/all-connectors/con-connector-incremental-snapshot.adoc[leveloffset=+1,tags=incremental-snapshots-overview]
+
+[WARNING]
+====
+The {prodname} connector for PostgreSQL does not support schema changes while an incremental snapshot is running.
+If a schema change is performed _before_ the incremental snapshot start but _after_ sending the signal then passthrough config option `database.autosave` is set to `conservative` to correctly process the schema change.
+====
 
 // Type: concept
 // ModuleID: debezium-postgresql-incremental-snapshot-process
@@ -421,6 +426,8 @@ To prevent this inconsistency, update primary key structures as follows:
 . Restart {prodname}.
 ====
 
+// Type: concept
+// ModuleID: postgresql-pgoutput-logical-decoding-support
 [[postgresql-pgoutput]]
 === PostgreSQL 10+ logical decoding support (`pgoutput`)
 
@@ -571,6 +578,21 @@ The {prodname} PostgreSQL connector generates a data change event for each row-l
 Each event contains a key and a value.
 The structure of the key and the value depends on the table that was changed.
 
+ifdef::product[]
+Details are in the following topics:
+
+* xref:debezium-postgresql-change-event-structure[]
+* xref:about-keys-in-debezium-postgresql-change-events[]
+* xref:about-values-in-debezium-postgresql-change-events[]
+
+endif::product[]
+
+// Type: reference
+// ModuleID: debezium-postgresql-change-event-structure
+// Title: Change event structure in {prodname} PostgreSQL
+[id="postgresql-change-event-structure"]
+=== Change event structure
+
 {prodname} and Kafka Connect are designed around _continuous streams of event messages_.
 However, the structure of these events may change over time, which can be difficult for consumers to handle.
 To address this, each event contains the schema for its content or, if you are using a schema registry, a schema ID that a consumer can use to obtain the schema from the registry.
@@ -593,7 +615,7 @@ If you use the JSON converter and you configure it to produce all four basic cha
  },
  "schema": {
    ...
- },
+  },
  "payload": {
    ...
  },
@@ -641,14 +663,6 @@ If there is an invalid character it is replaced with an underscore character.
 
 This can lead to unexpected conflicts if the logical server name, a schema name, or a table name contains invalid characters, and the only characters that distinguish names from one another are invalid and thus replaced with underscores.
 ====
-
-ifdef::product[]
-Details are in the following topics:
-
-* xref:about-keys-in-debezium-postgresql-change-events[]
-* xref:about-values-in-debezium-postgresql-change-events[]
-
-endif::product[]
 
 // Type: concept
 // ModuleID: about-keys-in-debezium-postgresql-change-events
@@ -2468,6 +2482,10 @@ The default `false` setting causes the custom converter to always return `null` 
 == Setting up PostgreSQL
 
 Before running the {prodname} PostgreSQL connector, configure PostgreSQL to support logical replication, set up the required user permissions, and allow network access for the connector host.
+ifdef::product[]
+The {prodname} PostgreSQL connector requires the `pgoutput` logical replication plug-in.
+endif::product[]
+When the connector starts, it automatically creates the configured replication slot if the slot does not already exist.
 
 ifdef::community[]
 Decide which logical decoding plug-in you intend to use.
@@ -2481,9 +2499,6 @@ If that is not an option, you are unable to use {prodname} with your database.
 endif::community[]
 
 ifdef::product[]
-The {prodname} PostgreSQL connector requires the `pgoutput` logical replication plug-in.
-When the connector starts, it automatically creates the configured replication slot if the slot does not already exist.
-
 Details are in the following topics:
 
 * xref:configuring-a-replication-slot-for-the-debezium-pgoutput-plug-in[]
@@ -2504,6 +2519,7 @@ endif::product[]
 // Type: concept
 // ModuleID: configuring-a-replication-slot-for-the-debezium-pgoutput-plug-in
 // Title: Configure a replication slot for the {prodname} `pgoutput` plug-in
+[id="postgresql-configuring-replication-slot"]
 === Configuring replication slot
 
 PostgreSQL logical decoding uses replication slots.
@@ -3251,7 +3267,7 @@ If necessary, you can confirm whether the connector read all changes from the re
 
 .Additional resources
 ifdef::community[]
-* xref:postgresql-server-configuration[Configuring replication slots for {prodname}]
+* xref:postgresql-configuring-replication-slot[Configuring replication slots for {prodname}]
 endif::community[]
 ifdef::product[]
 * xref:configuring-a-replication-slot-for-the-debezium-pgoutput-plug-in[Configuring replication slots for {prodname}].
@@ -4854,7 +4870,7 @@ Each key represents a tag for the MBean object name, and the corresponding value
 The connector appends the specified tags to the base MBean object name.
 Tags can help you to organize and categorize metrics data.
 You can define tags to identify particular application instances, environments, regions, versions, and so forth.
-For more information, see xref:customized-mbean-names[Customized MBean names].
+For more information, see xref:postgresql-customized-mbean-names[Customized MBean names].
 
 |[[postgresql-property-custom-sanitize-pattern]]<<postgresql-property-custom-sanitize-pattern, `custom.sanitize.pattern`>>
 |`.*secret$\|.*password$\|.*sasl\.jaas\.config$\|.*basic\.auth\.user\.info$\|.*registry\.auth\.client-secret`
@@ -4973,6 +4989,7 @@ The {prodname} PostgreSQL connector provides two types of metrics that are in ad
 // Type: concept
 // ModuleID: monitoring-debezium-postgresql-connectors-customized-mbean-names
 // Title: Customized names for PostgreSQL connector snapshot and streaming MBean objects
+[id="postgresql-customized-mbean-names"]
 === Customized MBean names
 
 include::{partialsdir}/modules/all-connectors/frag-common-mbean-name.adoc[leveloffset=+1,tags=mbeans-shared]
@@ -5012,7 +5029,7 @@ The {prodname} PostgreSQL connector also provides the following custom streaming
 |===
 
 
-// Type: reference
+// Type: assembly
 // ModuleID: how-debezium-postgresql-connectors-handle-faults-and-problems
 // Title: How {prodname} PostgreSQL connectors handle faults and problems
 [[postgresql-when-things-go-wrong]]
@@ -5041,6 +5058,8 @@ Details are in the following sections:
 * xref:postgresql-connector-is-stopped-for-a-duration[]
 endif::product[]
 
+// Type: concept
+// ModuleID: postgresql-connector-configuration-and-startup-errors
 [id="postgresql-connector-configuration-and-startup-errors"]
 === Configuration and startup errors
 
@@ -5053,6 +5072,8 @@ In the following situations, the connector fails when trying to start, reports a
 In these cases, the error message has details about the problem and possibly a suggested workaround.
 After you correct the configuration or address the PostgreSQL problem, restart the connector.
 
+// Type: concept
+// ModuleID: postgresql-becomes-unavailable
 [id="postgresql-becomes-unavailable"]
 === PostgreSQL becomes unavailable
 
@@ -5065,23 +5086,32 @@ After a connector restarts and connects to a server instance, the connector comm
 This offset is available as long as the {prodname} replication slot remains intact.  Never drop a replication slot on the primary server or you will lose data.
 For information about failure cases in which a slot has been removed, see the next section.
 
+// Type: assembly
+// ModuleID: postgresql-cluster-failures
 [id="postgresql-cluster-failures"]
 === Cluster failures
 
 The behavior of the {prodname} PostgreSQL connector after a cluster failure depends on the PostgreSQL version.
 PostgreSQL 17 and later support failover replication slots for automatic recovery; earlier versions require manual intervention to resume event capture.
 
-.PostgreSQL 15 or earlier
+// Type: concept
+// ModuleID: postgresql-cluster-failure-behavior-by-version
+[id="postgresql-cluster-failure-behavior"]
+==== PostgreSQL cluster failure behavior
+
+The actions required to resume change event capture after a PostgreSQL primary server fails depend on the database version and the replication slot configuration.
+
+PostgreSQL 15 or earlier::
 In a PostgreSQL 15 or earlier cluster, you can create a logical replication slot only on the primary server.
 As a result, in a PostgreSQL 15 environment, a {prodname} PostgreSQL connector can capture events only from the active primary server in the cluster.
 In a PostgreSQL 15 cluster, replication slots on the primary node are not propagated to replica servers.
 If the primary server goes down, you must promote a standby node to primary.
 
-.PostgreSQL 16 or later
+PostgreSQL 16 or later::
 When you use {prodname} with PostgreSQL 16 or later, you can create logical replication slots on replicas, but you must manually synchronize the replication slot on the replica with the corresponding slot on the primary server.
 Synchronization of replica slots is not automatic.
 
-.PostgreSQL 17 or later
+PostgreSQL 17 or later::
 When you use {prodname} with PostgreSQL 17 or later, you can configure replication slots on a primary server for automatic failover, so that {prodname} does not miss any change events.
 When a replication slot is configured for failover, PostgreSQL automatically synchronizes the replication slot from the primary to the replica, enabling {prodname} to continue reading from the slot after the replica is promoted and becomes the new primary.
 
@@ -5102,6 +5132,7 @@ Only then can you point the connector to the new server and restart the connecto
 endif::product[]
 
 // Type: procedure
+// ModuleID: postgresql-cluster-failures-recovering-from-failures-pg17-cluster
 [id="postgresql-cluster-failures-recovering-from-failures-pg17-cluster"]
 ==== Recovering from primary server failures in a PostgreSQL 17 cluster with failover replication slots
 
@@ -5133,6 +5164,7 @@ You might also need to restore redundancy, for example, by recovering the origin
 
 
 // Type: procedure
+// ModuleID: postgresql-cluster-failures-capturing-from-new-pg16-primary
 [id="postgresql-cluster-failures-capturing-from-new-pg16-primary"]
 ==== Capturing data from a new primary server after a failure in a PostgreSQL 16 or earlier cluster, or in a PostgreSQL 17 or later cluster that does not use failover replication slots
 
@@ -5163,6 +5195,8 @@ For more information about how to configure the PostgreSQL server to work with {
 . Restart the connector.
 . xref:postgresql-connector-snapshot-mode-options[Set the snapshot mode] to `always`, and perform a snapshot on the new primary server to capture the initial state of the data on the server and ensure that no data is lost.
 
+// Type: concept
+// ModuleID: postgresql-kafka-connect-process-stops-gracefully
 [id="postgresql-kafka-connect-process-stops-gracefully"]
 === Kafka Connect process stops gracefully
 
@@ -5171,6 +5205,8 @@ Prior to shutting down that process, Kafka Connect migrates the process's connec
 The new connector tasks start processing exactly where the prior tasks stopped.
 There is a short delay in processing while the connector tasks are stopped gracefully and restarted on the new processes.
 
+// Type: concept
+// ModuleID: postgresql-kafka-connect-process-crashes
 [id="postgresql-kafka-connect-process-crashes"]
 === Kafka Connect process crashes
 
@@ -5186,6 +5222,8 @@ Because there is a chance that some events might be duplicated during a recovery
 In each change event record, {prodname} connectors insert source-specific information about the origin of the event, including the PostgreSQL server's time of the event, the ID of the server transaction, and the position in the write-ahead log where the transaction changes were written.
 Consumers can keep track of this information, especially the LSN, to determine whether an event is a duplicate.
 
+// Type: concept
+// ModuleID: postgresql-kafka-becomes-unavailable
 [id="postgresql-kafka-becomes-unavailable"]
 === Kafka becomes unavailable
 
@@ -5194,6 +5232,8 @@ Periodically, at a frequency that you specify in the Kafka Connect configuration
 If the Kafka brokers become unavailable, the Kafka Connect process that is running the connectors repeatedly tries to reconnect to the Kafka brokers.
 In other words, the connector tasks pause until a connection can be re-established, at which point the connectors resume exactly where they left off.
 
+// Type: concept
+// ModuleID: postgresql-connector-is-stopped-for-a-duration
 [id="postgresql-connector-is-stopped-for-a-duration"]
 === Connector is stopped for a duration
 
