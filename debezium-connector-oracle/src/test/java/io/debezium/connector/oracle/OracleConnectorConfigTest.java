@@ -685,6 +685,22 @@ public class OracleConnectorConfigTest {
         assertThat(logInterceptor.containsWarnMessage("schema changes cache has been removed")).isFalse();
     }
 
+    @Test
+    @FixFor("debezium/dbz#2634")
+    @SuppressWarnings("deprecation")
+    public void shouldWarnButPassValidationWhenRemovedIncludeInternalEventsOptionIsSet() {
+        final LogInterceptor logInterceptor = new LogInterceptor(OracleConnectorConfig.class);
+        final Configuration config = logMinerConfig("logminer")
+                .with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS_REMOVED, false)
+                .build();
+
+        final List<Field> fields = List.of(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS_REMOVED);
+        assertThat(config.validateAndRecord(fields, LOGGER::error)).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The 'log.mining.include.internal.events' option is no longer used")).isTrue();
+        // The option has no effect, INTERNAL events are mined
+        assertThat(new OracleConnectorConfig(config).isLogMiningIncludeInternalEvents()).isTrue();
+    }
+
     private static Configuration.Builder logMinerConfig(String adapter) {
         return Configuration.create()
                 .with(CommonConnectorConfig.TOPIC_PREFIX, "myserver")

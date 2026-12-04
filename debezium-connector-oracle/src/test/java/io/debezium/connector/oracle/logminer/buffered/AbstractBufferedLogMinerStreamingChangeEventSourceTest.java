@@ -1380,7 +1380,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     @Test
     @FixFor("debezium/dbz#2666")
     public void testInternalEventIsNotStoredWhenInternalEventsAreExcluded() throws Exception {
-        try (var source = getChangeEventSource(getConfig().build())) {
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "false").build();
+        try (var source = getChangeEventSource(config)) {
             source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
             source.processEvent(getUpdateLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'update'"));
 

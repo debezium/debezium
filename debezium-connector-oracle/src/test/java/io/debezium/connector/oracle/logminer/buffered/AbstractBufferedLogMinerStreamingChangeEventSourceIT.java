@@ -16,6 +16,7 @@ import org.apache.kafka.connect.source.SourceRecord;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import io.debezium.config.Configuration;
@@ -39,6 +40,9 @@ import io.debezium.util.Testing;
  * @author Chris Cranford
  */
 public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT extends AbstractAsyncEngineConnectorTest {
+
+    private static final String WITHOUT_INTERNAL_EVENTS = "INTERNAL events are always mined, and this test asserts the known limitations "
+            + "of the diagnostic mode without them, which also fails intermittently when Oracle runs a statement again (debezium/dbz#2634)";
 
     private OracleConnection connection;
 
@@ -954,6 +958,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
     @Test
     @FixFor("debezium/dbz#1960")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldRollbackUpdateOutOfLineWithoutInternal() throws Exception {
         String tableName = "DBZ1960_19";
         String tableSpec = "(ID NUMERIC(9,0) PRIMARY KEY, LOB0 CLOB)";
@@ -974,6 +979,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
     @Test
     @FixFor("debezium/dbz#1960")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldInsertEmptyWithoutInternalAndRollbackUpdateScalar() throws Exception {
         String tableName = "DBZ1960_20";
         String tableSpec = "(ID NUMERIC(9,0) PRIMARY KEY, STR0 VARCHAR2(50), LOB0 CLOB)";
@@ -995,6 +1001,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
     @Test
     @FixFor("debezium/dbz#1960")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateEmptyWithoutInternalAndRollbackUpdateInlineAndOutOfLine() throws Exception {
         String tableName = "DBZ1960_21";
         String tableSpec = "(ID NUMERIC(9,0) PRIMARY KEY, LOB0 CLOB, LOB1 CLOB)";
@@ -1022,6 +1029,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @Test
     @FixFor("debezium/dbz#1960")
     @SkipOnDatabaseParameter(parameterName = "max_string_size", value = "EXTENDED", matches = false, reason = "Requires max_string_size set to EXTENDED")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateOutOfLineWithoutInternalAndRollbackUpdateInlineAndOutOfLineExt() throws Exception {
         shouldUpdateOutOfLineWithoutInternalAndRollbackUpdateInlineAndOutOfLine("VARCHAR2(8000)");
     }
@@ -1029,6 +1037,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @Test
     @FixFor("debezium/dbz#1960")
     @SkipOnDatabaseParameter(parameterName = "max_string_size", value = "EXTENDED", matches = true, reason = "Fallback test for max_string_size!=EXTENDED")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateOutOfLineWithoutInternalAndRollbackUpdateInlineAndOutOfLineLob() throws Exception {
         shouldUpdateOutOfLineWithoutInternalAndRollbackUpdateInlineAndOutOfLine("CLOB");
     }
@@ -1059,6 +1068,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
     @Test
     @FixFor("debezium/dbz#1960")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldInsertOutOfLineWithoutInternalAndRollbackUpdateScalar() throws Exception {
         String tableName = "DBZ1960_23";
         String tableSpec = "(ID NUMERIC(9,0) PRIMARY KEY, STR0 VARCHAR2(50), LOB0 CLOB)";
@@ -1081,6 +1091,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @Test
     @FixFor("debezium/dbz#1960")
     @SkipOnDatabaseParameter(parameterName = "max_string_size", value = "EXTENDED", matches = false, reason = "Requires max_string_size set to EXTENDED")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateXmlWithoutInternalAndRollbackUpdateInlineAndOutOfLineExt() throws Exception {
         shouldUpdateXmlWithoutInternalAndRollbackUpdateInlineAndOutOfLine("VARCHAR2(8000)");
     }
@@ -1088,6 +1099,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @Test
     @FixFor("debezium/dbz#1960")
     @SkipOnDatabaseParameter(parameterName = "max_string_size", value = "EXTENDED", matches = true, reason = "Fallback test for max_string_size!=EXTENDED")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateXmlWithoutInternalAndRollbackUpdateInlineAndOutOfLineLob() throws Exception {
         shouldUpdateXmlWithoutInternalAndRollbackUpdateInlineAndOutOfLine("CLOB");
     }
@@ -1121,6 +1133,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @Test
     @FixFor("debezium/dbz#1960")
     @SkipOnDatabaseParameter(parameterName = "max_string_size", value = "EXTENDED", matches = false, reason = "Requires max_string_size set to EXTENDED")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateOutOfLineAndXmlWithoutInternalAndRollbackUpdateInlineAndXmlExt() throws Exception {
         shouldUpdateOutOfLineAndXmlWithoutInternalAndRollbackUpdateInlineAndXml("VARCHAR2(8000)");
     }
@@ -1128,6 +1141,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @Test
     @FixFor("debezium/dbz#1960")
     @SkipOnDatabaseParameter(parameterName = "max_string_size", value = "EXTENDED", matches = true, reason = "Fallback test for max_string_size!=EXTENDED")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateOutOfLineAndXmlWithoutInternalAndRollbackUpdateInlineAndXmlLob() throws Exception {
         shouldUpdateOutOfLineAndXmlWithoutInternalAndRollbackUpdateInlineAndXml("CLOB");
     }
@@ -1158,6 +1172,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
     @Test
     @FixFor("debezium/dbz#1960")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldRollbackLobWriteWithoutInternal() throws Exception {
         String tableName = "DBZ1960_26";
         String tableSpec = "(ID NUMERIC(9,0) PRIMARY KEY, LOB0 CLOB)";
@@ -1183,6 +1198,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
     @Test
     @FixFor("debezium/dbz#1960")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldRollbackLobTrimWithoutInternal() throws Exception {
         String tableName = "DBZ1960_27";
         String tableSpec = "(ID NUMERIC(9,0) PRIMARY KEY, LOB0 CLOB)";
@@ -1210,6 +1226,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
     @Test
     @FixFor("debezium/dbz#1960")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateEmptyWithoutInternalAndRollbackUpdateScalar() throws Exception {
         String tableName = "DBZ1960_28";
         String tableSpec = "(ID NUMERIC(9,0) PRIMARY KEY, STR0 VARCHAR2(50), LOB0 CLOB)";
@@ -1239,6 +1256,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @Test
     @FixFor("debezium/dbz#1960")
     @SkipOnDatabaseParameter(parameterName = "max_string_size", value = "EXTENDED", matches = false, reason = "Requires max_string_size set to EXTENDED")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateOutOfLineWithoutInternalAndRollbackUpdateScalarExt() throws Exception {
         shouldUpdateOutOfLineWithoutInternalAndRollbackUpdateScalar("VARCHAR2(8000)");
     }
@@ -1246,6 +1264,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @Test
     @FixFor("debezium/dbz#1960")
     @SkipOnDatabaseParameter(parameterName = "max_string_size", value = "EXTENDED", matches = true, reason = "Fallback test for max_string_size!=EXTENDED")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateOutOfLineWithoutInternalAndRollbackUpdateScalarLob() throws Exception {
         shouldUpdateOutOfLineWithoutInternalAndRollbackUpdateScalar("CLOB");
     }
@@ -1279,6 +1298,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
     @Test
     @FixFor("debezium/dbz#1960")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateEmptyWithoutInternalAndRollbackUpdateInlineAndXml() throws Exception {
         String tableName = "DBZ1960_30";
         String tableSpec = "(ID NUMERIC(9,0) PRIMARY KEY, STR0 VARCHAR2(50), LOB0 CLOB, XML0 XMLTYPE)";
@@ -1308,6 +1328,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
     @Test
     @FixFor("debezium/dbz#1960")
+    @Disabled(WITHOUT_INTERNAL_EVENTS)
     public void shouldUpdateXmlWithoutInternalAndRollbackUpdateInlineAndXml() throws Exception {
         String tableName = "DBZ1960_31";
         String tableSpec = "(ID NUMERIC(9,0) PRIMARY KEY, XML0 XMLTYPE, XML1 XMLTYPE, LOB0 CLOB)";
