@@ -11,6 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.entry;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +28,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.SnapshotMode;
@@ -38,6 +41,8 @@ import io.debezium.doc.FixFor;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.junit.SkipWhenDatabaseVersion;
 import io.debezium.kafka.KafkaClusterUtils;
+import io.debezium.pipeline.signal.actions.snapshotting.CloseIncrementalSnapshotWindow;
+import io.debezium.pipeline.signal.actions.snapshotting.OpenIncrementalSnapshotWindow;
 import io.debezium.pipeline.signal.channels.KafkaSignalChannel;
 import io.debezium.pipeline.source.snapshot.incremental.AbstractIncrementalSnapshotTest;
 import io.debezium.relational.RelationalDatabaseConnectorConfig;
@@ -631,6 +636,47 @@ public class IncrementalSnapshotIT extends AbstractIncrementalSnapshotTest<Postg
                 null);
 
         assertThat(dbChanges).contains(entry(1, 1));
+    }
+
+    /**
+     * The first chunk of the table read after another one must be emitted in a window naming that table.
+     */
+    @Test
+    @FixFor("debezium/dbz#3237")
+    public void shouldEmitEachChunkInWindowNamingItsTable() throws Exception {
+        // One chunk per table, at the configured chunk size of 10
+        final int rowCount = 10;
+        try (JdbcConnection connection = databaseConnection()) {
+            populateTable(connection, "s1.a", rowCount);
+            populateTable(connection, "s1.b", rowCount);
+        }
+        startConnector();
+        sendAdHocSnapshotSignal("s1.a", "s1.b");
+
+        // A window's rows are emitted just before its close, so stop at the first close once all rows are in
+        final List<SourceRecord> records = new ArrayList<>();
+        consumeRecordsUntil(
+                (consumed, record) -> CloseIncrementalSnapshotWindow.NAME.equals(signalType(record))
+                        && records.stream().filter(r -> topicNames().contains(r.topic())).count() >= 2 * rowCount,
+                (consumed, record) -> "Consumed record " + consumed, waitTimeForRecordsAfterNulls(), records::add, true);
+
+        String windowTopic = null;
+        int rows = 0;
+        for (SourceRecord record : records) {
+            if (OpenIncrementalSnapshotWindow.NAME.equals(signalType(record))) {
+                final String data = ((Struct) record.value()).getStruct("after").getString("data");
+                windowTopic = server() + "." + new ObjectMapper().readTree(data).get("dataCollectionId").asText();
+            }
+            else if (topicNames().contains(record.topic())) {
+                assertThat(record.topic()).as("topic of row %s, read in the window of %s", record.key(), windowTopic).isEqualTo(windowTopic);
+                rows++;
+            }
+        }
+        assertThat(rows).isEqualTo(2 * rowCount);
+    }
+
+    private String signalType(SourceRecord record) {
+        return record.topic().equals(server() + "." + signalTableName()) ? ((Struct) record.value()).getStruct("after").getString("type") : null;
     }
 
     protected void populate4PkTable() throws SQLException {
