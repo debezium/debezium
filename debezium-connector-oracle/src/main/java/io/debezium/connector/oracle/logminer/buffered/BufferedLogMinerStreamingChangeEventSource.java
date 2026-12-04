@@ -217,6 +217,12 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
                     readScn = result.readStartScn();
 
+                    if (isMiningPassIncomplete()) {
+                        // A mined log changed while it was read, so its replacement is collected for a new session
+                        endMiningSession();
+                        needsNewSession = true;
+                    }
+
                     getMetrics().setLastBatchProcessingDuration(Duration.between(batchStartTime, Instant.now()));
                 }
                 else {
