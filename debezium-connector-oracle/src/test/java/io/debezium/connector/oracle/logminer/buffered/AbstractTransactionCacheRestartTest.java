@@ -17,11 +17,12 @@ import org.junit.jupiter.api.io.TempDir;
 import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
+import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.doc.FixFor;
 import io.debezium.relational.TableId;
 
 /**
- * Verifies that a persisted transaction buffer is correctly restored after a graceful restart.
+ * Verifies that a transaction buffer left on disk by a previous run is cleared when the connector starts.
  *
  * @author Chris Cranford
  */
@@ -41,41 +42,8 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
     }
 
     @Test
-    @FixFor("debezium/dbz#3060")
-    public void shouldRestoreTransactionWithoutEventsAfterRestart() throws Exception {
-        openProvider();
-        assertThat(cacheProvider.getTransactionCache().isEmpty()).isTrue();
-
-        // START mined, no captured DML yet
-        cacheProvider.getTransactionCache().addTransaction(createTransaction("0a000100aa000000"));
-
-        // Graceful stop and restart over the same persisted buffer
-        closeProvider();
-        openProvider();
-
-        final LogMinerTransactionCache<T> cache = cacheProvider.getTransactionCache();
-        assertThat(cache.containsTransaction("0a000100aa000000")).isTrue();
-        assertThat(cache.getTransactionCount()).isEqualTo(1);
-        assertThat(cache.isEmpty()).isFalse();
-        assertThat(cache.getTransactionEvents()).isEqualTo(0);
-
-        // Re-mining the START event, then the first captured DML
-        final T transaction = cache.getTransaction("0a000100aa000000");
-        assertThat(transaction).isNotNull();
-        cache.resetTransactionToStart(transaction);
-
-        final int eventId = transaction.getNextEventId();
-        assertThat(cache.containsTransactionEvent(transaction, eventId)).isFalse();
-        cache.addTransactionEvent(transaction, eventId, event("1"));
-
-        assertThat(cache.containsTransactionEvent(transaction, eventId)).isTrue();
-        assertThat(cache.getTransactionEventCount(transaction)).isEqualTo(1);
-        assertThat(cache.getTransactionEvents()).isEqualTo(1);
-    }
-
-    @Test
-    @FixFor("debezium/dbz#3060")
-    public void shouldRestoreTransactionsWithAndWithoutEventsAfterRestart() throws Exception {
+    @FixFor({ "debezium/dbz#3060", "debezium/dbz#2943" })
+    public void shouldClearBufferLeftByPreviousRunAfterRestart() throws Exception {
         openProvider();
 
         final T withoutEvents = createTransaction("0a000100aa000000");
@@ -85,25 +53,24 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
         cacheProvider.getTransactionCache().addTransactionEvent(withEvents, withEvents.getNextEventId(), event("1"));
         cacheProvider.getTransactionCache().addTransactionEvent(withEvents, withEvents.getNextEventId(), event("2"));
         cacheProvider.getTransactionCache().syncTransaction(withEvents);
+        cacheProvider.getProcessedTransactionsCache().put("0a000300cc000000", "100");
 
+        // Graceful stop and restart over the same persisted buffer
         closeProvider();
         openProvider();
 
         final LogMinerTransactionCache<T> cache = cacheProvider.getTransactionCache();
-        assertThat(cache.getTransactionCount()).isEqualTo(2);
-        assertThat(cache.containsTransaction(withoutEvents.getTransactionId())).isTrue();
-        assertThat(cache.containsTransaction(withEvents.getTransactionId())).isTrue();
-        assertThat(cache.getTransactionEvents()).isEqualTo(2);
+        assertThat(cache.isEmpty()).isTrue();
+        assertThat(cache.getTransactionCount()).isEqualTo(0);
+        assertThat(cache.getTransactionEvents()).isEqualTo(0);
+        assertThat(cacheProvider.getProcessedTransactionsCache().isEmpty()).isTrue();
 
-        final T restoredWithEvents = cache.getTransaction(withEvents.getTransactionId());
-        assertThat(cache.getTransactionEventCount(restoredWithEvents)).isEqualTo(2);
-
-        final T restoredWithoutEvents = cache.getTransaction(withoutEvents.getTransactionId());
-        assertThat(cache.getTransactionEventCount(restoredWithoutEvents)).isEqualTo(0);
-        cache.addTransactionEvent(restoredWithoutEvents, restoredWithoutEvents.getNextEventId(), event("3"));
-
-        assertThat(cache.getTransactionEventCount(restoredWithoutEvents)).isEqualTo(1);
-        assertThat(cache.getTransactionEvents()).isEqualTo(3);
+        // Re-mining the in-progress transaction rebuilds it from its first event
+        final T transaction = createTransaction(withEvents.getTransactionId());
+        cache.addTransaction(transaction);
+        cache.addTransactionEvent(transaction, transaction.getNextEventId(), event("1"));
+        assertThat(cache.getTransactionEventCount(transaction)).isEqualTo(1);
+        assertThat(cache.getTransactionEvents()).isEqualTo(1);
     }
 
     protected abstract CacheProvider<T> createCacheProvider();
@@ -126,6 +93,7 @@ public abstract class AbstractTransactionCacheRestartTest<T extends Transaction>
     }
 
     private static LogMinerEvent event(String rsId) {
-        return new LogMinerEvent(EventType.INSERT, Scn.ONE, TABLE, "AAAAAAAAAAAAAAAAAA", rsId, CHANGE_TIME);
+        return new LogMinerRedoEvent(EventType.INSERT, Scn.ONE, TABLE, "AAAAAAAAAAAAAAAAAA", rsId, CHANGE_TIME,
+                "TABLE", "USERS", "insert into \"SCHEMA\".\"TABLE\"(\"ID\") values ('1');", 0, null, 1L, 0L, 0L, 1, false);
     }
 }

@@ -7,7 +7,6 @@ package io.debezium.connector.oracle.logminer.buffered.infinispan;
 
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_PROCESSED_TRANSACTIONS;
-import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_SCHEMA_CHANGES;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS;
 
 import java.util.Map;
@@ -31,6 +30,7 @@ import io.debezium.connector.oracle.logminer.buffered.LogMinerCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.marshalling.LogMinerEventMarshallerImpl;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.marshalling.TransactionMarshallerImpl;
+import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 
 /**
  * Provides access to various transaction-focused caches to store transaction details in Infinispan
@@ -52,7 +52,6 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider<Infinis
     private final RemoteCacheManager cacheManager;
     private final LogMinerTransactionCache<InfinispanTransaction> transactionCache;
     private final InfinispanLogMinerCache<String, String> processedTransactionsCache;
-    private final InfinispanLogMinerCache<String, String> schemaChangesCache;
 
     public RemoteInfinispanCacheProvider(OracleConnectorConfig connectorConfig) {
         LOGGER.info("Using Infinispan in Hotrod client mode to buffer transactions");
@@ -60,9 +59,8 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider<Infinis
         this.dropBufferOnStop = connectorConfig.isLogMiningBufferDropOnStop();
         this.cacheManager = new RemoteCacheManager(createClientConfig(connectorConfig), true);
 
-        this.transactionCache = createTransactionCache(connectorConfig);
         this.processedTransactionsCache = createProcessedTransactionCache(connectorConfig);
-        this.schemaChangesCache = createSchemaChangesCache(connectorConfig);
+        this.transactionCache = createTransactionCache(connectorConfig);
 
         displayCacheStatistics();
     }
@@ -70,11 +68,6 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider<Infinis
     @Override
     public LogMinerTransactionCache<InfinispanTransaction> getTransactionCache() {
         return transactionCache;
-    }
-
-    @Override
-    public LogMinerCache<String, String> getSchemaChangesCache() {
-        return schemaChangesCache;
     }
 
     @Override
@@ -89,13 +82,11 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider<Infinis
             if (dropBufferOnStop) {
                 LOGGER.info("Clearing infinispan caches");
                 transactionCache.clear();
-                schemaChangesCache.clear();
                 processedTransactionsCache.clear();
 
                 // this block should only be used by tests, should we wrap this in case admin rights aren't given?
                 cacheManager.administration().removeCache(TRANSACTIONS_CACHE_NAME);
                 cacheManager.administration().removeCache(PROCESSED_TRANSACTIONS_CACHE_NAME);
-                cacheManager.administration().removeCache(SCHEMA_CHANGES_CACHE_NAME);
                 cacheManager.administration().removeCache(EVENTS_CACHE_NAME);
             }
             LOGGER.info("Shutting down infinispan remote caches");
@@ -131,19 +122,18 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider<Infinis
     }
 
     private InfinispanLogMinerTransactionCache createTransactionCache(OracleConnectorConfig connectorConfig) {
-        return new InfinispanLogMinerTransactionCache(
-                createCache(TRANSACTIONS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS),
-                createCache(EVENTS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS));
+        final RemoteCache<String, InfinispanTransaction> transactions = createCache(TRANSACTIONS_CACHE_NAME, connectorConfig,
+                LOG_MINING_BUFFER_INFINISPAN_CACHE_TRANSACTIONS);
+        final RemoteCache<String, LogMinerEvent> events = createCache(EVENTS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_EVENTS);
+
+        clearBufferLeftByPreviousRun(processedTransactionsCache, new InfinispanLogMinerCache<>(transactions), new InfinispanLogMinerCache<>(events));
+
+        return new InfinispanLogMinerTransactionCache(transactions, events);
     }
 
     private InfinispanLogMinerCache<String, String> createProcessedTransactionCache(OracleConnectorConfig connectorConfig) {
         return new InfinispanLogMinerCache<>(
                 createCache(PROCESSED_TRANSACTIONS_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_PROCESSED_TRANSACTIONS));
-    }
-
-    private InfinispanLogMinerCache<String, String> createSchemaChangesCache(OracleConnectorConfig connectorConfig) {
-        return new InfinispanLogMinerCache<>(
-                createCache(SCHEMA_CHANGES_CACHE_NAME, connectorConfig, LOG_MINING_BUFFER_INFINISPAN_CACHE_SCHEMA_CHANGES));
     }
 
     private static Configuration createClientConfig(OracleConnectorConfig connectorConfig) {

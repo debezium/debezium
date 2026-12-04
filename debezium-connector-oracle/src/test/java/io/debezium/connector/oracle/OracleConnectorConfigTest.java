@@ -652,6 +652,39 @@ public class OracleConnectorConfigTest {
         assertThat(config.validateAndRecord(fields, LOGGER::error)).isFalse();
     }
 
+    @Test
+    @FixFor("debezium/dbz#2943")
+    @SuppressWarnings("deprecation")
+    public void shouldWarnButPassValidationWhenRemovedSchemaChangesCacheOptionsAreSet() {
+        final LogInterceptor logInterceptor = new LogInterceptor(OracleConnectorConfig.class);
+        final Configuration config = logMinerConfig("logminer")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, OracleConnectorConfig.LogMiningBufferType.INFINISPAN_EMBEDDED)
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_SCHEMA_CHANGES, "<local-cache/>")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG, "<cache/>")
+                .build();
+
+        final List<Field> fields = List.of(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_SCHEMA_CHANGES,
+                OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG);
+        assertThat(config.validateAndRecord(fields, LOGGER::error)).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The 'log.mining.buffer.infinispan.cache.schema_changes' option is no longer used")).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("The 'log.mining.buffer.ehcache.schemachanges.config' option is no longer used")).isTrue();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    @SuppressWarnings("deprecation")
+    public void shouldNotRequireRemovedSchemaChangesCacheOptions() {
+        final LogInterceptor logInterceptor = new LogInterceptor(OracleConnectorConfig.class);
+        final Configuration config = logMinerConfig("logminer")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, OracleConnectorConfig.LogMiningBufferType.INFINISPAN_EMBEDDED)
+                .build();
+
+        final List<Field> fields = List.of(OracleConnectorConfig.LOG_MINING_BUFFER_INFINISPAN_CACHE_SCHEMA_CHANGES,
+                OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG);
+        assertThat(config.validateAndRecord(fields, LOGGER::error)).isTrue();
+        assertThat(logInterceptor.containsWarnMessage("schema changes cache has been removed")).isFalse();
+    }
+
     private static Configuration.Builder logMinerConfig(String adapter) {
         return Configuration.create()
                 .with(CommonConnectorConfig.TOPIC_PREFIX, "myserver")

@@ -40,6 +40,7 @@ import io.debezium.connector.oracle.OracleValueConverters;
 import io.debezium.connector.oracle.RedoThreadState;
 import io.debezium.connector.oracle.RedoThreadState.RedoThread;
 import io.debezium.connector.oracle.Scn;
+import io.debezium.connector.oracle.TruncateReceiver;
 import io.debezium.connector.oracle.jdbc.CaptureMode;
 import io.debezium.connector.oracle.jdbc.OracleConnectionFactory;
 import io.debezium.connector.oracle.logminer.LogFileCollector.LogFilesResult;
@@ -54,7 +55,6 @@ import io.debezium.connector.oracle.logminer.events.LobWriteEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
 import io.debezium.connector.oracle.logminer.events.RedoSqlDmlEvent;
-import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
 import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 import io.debezium.connector.oracle.logminer.events.SelectLobLocatorEvent;
 import io.debezium.connector.oracle.logminer.events.XmlBeginEvent;
@@ -320,6 +320,24 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * @throws InterruptedException if the thread is interrupted
      */
     protected abstract void enqueueEvent(LogMinerEventRow event, LogMinerEvent dispatchedEvent) throws InterruptedException;
+
+    /**
+     * Handles a row that carries change data: a DML row, or a LOB, XML, or extended string row. An implementation
+     * either resolves the row right away with {@link #resolveRowEvent}, or keeps it to resolve later.
+     *
+     * @param event the event, should not be {@code null}
+     * @throws SQLException if a database exception is thrown
+     * @throws InterruptedException if the thread is interrupted
+     */
+    protected abstract void handleRowEvent(LogMinerEventRow event) throws SQLException, InterruptedException;
+
+    /**
+     * Receives the events that {@link #resolveRowEvent} produces from a row.
+     */
+    @FunctionalInterface
+    protected interface RowEventReceiver {
+        void accept(LogMinerEvent event) throws InterruptedException;
+    }
 
     /**
      * Handles processing {@code DDL} operations that perform {@code TRUNCATE} statements.
@@ -616,21 +634,39 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                     case COMMIT -> handleCommitEvent(event);
                     case ROLLBACK -> handleRollbackEvent(event);
                     case DDL -> handleSchemaChangeEvent(event);
-                    case INSERT, UPDATE, DELETE -> handleDataChangeEvent(event);
                     case REPLICATION_MARKER -> handleReplicationMarkerEvent(event);
                     case UNSUPPORTED -> handleUnsupportedEvent(event);
-                    case SELECT_LOB_LOCATOR -> handleSelectLobLocatorEvent(event);
-                    case LOB_WRITE -> handleLobWriteEvent(event);
-                    case LOB_ERASE -> handleLobEraseEvent(event);
-                    case XML_BEGIN -> handleXmlBeginEvent(event);
-                    case XML_WRITE -> handleXmlWriteEvent(event);
-                    case XML_END -> handleXmlEndEvent(event);
-                    case EXTENDED_STRING_BEGIN -> handleExtendedStringBeginEvent(event);
-                    case EXTENDED_STRING_WRITE -> handleExtendedStringWriteEvent(event);
+                    case INSERT, UPDATE, DELETE, SELECT_LOB_LOCATOR, LOB_WRITE, LOB_ERASE, XML_BEGIN, XML_WRITE, XML_END,
+                            EXTENDED_STRING_BEGIN, EXTENDED_STRING_WRITE ->
+                        handleRowEvent(event);
                     case EXTENDED_STRING_END -> handleExtendedStringEndEvent(event);
                     default -> Loggings.logDebugAndTraceRecord(LOGGER, event, "Skipped event {}", event.getEventType());
                 }
             }
+        }
+    }
+
+    /**
+     * Resolves a row that carries change data into the events it produces, which are passed to the receiver.
+     *
+     * @param event the event, should not be {@code null}
+     * @param receiver receives the resolved events, should not be {@code null}
+     * @throws SQLException if a database exception is thrown
+     * @throws InterruptedException if the thread is interrupted
+     * @throws DebeziumException if the event is not a row that carries change data
+     */
+    protected void resolveRowEvent(LogMinerEventRow event, RowEventReceiver receiver) throws SQLException, InterruptedException {
+        switch (event.getEventType()) {
+            case INSERT, UPDATE, DELETE -> handleDataChangeEvent(event, receiver);
+            case SELECT_LOB_LOCATOR -> handleSelectLobLocatorEvent(event, receiver);
+            case LOB_WRITE -> handleLobWriteEvent(event, receiver);
+            case LOB_ERASE -> handleLobEraseEvent(event, receiver);
+            case XML_BEGIN -> handleXmlBeginEvent(event, receiver);
+            case XML_WRITE -> handleXmlWriteEvent(event, receiver);
+            case XML_END -> handleXmlEndEvent(event, receiver);
+            case EXTENDED_STRING_BEGIN -> handleExtendedStringBeginEvent(event, receiver);
+            case EXTENDED_STRING_WRITE -> handleExtendedStringWriteEvent(event, receiver);
+            default -> throw new DebeziumException("Unexpected row event type " + event.getEventType());
         }
     }
 
@@ -719,10 +755,11 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * Handles processing {@code INSERT}, {@code UPDATE}, and {@code DELETE} operation events.
      *
      * @param event the event, should not be {@code null}
+     * @param receiver receives the resolved events, should not be {@code null}
      * @throws SQLException if a database exception is thrown
      * @throws InterruptedException if the thread is interrupted
      */
-    protected void handleDataChangeEvent(LogMinerEventRow event) throws SQLException, InterruptedException {
+    protected void handleDataChangeEvent(LogMinerEventRow event, RowEventReceiver receiver) throws SQLException, InterruptedException {
         if (!event.isRollbackFlag() && Strings.isNullOrBlank(event.getRedoSql())) {
             LOGGER.trace("Data event in transaction {} with SCN {} has empty redo SQL: {}",
                     event.getTransactionId(), event.getScn(), Loggings.maybeRedactSensitiveData(event));
@@ -759,12 +796,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         final Table table = getTableForDataEvent(event);
         if (table != null) {
             if (isDispatchAllowedForDataChangeEvent(event)) {
-                if (event.isRollbackFlag()) {
-                    enqueueEvent(event, new RollbackToSavepointEvent(event));
-                }
-                else {
-                    dispatchDataChangeEventInternal(event, table);
-                }
+                dispatchDataChangeEventInternal(event, table, receiver);
             }
         }
     }
@@ -773,9 +805,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * Handles processing {@code SELECT_LOB_LOCATOR} operation events.
      *
      * @param event the event, should not be {@code null}
+     * @param receiver receives the resolved events, should not be {@code null}
      * @throws InterruptedException if the thread is interrupted
      */
-    protected void handleSelectLobLocatorEvent(LogMinerEventRow event) throws InterruptedException {
+    protected void handleSelectLobLocatorEvent(LogMinerEventRow event, RowEventReceiver receiver) throws InterruptedException {
         if (getConfig().isLobEnabled()) {
             final TableId tableId = event.getTableId();
             final Table table = getSchema().tableFor(tableId);
@@ -787,7 +820,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             parsedEvent.setObjectName(event.getTableName());
             parsedEvent.setObjectOwner(event.getTablespaceName());
 
-            enqueueEvent(event, new SelectLobLocatorEvent(
+            receiver.accept(new SelectLobLocatorEvent(
                     event,
                     parsedEvent,
                     selectLobParser.getColumnName(),
@@ -801,9 +834,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * Handles processing {@code LOB_WRITE} operation events.
      *
      * @param event the event, should not be {@code null}
+     * @param receiver receives the resolved events, should not be {@code null}
      * @throws InterruptedException if the thread is interrupted
      */
-    protected void handleLobWriteEvent(LogMinerEventRow event) throws InterruptedException {
+    protected void handleLobWriteEvent(LogMinerEventRow event, RowEventReceiver receiver) throws InterruptedException {
         if (getConfig().isLobEnabled() && !Strings.isNullOrEmpty(event.getRedoSql())) {
             final TableId tableId = event.getTableId();
             final Table table = getSchema().tableFor(tableId);
@@ -813,7 +847,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
             final LobWrite parsedEvent = LobWriteParser.parse(event.getRedoSql());
             if (parsedEvent != null) {
-                enqueueEvent(event, new LobWriteEvent(event, parsedEvent));
+                receiver.accept(new LobWriteEvent(event, parsedEvent));
             }
         }
     }
@@ -822,14 +856,15 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * Handles processing {@code LOB_ERASE} operation events.
      *
      * @param event the event, should not be {@code null}
+     * @param receiver receives the resolved events, should not be {@code null}
      * @throws InterruptedException if the thread is interrupted
      */
-    protected void handleLobEraseEvent(LogMinerEventRow event) throws InterruptedException {
+    protected void handleLobEraseEvent(LogMinerEventRow event, RowEventReceiver receiver) throws InterruptedException {
         if (getConfig().isLobEnabled()) {
             final TableId tableId = event.getTableId();
             final Table table = getSchema().tableFor(tableId);
             if (table != null) {
-                enqueueEvent(event, new LobEraseEvent(event));
+                receiver.accept(new LobEraseEvent(event));
             }
         }
     }
@@ -838,9 +873,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * Handles processing {@code 32K_BEGIN} operation events.
      *
      * @param event the event, should not be {@code null}
+     * @param receiver receives the resolved events, should not be {@code null}
      * @throws InterruptedException if the thread is interrupted
      */
-    protected void handleExtendedStringBeginEvent(LogMinerEventRow event) throws InterruptedException {
+    protected void handleExtendedStringBeginEvent(LogMinerEventRow event, RowEventReceiver receiver) throws InterruptedException {
         if (getConfig().isLobEnabled()) {
             final TableId tableId = event.getTableId();
             final Table table = getSchema().tableFor(tableId);
@@ -852,7 +888,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             parsedEvent.setObjectName(event.getTableName());
             parsedEvent.setObjectOwner(event.getTablespaceName());
 
-            enqueueEvent(event, new ExtendedStringBeginEvent(event, parsedEvent, extendedStringParser.getColumnName()));
+            receiver.accept(new ExtendedStringBeginEvent(event, parsedEvent, extendedStringParser.getColumnName()));
 
             getMetrics().incrementTotalChangesCount();
         }
@@ -862,9 +898,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * Handles processing {@code 32K_WRITE} operation events.
      *
      * @param event the event, should not be {@code null}
+     * @param receiver receives the resolved events, should not be {@code null}
      * @throws InterruptedException if the thread is interrupted
      */
-    protected void handleExtendedStringWriteEvent(LogMinerEventRow event) throws InterruptedException {
+    protected void handleExtendedStringWriteEvent(LogMinerEventRow event, RowEventReceiver receiver) throws InterruptedException {
         if (getConfig().isLobEnabled() && !Strings.isNullOrEmpty(event.getRedoSql())) {
             final TableId tableId = event.getTableId();
             final Table table = getSchema().tableFor(tableId);
@@ -880,7 +917,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                 throw new ParsingException(null, "Failed to parse 32K_WRITE event", e);
             }
 
-            enqueueEvent(event, new ExtendedStringWriteEvent(event, data));
+            receiver.accept(new ExtendedStringWriteEvent(event, data));
         }
     }
 
@@ -897,9 +934,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * Handles processing {@code XML_BEGIN} operation events.
      *
      * @param event the event, should not be {@code null}
+     * @param receiver receives the resolved events, should not be {@code null}
      * @throws InterruptedException if the thread is interrupted
      */
-    protected void handleXmlBeginEvent(LogMinerEventRow event) throws InterruptedException {
+    protected void handleXmlBeginEvent(LogMinerEventRow event, RowEventReceiver receiver) throws InterruptedException {
         if (getConfig().isLobEnabled()) {
             final TableId tableId = event.getTableId();
             final Table table = getSchema().tableFor(tableId);
@@ -911,7 +949,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             result.parsedEvent().setObjectName(event.getTableName());
             result.parsedEvent().setObjectOwner(event.getTablespaceName());
 
-            enqueueEvent(event, new XmlBeginEvent(event, result.parsedEvent(), result.columnName()));
+            receiver.accept(new XmlBeginEvent(event, result.parsedEvent(), result.columnName()));
         }
     }
 
@@ -919,15 +957,16 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * Handles processing {@code XML_WRITE} operation events.
      *
      * @param event the event, should not be {@code null}
+     * @param receiver receives the resolved events, should not be {@code null}
      * @throws InterruptedException if the thread is interrupted
      */
-    protected void handleXmlWriteEvent(LogMinerEventRow event) throws InterruptedException {
+    protected void handleXmlWriteEvent(LogMinerEventRow event, RowEventReceiver receiver) throws InterruptedException {
         if (getConfig().isLobEnabled()) {
             final TableId tableId = event.getTableId();
             final Table table = getSchema().tableFor(tableId);
             if (table != null) {
                 final XmlWriteParser.XmlWrite parsedEvent = XmlWriteParser.parse(event, getSchema().getValueConverters().getDatabaseCharacterSet());
-                enqueueEvent(event, new XmlWriteEvent(event, parsedEvent.data(), parsedEvent.length()));
+                receiver.accept(new XmlWriteEvent(event, parsedEvent.data(), parsedEvent.length()));
             }
         }
     }
@@ -936,14 +975,15 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * Handles processing {@code XML_END} operation events.
      *
      * @param event the event, should not be {@code null}
+     * @param receiver receives the resolved events, should not be {@code null}
      * @throws InterruptedException if the thread is interrupted
      */
-    protected void handleXmlEndEvent(LogMinerEventRow event) throws InterruptedException {
+    protected void handleXmlEndEvent(LogMinerEventRow event, RowEventReceiver receiver) throws InterruptedException {
         if (getConfig().isLobEnabled()) {
             final TableId tableId = event.getTableId();
             final Table table = getSchema().tableFor(tableId);
             if (table != null) {
-                enqueueEvent(event, new XmlEndEvent(event));
+                receiver.accept(new XmlEndEvent(event));
             }
         }
     }
@@ -1373,6 +1413,22 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         getOffsetContext().setRowId("");
         getOffsetContext().setTransactionSequence(event.getTransactionSequence());
 
+        dispatchSchemaChangeEvent(tableId, event.getObjectId(), event.getRedoSql(), event.getChangeTime(), () -> handleTruncateEvent(event));
+    }
+
+    /**
+     * Dispatches a schema change event with the current offsets.
+     *
+     * @param tableId the changed table, should not be {@code null}
+     * @param objectId the object identifier of the changed table
+     * @param ddl the DDL statement, should not be {@code null}
+     * @param changeTime the time of the change, should not be {@code null}
+     * @param truncateReceiver called when the DDL statement truncates the table, should not be {@code null}
+     * @throws InterruptedException if the thread is interrupted
+     */
+    protected void dispatchSchemaChangeEvent(TableId tableId, long objectId, String ddl, Instant changeTime,
+                                             TruncateReceiver truncateReceiver)
+            throws InterruptedException {
         getEventDispatcher().dispatchSchemaChangeEvent(
                 getPartition(),
                 getOffsetContext(),
@@ -1384,14 +1440,14 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                         tableId,
                         tableId.catalog(),
                         tableId.schema(),
-                        event.getObjectId(),
+                        objectId,
                         // ALTER TABLE does not populate the data object id, pass object id on purpose
-                        event.getObjectId(),
-                        event.getRedoSql(),
+                        objectId,
+                        ddl,
                         getSchema(),
-                        event.getChangeTime(),
+                        changeTime,
                         getMetrics(),
-                        () -> handleTruncateEvent(event)));
+                        truncateReceiver));
 
         if (isDictionaryMismatchPossible()) {
             // Remove table from the column-based parser cache
@@ -1407,15 +1463,16 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      *
      * @param event the event, should not be {@code null}
      * @param table the event's relational table, should not be {@code null}
+     * @param receiver receives the resolved events, should not be {@code null}
      * @throws InterruptedException if the thread is interrupted
      */
-    protected void dispatchDataChangeEventInternal(LogMinerEventRow event, Table table) throws InterruptedException {
+    protected void dispatchDataChangeEventInternal(LogMinerEventRow event, Table table, RowEventReceiver receiver) throws InterruptedException {
         final LogMinerDmlEntry parsedEvent = parseDmlStatement(event, table);
         if (parsedEvent != null) {
             parsedEvent.setObjectName(event.getTableName());
             parsedEvent.setObjectOwner(event.getTablespaceName());
 
-            enqueueEvent(event, getConfig().isLogMiningIncludeRedoSql()
+            receiver.accept(getConfig().isLogMiningIncludeRedoSql()
                     ? new RedoSqlDmlEvent(event, parsedEvent, event.getRedoSql())
                     : new DmlEvent(event, parsedEvent));
 
@@ -1486,12 +1543,6 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         else if (tableId != null && getSchema().storeOnlyCapturedTables() && !tableFilter.isIncluded(tableId)) {
             Loggings.logDebugAndTraceRecord(LOGGER, event,
                     "Skipped DDL associated with table '{}' because schema history only stores included tables.", tableId);
-            return true;
-        }
-        else if (getOffsetContext().getCommitScn().hasEventScnBeenHandled(event)) {
-            final Scn commitScn = getOffsetContext().getCommitScn().getCommitScnForRedoThread(event.getThread());
-            LOGGER.trace("DDL skipped with SCN {} <= Commit SCN {} for thread {}: {}",
-                    event.getScn(), commitScn, event.getThread(), Loggings.maybeRedactSensitiveData(event));
             return true;
         }
 
@@ -1644,7 +1695,19 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * @throws InterruptedException if the thread is interrupted while dispatching a schema change event
      */
     protected Table getTableForDataEvent(LogMinerEventRow event) throws SQLException, InterruptedException {
-        final TableId tableId = getTableIdForDataEvent(event);
+        return getTableForDataEvent(getTableIdForDataEvent(event));
+    }
+
+    /**
+     * Resolves the relational table of a data event by its identifier, fetching an included table that the
+     * schema does not know yet.
+     *
+     * @param tableId the relational table identifier, can be {@code null}
+     * @return the relational table, can be {@code null} if the table is not known and not included
+     * @throws SQLException if a database exception occurred
+     * @throws InterruptedException if the thread is interrupted
+     */
+    protected Table getTableForDataEvent(TableId tableId) throws SQLException, InterruptedException {
         if (tableId != null) {
             final Table table = getSchema().tableFor(tableId);
             if (table != null) {

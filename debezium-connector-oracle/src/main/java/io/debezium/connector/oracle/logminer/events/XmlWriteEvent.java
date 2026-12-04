@@ -5,11 +5,6 @@
  */
 package io.debezium.connector.oracle.logminer.events;
 
-import java.time.Instant;
-
-import io.debezium.connector.oracle.Scn;
-import io.debezium.relational.TableId;
-
 /**
  * An event that represents a write operation of an XML document in the event stream.
  *
@@ -22,12 +17,6 @@ public class XmlWriteEvent extends LogMinerEvent {
 
     public XmlWriteEvent(LogMinerEventRow row, String xml, Integer length) {
         super(row);
-        this.xml = xml;
-        this.length = length;
-    }
-
-    public XmlWriteEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId, Instant changeTime, String xml, Integer length) {
-        super(eventType, scn, tableId, rowId, rsId, changeTime);
         this.xml = xml;
         this.length = length;
     }

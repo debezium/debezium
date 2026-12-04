@@ -14,6 +14,8 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 
 import io.debezium.config.Configuration;
@@ -33,10 +35,13 @@ import io.debezium.connector.oracle.logminer.events.ExtendedStringWriteEvent;
 import io.debezium.connector.oracle.logminer.events.LobEraseEvent;
 import io.debezium.connector.oracle.logminer.events.LobWriteEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
+import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
+import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.connector.oracle.logminer.events.SelectLobLocatorEvent;
 import io.debezium.connector.oracle.logminer.events.XmlBeginEvent;
 import io.debezium.connector.oracle.logminer.events.XmlEndEvent;
 import io.debezium.connector.oracle.logminer.events.XmlWriteEvent;
+import io.debezium.connector.oracle.logminer.parser.LogMinerDmlEntryImpl;
 import io.debezium.connector.oracle.util.TestHelper;
 import io.debezium.doc.FixFor;
 import io.debezium.relational.Column;
@@ -58,6 +63,8 @@ import oracle.sql.CharacterSet;
  *
  * @author Chris Cranford
  */
+@ParameterizedClass
+@EnumSource(StatementGroupCommitConsumer.SequenceSource.class)
 public class StatementGroupCommitConsumerTest {
 
     private static final TableId TABLE_ID = TableId.parse("ORCLPDB1.DEBEZIUM.TEST_XML");
@@ -75,11 +82,17 @@ public class StatementGroupCommitConsumerTest {
     private static final int XML_INDEX = 2;
     private static final int DOC_INDEX = 3;
 
+    private final StatementGroupCommitConsumer.SequenceSource sequenceSource;
+
     private OracleConnectorConfig connectorConfig;
     private OracleDatabaseSchema schema;
     private List<LogMinerEvent> dispatched;
     private List<Long> dispatchedSequences;
     private long scn;
+
+    StatementGroupCommitConsumerTest(StatementGroupCommitConsumer.SequenceSource sequenceSource) {
+        this.sequenceSource = sequenceSource;
+    }
 
     @BeforeEach
     void before() {
@@ -367,13 +380,12 @@ public class StatementGroupCommitConsumerTest {
     @Test
     @FixFor("debezium/dbz#3100")
     public void shouldEmitUnavailableValueForLocatorWriteSeparatedByAnotherTableChange() throws Exception {
-        final DmlEvent plain = plainInsert("p1");
         final List<LogMinerEvent> beforePlain = new ArrayList<>();
         try (StatementGroupCommitConsumer consumer = createConsumer()) {
             accept(consumer, insert());
             accept(consumer, selectClobLocator());
             accept(consumer, lobWrite("abc", 0));
-            accept(consumer, plain);
+            accept(consumer, plainInsert("p1"));
             // Nothing is held back once another change arrives
             beforePlain.addAll(dispatched);
             accept(consumer, selectClobLocator());
@@ -586,8 +598,8 @@ public class StatementGroupCommitConsumerTest {
     @FixFor("debezium/dbz#3100")
     public void shouldDispatchSecondJsonLocatorOfRowAsSeparateEvent() throws Exception {
         try (StatementGroupCommitConsumer consumer = createConsumer()) {
-            accept(consumer, new DmlEvent(EventType.INSERT, nextScn(), JSON_TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                    new Object[0], new Object[]{ "test3", "/* JSON */ EMPTY_BLOB()" }));
+            accept(consumer, new DmlEvent(row(EventType.INSERT, JSON_TABLE_ID, ROW_ID),
+                    LogMinerDmlEntryImpl.forInsert(new Object[]{ "test3", "/* JSON */ EMPTY_BLOB()" })));
             accept(consumer, jsonLocator());
             accept(consumer, jsonWrite("HEXTORAW('0102')"));
             // An update of the document has no row event of its own, only another locator
@@ -606,8 +618,7 @@ public class StatementGroupCommitConsumerTest {
     public void shouldIgnoreLobWritesWhenValueOfLocatorColumnIsMalformed() throws Exception {
         final String malformed = "HEXTORAW('ZZ')";
         try (StatementGroupCommitConsumer consumer = createConsumer()) {
-            accept(consumer, new DmlEvent(EventType.INSERT, nextScn(), JSON_TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                    new Object[0], new Object[]{ "test3", malformed }));
+            accept(consumer, new DmlEvent(row(EventType.INSERT, JSON_TABLE_ID, ROW_ID), LogMinerDmlEntryImpl.forInsert(new Object[]{ "test3", malformed })));
             // The column's value cannot be started from the malformed literal, so the writes have nowhere to go
             accept(consumer, jsonLocator());
             accept(consumer, jsonWrite("HEXTORAW('0102')"));
@@ -617,9 +628,108 @@ public class StatementGroupCommitConsumerTest {
         assertThat(((DmlEvent) dispatched.get(0)).getNewValues()[DATA_INDEX]).isEqualTo(malformed);
     }
 
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void shouldHandOverSequenceOfEachDispatchedEvent() throws Exception {
+        try (StatementGroupCommitConsumer consumer = createConsumer()) {
+            accept(consumer, insert());
+            accept(consumer, xmlBegin());
+            accept(consumer, xmlWrite("<row>a</row>"));
+            accept(consumer, xmlEnd());
+            accept(consumer, plainInsert());
+        }
+
+        assertThat(dispatched).extracting(LogMinerEvent::getEventType).containsExactly(EventType.INSERT, EventType.INSERT);
+        switch (sequenceSource) {
+            // The squashed group counts once
+            case DISPATCH_ORDER -> assertThat(dispatchedSequences).containsExactly(1L, 2L);
+            // Each test event carries its SCN as its sequence: the squashed group has its XML end's, so a resumed
+            // transaction skips the whole group, and the plain insert has its own
+            case LOGMINER_SEQUENCE -> assertThat(dispatchedSequences).containsExactly(5L, 6L);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void shouldDispatchGroupHeldBeforeBarrierFirst() throws Exception {
+        try (StatementGroupCommitConsumer consumer = createConsumer()) {
+            accept(consumer, insert());
+            accept(consumer, xmlBegin());
+            accept(consumer, xmlWrite("<row>a</row>"));
+            accept(consumer, xmlEnd());
+            acceptBarrier(consumer, schemaChange());
+        }
+
+        assertThat(dispatched).extracting(LogMinerEvent::getEventType).containsExactly(EventType.INSERT, EventType.DDL);
+        assertThat(((DmlEvent) dispatched.get(0)).getNewValues()[XML_INDEX]).isEqualTo("<row>a</row>");
+        switch (sequenceSource) {
+            case DISPATCH_ORDER -> assertThat(dispatchedSequences).containsExactly(1L, 2L);
+            case LOGMINER_SEQUENCE -> assertThat(dispatchedSequences).containsExactly(5L, 6L);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void shouldNotGroupEventsAcrossBarrier() throws Exception {
+        try (StatementGroupCommitConsumer consumer = createConsumer()) {
+            accept(consumer, insert());
+            acceptBarrier(consumer, schemaChange());
+            // Without the barrier, the document would be written into the insert
+            accept(consumer, xmlBegin());
+            accept(consumer, xmlWrite("<row>a</row>"));
+            accept(consumer, xmlEnd());
+        }
+
+        assertThat(dispatched).extracting(LogMinerEvent::getEventType).containsExactly(EventType.INSERT, EventType.DDL, EventType.XML_BEGIN);
+        assertThat(((DmlEvent) dispatched.get(0)).getNewValues()[XML_INDEX]).isNull();
+        assertThat(((DmlEvent) dispatched.get(2)).getNewValues()[XML_INDEX]).isEqualTo("<row>a</row>");
+        switch (sequenceSource) {
+            case DISPATCH_ORDER -> assertThat(dispatchedSequences).containsExactly(1L, 2L, 3L);
+            case LOGMINER_SEQUENCE -> assertThat(dispatchedSequences).containsExactly(2L, 3L, 6L);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void shouldResolveHeldLocatorBeforeBarrier() throws Exception {
+        final String statementRowId = "AAAAAAAAAAAAAAAAAA";
+        try (StatementGroupCommitConsumer consumer = createConsumer()) {
+            accept(consumer, insert());
+            accept(consumer, selectClobLocator("test3", statementRowId));
+            accept(consumer, lobWrite("insert value", 0));
+            // Held until the next event shows what it is for, which is the barrier
+            accept(consumer, selectClobLocator("test3", statementRowId));
+            acceptBarrier(consumer, schemaChange());
+        }
+
+        assertThat(dispatched).extracting(LogMinerEvent::getEventType).containsExactly(EventType.INSERT, EventType.DDL);
+        assertThat(((DmlEvent) dispatched.get(0)).getNewValues()[DOC_INDEX]).isEqualTo("insert value");
+        switch (sequenceSource) {
+            case DISPATCH_ORDER -> assertThat(dispatchedSequences).containsExactly(1L, 2L);
+            // The held locator joins the group, which then has its sequence
+            case LOGMINER_SEQUENCE -> assertThat(dispatchedSequences).containsExactly(5L, 6L);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void shouldDispatchBarrierInOrderWhenLobIsDisabled() throws Exception {
+        connectorConfig = new OracleConnectorConfig(TestHelper.defaultConfig().build());
+        try (StatementGroupCommitConsumer consumer = createConsumer()) {
+            accept(consumer, plainInsert("1"));
+            acceptBarrier(consumer, schemaChange());
+            accept(consumer, plainInsert("2"));
+        }
+
+        assertThat(dispatched).extracting(LogMinerEvent::getEventType).containsExactly(EventType.INSERT, EventType.DDL, EventType.INSERT);
+        switch (sequenceSource) {
+            case DISPATCH_ORDER -> assertThat(dispatchedSequences).containsExactly(1L, 2L, 3L);
+            case LOGMINER_SEQUENCE -> assertThat(dispatchedSequences).containsExactly(2L, 3L, 4L);
+        }
+    }
+
     private DmlEvent delete() {
-        return new DmlEvent(EventType.DELETE, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                new Object[]{ "test3", "data", null, null }, new Object[0]);
+        return new DmlEvent(row(EventType.DELETE, TABLE_ID, ROW_ID), LogMinerDmlEntryImpl.forDelete(new Object[]{ "test3", "data", null, null }));
     }
 
     private void assertSingleEvent(EventType eventType, String expectedXml) {
@@ -635,32 +745,34 @@ public class StatementGroupCommitConsumerTest {
 
     private StatementGroupCommitConsumer createConsumer(StatementGroupCommitConsumer.LobValueResolver lobValueResolver) {
         return new StatementGroupCommitConsumer(
-                (event, eventIndex, eventTrxId, eventTrxSeq, eventsProcessed) -> {
+                (event, transactionId, sequence) -> {
                     dispatched.add(event);
-                    dispatchedSequences.add(eventTrxSeq);
+                    dispatchedSequences.add(sequence);
                 },
+                sequenceSource,
                 connectorConfig,
                 schema,
                 lobValueResolver);
     }
 
     private void accept(StatementGroupCommitConsumer consumer, LogMinerEvent event) throws InterruptedException {
-        consumer.accept(event, TRANSACTION_ID, scn);
+        consumer.accept(event, TRANSACTION_ID);
+    }
+
+    private void acceptBarrier(StatementGroupCommitConsumer consumer, LogMinerEvent event) throws InterruptedException {
+        consumer.acceptBarrier(event, TRANSACTION_ID);
     }
 
     private DmlEvent insert() {
-        return new DmlEvent(EventType.INSERT, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                new Object[0], new Object[]{ "test3", "data", null, null });
+        return new DmlEvent(row(EventType.INSERT, TABLE_ID, ROW_ID), LogMinerDmlEntryImpl.forInsert(new Object[]{ "test3", "data", null, null }));
     }
 
     private DmlEvent insert(String recId) {
-        return new DmlEvent(EventType.INSERT, nextScn(), TABLE_ID, OTHER_ROW_ID, "rsId", Instant.now(),
-                new Object[0], new Object[]{ recId, "data", null, null });
+        return new DmlEvent(row(EventType.INSERT, TABLE_ID, OTHER_ROW_ID), LogMinerDmlEntryImpl.forInsert(new Object[]{ recId, "data", null, null }));
     }
 
     private DmlEvent delete(String recId) {
-        return new DmlEvent(EventType.DELETE, nextScn(), TABLE_ID, OTHER_ROW_ID, "rsId", Instant.now(),
-                new Object[]{ recId, "data", null, null }, new Object[0]);
+        return new DmlEvent(row(EventType.DELETE, TABLE_ID, OTHER_ROW_ID), LogMinerDmlEntryImpl.forDelete(new Object[]{ recId, "data", null, null }));
     }
 
     private DmlEvent plainInsert() {
@@ -668,89 +780,99 @@ public class StatementGroupCommitConsumerTest {
     }
 
     private DmlEvent plainInsert(String recId) {
-        return new DmlEvent(EventType.INSERT, nextScn(), PLAIN_TABLE_ID, OTHER_ROW_ID, "rsId", Instant.now(),
-                new Object[0], new Object[]{ recId, "data" });
+        return new DmlEvent(row(EventType.INSERT, PLAIN_TABLE_ID, OTHER_ROW_ID), LogMinerDmlEntryImpl.forInsert(new Object[]{ recId, "data" }));
     }
 
     private SelectLobLocatorEvent selectClobLocator(String recId, String rowId) {
-        return new SelectLobLocatorEvent(EventType.SELECT_LOB_LOCATOR, nextScn(), TABLE_ID, rowId, "rsId", Instant.now(),
-                new Object[]{ recId, "data", null, null }, new Object[]{ recId, "data", null, null }, CLOB_COLUMN, false);
+        return new SelectLobLocatorEvent(row(EventType.SELECT_LOB_LOCATOR, TABLE_ID, rowId),
+                LogMinerDmlEntryImpl.forLobLocator(new Object[]{ recId, "data", null, null }), CLOB_COLUMN, false);
     }
 
     private DmlEvent update(String data) {
-        return new DmlEvent(EventType.UPDATE, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                new Object[]{ "test3", "data", OracleValueConverters.UNAVAILABLE_VALUE, OracleValueConverters.UNAVAILABLE_VALUE },
-                new Object[]{ "test3", data, OracleValueConverters.UNAVAILABLE_VALUE, OracleValueConverters.UNAVAILABLE_VALUE });
+        return new DmlEvent(row(EventType.UPDATE, TABLE_ID, ROW_ID), LogMinerDmlEntryImpl.forUpdate(
+                new Object[]{ "test3", data, OracleValueConverters.UNAVAILABLE_VALUE, OracleValueConverters.UNAVAILABLE_VALUE },
+                new Object[]{ "test3", "data", OracleValueConverters.UNAVAILABLE_VALUE, OracleValueConverters.UNAVAILABLE_VALUE }));
     }
 
     private DmlEvent lobUpdate(Object xml, Object doc) {
-        return new DmlEvent(EventType.UPDATE, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                new Object[]{ "test3", "data", OracleValueConverters.UNAVAILABLE_VALUE, OracleValueConverters.UNAVAILABLE_VALUE },
-                new Object[]{ "test3", "data", xml, doc });
+        return new DmlEvent(row(EventType.UPDATE, TABLE_ID, ROW_ID), LogMinerDmlEntryImpl.forUpdate(
+                new Object[]{ "test3", "data", xml, doc },
+                new Object[]{ "test3", "data", OracleValueConverters.UNAVAILABLE_VALUE, OracleValueConverters.UNAVAILABLE_VALUE }));
     }
 
     private LobWriteEvent lobWrite(String data, int offset) {
-        return new LobWriteEvent(EventType.LOB_WRITE, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(), data, offset, data.length());
+        return new LobWriteEvent(row(EventType.LOB_WRITE, TABLE_ID, ROW_ID), data, offset, data.length());
     }
 
     private XmlBeginEvent xmlBegin() {
-        return new XmlBeginEvent(EventType.XML_BEGIN, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                new Object[]{ "test3", "data", null, null }, new Object[]{ "test3", "data", null, null }, XML_COLUMN, scn);
+        return new XmlBeginEvent(row(EventType.XML_BEGIN, TABLE_ID, ROW_ID), LogMinerDmlEntryImpl.forXml(new Object[]{ "test3", "data", null, null }), XML_COLUMN);
     }
 
     private ExtendedStringBeginEvent extendedStringBegin() {
-        return new ExtendedStringBeginEvent(EventType.EXTENDED_STRING_BEGIN, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                new Object[]{ "test3", null, null, null }, new Object[]{ "test3", null, null, null }, EXTENDED_STRING_COLUMN);
+        return new ExtendedStringBeginEvent(row(EventType.EXTENDED_STRING_BEGIN, TABLE_ID, ROW_ID),
+                LogMinerDmlEntryImpl.forExtendedString(new Object[]{ "test3", null, null, null }), EXTENDED_STRING_COLUMN);
     }
 
     private ExtendedStringWriteEvent extendedStringWrite(String data) {
-        return new ExtendedStringWriteEvent(EventType.EXTENDED_STRING_WRITE, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(), data);
+        return new ExtendedStringWriteEvent(row(EventType.EXTENDED_STRING_WRITE, TABLE_ID, ROW_ID), data);
     }
 
     private DmlEvent extendedInsert() {
-        return new DmlEvent(EventType.INSERT, nextScn(), EXTENDED_TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                new Object[0], new Object[]{ "test3", null });
+        return new DmlEvent(row(EventType.INSERT, EXTENDED_TABLE_ID, ROW_ID), LogMinerDmlEntryImpl.forInsert(new Object[]{ "test3", null }));
     }
 
     private DmlEvent extendedInlineUpdate(String data) {
-        return new DmlEvent(EventType.UPDATE, nextScn(), EXTENDED_TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                new Object[]{ "test3", OracleValueConverters.UNAVAILABLE_VALUE }, new Object[]{ "test3", data });
+        return new DmlEvent(row(EventType.UPDATE, EXTENDED_TABLE_ID, ROW_ID), LogMinerDmlEntryImpl.forUpdate(
+                new Object[]{ "test3", data }, new Object[]{ "test3", OracleValueConverters.UNAVAILABLE_VALUE }));
     }
 
     private ExtendedStringBeginEvent extendedBegin() {
-        return new ExtendedStringBeginEvent(EventType.EXTENDED_STRING_BEGIN, nextScn(), EXTENDED_TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                new Object[]{ "test3", null }, new Object[]{ "test3", null }, EXTENDED_STRING_COLUMN);
+        return new ExtendedStringBeginEvent(row(EventType.EXTENDED_STRING_BEGIN, EXTENDED_TABLE_ID, ROW_ID),
+                LogMinerDmlEntryImpl.forExtendedString(new Object[]{ "test3", null }), EXTENDED_STRING_COLUMN);
     }
 
     private ExtendedStringWriteEvent extendedWrite(String data) {
-        return new ExtendedStringWriteEvent(EventType.EXTENDED_STRING_WRITE, nextScn(), EXTENDED_TABLE_ID, ROW_ID, "rsId", Instant.now(), data);
+        return new ExtendedStringWriteEvent(row(EventType.EXTENDED_STRING_WRITE, EXTENDED_TABLE_ID, ROW_ID), data);
     }
 
     private SelectLobLocatorEvent jsonLocator() {
         // The locator of a statement has no row id
-        return new SelectLobLocatorEvent(EventType.SELECT_LOB_LOCATOR, nextScn(), JSON_TABLE_ID, "AAAAAAAAAAAAAAAAAA", "rsId", Instant.now(),
-                new Object[]{ "test3", null }, new Object[]{ "test3", null }, JSON_COLUMN, true);
+        return new SelectLobLocatorEvent(row(EventType.SELECT_LOB_LOCATOR, JSON_TABLE_ID, "AAAAAAAAAAAAAAAAAA"),
+                LogMinerDmlEntryImpl.forLobLocator(new Object[]{ "test3", null }), JSON_COLUMN, true);
     }
 
     private LobWriteEvent jsonWrite(String data) {
-        return new LobWriteEvent(EventType.LOB_WRITE, nextScn(), JSON_TABLE_ID, "AAAAAAAAAAAAAAAAAA", "rsId", Instant.now(), data, 0, 2);
+        return new LobWriteEvent(row(EventType.LOB_WRITE, JSON_TABLE_ID, "AAAAAAAAAAAAAAAAAA"), data, 0, 2);
     }
 
     private SelectLobLocatorEvent selectClobLocator() {
-        return new SelectLobLocatorEvent(EventType.SELECT_LOB_LOCATOR, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(),
-                new Object[]{ "test3", "data", null, null }, new Object[]{ "test3", "data", null, null }, CLOB_COLUMN, false);
+        return new SelectLobLocatorEvent(row(EventType.SELECT_LOB_LOCATOR, TABLE_ID, ROW_ID),
+                LogMinerDmlEntryImpl.forLobLocator(new Object[]{ "test3", "data", null, null }), CLOB_COLUMN, false);
     }
 
     private LobEraseEvent lobErase() {
-        return new LobEraseEvent(EventType.LOB_ERASE, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now());
+        return new LobEraseEvent(row(EventType.LOB_ERASE, TABLE_ID, ROW_ID));
     }
 
     private XmlWriteEvent xmlWrite(String xml) {
-        return new XmlWriteEvent(EventType.XML_WRITE, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(), xml, xml == null ? 0 : xml.length());
+        return new XmlWriteEvent(row(EventType.XML_WRITE, TABLE_ID, ROW_ID), xml, xml == null ? 0 : xml.length());
     }
 
     private XmlEndEvent xmlEnd() {
-        return new XmlEndEvent(EventType.XML_END, nextScn(), TABLE_ID, ROW_ID, "rsId", Instant.now(), scn);
+        return new XmlEndEvent(row(EventType.XML_END, TABLE_ID, ROW_ID));
+    }
+
+    private LogMinerEvent schemaChange() {
+        return new LogMinerEvent(row(EventType.DDL, TABLE_ID, "AAAAAAAAAAAAAAAAAA"));
+    }
+
+    /**
+     * Creates a mined row at the next SCN, which is also the row's sequence within the transaction.
+     */
+    private LogMinerEventRow row(EventType eventType, TableId tableId, String rowId) {
+        final Scn rowScn = nextScn();
+        return LogMinerEventRow.fromRedoEvent(new LogMinerRedoEvent(eventType, rowScn, tableId, rowId, "rsId", Instant.now(),
+                tableId.table(), tableId.schema(), null, 0, null, scn, 0L, 0L, 1, false), TRANSACTION_ID);
     }
 
     private Scn nextScn() {

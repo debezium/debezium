@@ -27,6 +27,7 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.DebeziumException;
 import io.debezium.annotation.VisibleForTesting;
 import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.OracleConnection;
@@ -41,6 +42,7 @@ import io.debezium.connector.oracle.logminer.LogMinerChangeRecordEmitter;
 import io.debezium.connector.oracle.logminer.LogMinerStreamingChangeEventSourceMetrics;
 import io.debezium.connector.oracle.logminer.SqlUtils;
 import io.debezium.connector.oracle.logminer.StatementGroupCommitConsumer;
+import io.debezium.connector.oracle.logminer.StatementGroupCommitConsumer.SequenceSource;
 import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheCacheProvider;
 import io.debezium.connector.oracle.logminer.buffered.ehcache.EhcacheTransactionFactory;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.EmbeddedInfinispanCacheProvider;
@@ -52,8 +54,8 @@ import io.debezium.connector.oracle.logminer.events.DmlEvent;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
+import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.connector.oracle.logminer.events.RedoSqlDmlEvent;
-import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
 import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 import io.debezium.connector.oracle.logminer.events.TruncateEvent;
 import io.debezium.connector.oracle.logminer.logwriter.LogWriterFlushStrategy;
@@ -329,17 +331,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         return cacheProvider.getProcessedTransactionsCache();
     }
 
-    @VisibleForTesting
-    protected LogMinerCache<String, String> getSchemaChangesCache() {
-        return cacheProvider.getSchemaChangesCache();
-    }
-
     private boolean isRecentlyProcessed(String transactionId) {
         return getProcessedTransactionsCache().containsKey(transactionId);
-    }
-
-    private boolean hasSchemaChangeBeenSeen(LogMinerEventRow event) {
-        return getSchemaChangesCache().containsKey(event.getScn().toString());
     }
 
     private int getTransactionEventCount(Transaction transaction) {
@@ -405,7 +398,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         }
 
         if (lastEvent.getRowId().equals(RowIdCodec.EMPTY_ROW_ID)) {
-            enqueueEvent(event, new LogMinerEvent(event));
+            enqueueEvent(event, new LogMinerRedoEvent(event));
         }
         else if (lastEvent.getRowId().equals(RowIdCodec.encode(event.getRowId()))) {
             if (getConfig().isLobEnabled()) {
@@ -413,15 +406,83 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                         || lastEvent.getEventType() == EventType.LOB_WRITE
                         || lastEvent.getEventType() == EventType.LOB_TRIM
                         || lastEvent.getEventType() == EventType.LOB_ERASE) {
-                    enqueueEvent(event, new LogMinerEvent(event));
+                    enqueueEvent(event, new LogMinerRedoEvent(event));
                 }
             }
             else {
                 if (lastEvent.getEventType() == EventType.INTERNAL
                         || lastEvent.getEventType() == EventType.UPDATE) {
-                    enqueueEvent(event, new LogMinerEvent(event));
+                    enqueueEvent(event, new LogMinerRedoEvent(event));
                 }
             }
+        }
+    }
+
+    @Override
+    protected void handleRowEvent(LogMinerEventRow event) throws InterruptedException {
+        switch (event.getEventType()) {
+            case INSERT, UPDATE, DELETE -> {
+                if (event.isRollbackFlag()) {
+                    // Stored as is, it marks where the undo of the transaction's earlier changes ends
+                    enqueueEvent(event, new LogMinerRedoEvent(event));
+                }
+                else if (Strings.isNullOrBlank(event.getRedoSql())) {
+                    LOGGER.trace("Data event in transaction {} with SCN {} has empty redo SQL: {}",
+                            event.getTransactionId(), event.getScn(), Loggings.maybeRedactSensitiveData(event));
+                }
+                else {
+                    storeForCommit(event);
+                }
+            }
+            case LOB_WRITE, EXTENDED_STRING_WRITE -> {
+                if (getConfig().isLobEnabled() && !Strings.isNullOrEmpty(event.getRedoSql())) {
+                    storeForCommit(event);
+                }
+            }
+            default -> {
+                if (getConfig().isLobEnabled()) {
+                    storeForCommit(event);
+                }
+            }
+        }
+    }
+
+    /**
+     * Stores the mined row with its transaction, unparsed. It is parsed when the transaction commits, so that a
+     * transaction that rolls back, or that is discarded because it was already handled, is never parsed.
+     *
+     * @param event the mined row, should not be {@code null}
+     * @throws InterruptedException if the thread is interrupted
+     */
+    private void storeForCommit(LogMinerEventRow event) throws InterruptedException {
+        enqueueEvent(event, new LogMinerRedoEvent(event));
+    }
+
+    /**
+     * Returns whether the stored event is a schema change, which is applied when its transaction commits.
+     *
+     * @param event the stored event, should not be {@code null}
+     * @return true if the event is a stored schema change, false otherwise
+     */
+    private static boolean isStoredSchemaChange(LogMinerEvent event) {
+        return event instanceof LogMinerRedoEvent && event.getEventType() == EventType.DDL;
+    }
+
+    /**
+     * Parses a stored row when its transaction commits, with the same row handlers that parse a row while mining.
+     *
+     * @param event the stored row, should not be {@code null}
+     * @param transactionId the transaction identifier
+     * @param receiver receives the parsed events, should not be {@code null}
+     * @throws InterruptedException if the thread is interrupted
+     */
+    private void resolveAtCommit(LogMinerRedoEvent event, String transactionId, RowEventReceiver receiver) throws InterruptedException {
+        final LogMinerEventRow row = LogMinerEventRow.fromRedoEvent(event, transactionId);
+        try {
+            resolveRowEvent(row, receiver);
+        }
+        catch (SQLException e) {
+            throw new DebeziumException("Failed to parse the " + row.getEventType() + " event with SCN " + row.getScn() + " at commit", e);
         }
     }
 
@@ -540,7 +601,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             final boolean skipEvents = isTransactionSkippedAtCommit(transaction);
             dispatchTransactionCommittedEvent = !skipEvents;
             final ZoneOffset databaseOffset = getMetrics().getDatabaseOffset();
-            StatementGroupCommitConsumer.Handler<LogMinerEvent> delegate = (event, eventIndex, eventTrxId, eventTrxSeq, eventsProcessed) -> {
+            StatementGroupCommitConsumer.Handler<LogMinerEvent> delegate = (event, eventTrxId, sequence) -> {
                 // Update SCN in offset context only if processed SCN less than SCN of other transactions
                 if (smallestScn.isNull() || commitScn.compareTo(smallestScn) < 0) {
                     getMetrics().setOldestScnDetails(event.getScn(), event.getChangeTime());
@@ -548,14 +609,14 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
                 if (Objects.equals(getOffsetContext().getTransactionId(), transactionId)) {
                     if (getOffsetContext().getTransactionSequence() != null) {
-                        if (getOffsetContext().getTransactionSequence() >= eventIndex) {
-                            LOGGER.info("Skipping event {} in transaction {} - has already been sent.", eventIndex, transactionId);
+                        if (getOffsetContext().getTransactionSequence() >= sequence) {
+                            LOGGER.info("Skipping event {} in transaction {} - has already been sent.", sequence, transactionId);
 
                             Loggings.logDebugAndTraceRecord(
                                     LOGGER,
                                     event,
                                     "Skipping event {} in transaction {} - has already been sent.",
-                                    eventIndex,
+                                    sequence,
                                     transactionId);
 
                             return;
@@ -566,16 +627,16 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                 getOffsetContext().setEventScn(event.getScn());
                 getOffsetContext().setEventCommitScn(row.getScn());
                 getOffsetContext().setTransactionId(transactionId);
-                getOffsetContext().setTransactionSequence(eventIndex);
+                getOffsetContext().setTransactionSequence(sequence);
                 getOffsetContext().setUserName(transaction.getUserName());
                 getOffsetContext().setSourceTime(event.getChangeTime().minusSeconds(databaseOffset.getTotalSeconds()));
                 getOffsetContext().setTableId(event.getTableId());
                 getOffsetContext().setRedoThread(row.getThread());
                 getOffsetContext().setRsId(event.getRsId());
-                getOffsetContext().setRowId(event.getRowIdAsString());
+                getOffsetContext().setRowId(isStoredSchemaChange(event) ? "" : event.getRowIdAsString());
                 getOffsetContext().setCommitTime(row.getChangeTime().minusSeconds(databaseOffset.getTotalSeconds()));
 
-                if (eventIndex == 1) {
+                if (sequence == 1) {
                     getOffsetContext().setStartScn(event.getScn());
                     getOffsetContext().setStartTime(event.getChangeTime().minusSeconds(databaseOffset.getTotalSeconds()));
                 }
@@ -584,52 +645,41 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                     getOffsetContext().setRedoSql(((RedoSqlDmlEvent) event).getRedoSql());
                 }
 
-                final DmlEvent dmlEvent = (DmlEvent) event;
-                if (!skipEvents) {
-                    LogMinerChangeRecordEmitter logMinerChangeRecordEmitter;
-                    if (dmlEvent instanceof TruncateEvent) {
-                        // a truncate event is seen by logminer as a DDL event type.
-                        // So force this here to be a Truncate Operation.
-                        logMinerChangeRecordEmitter = new LogMinerChangeRecordEmitter(
-                                getConfig(),
-                                getPartition(),
-                                getOffsetContext(),
-                                Envelope.Operation.TRUNCATE,
-                                dmlEvent.getOldValues(),
-                                dmlEvent.getNewValues(),
-                                getSchema().tableFor(event.getTableId()),
-                                getSchema(),
-                                Clock.system());
-                    }
-                    else {
-                        logMinerChangeRecordEmitter = new LogMinerChangeRecordEmitter(
-                                getConfig(),
-                                getPartition(),
-                                getOffsetContext(),
-                                dmlEvent.getEventType(),
-                                dmlEvent.getOldValues(),
-                                dmlEvent.getNewValues(),
-                                getSchema().tableFor(event.getTableId()),
-                                getSchema(),
-                                Clock.system());
-                    }
-                    getEventDispatcher().dispatchDataChangeEvent(getPartition(), event.getTableId(), logMinerChangeRecordEmitter);
+                if (isStoredSchemaChange(event)) {
+                    // The schema evolves even when the transaction's data changes are skipped
+                    dispatchSchemaChangeEventAtCommit((LogMinerRedoEvent) event, transactionId, skipEvents);
+                }
+                else if (!skipEvents) {
+                    dispatchDataChangeEventAtCommit((DmlEvent) event);
                 }
 
                 // Clear redo SQL
                 getOffsetContext().setRedoSql(null);
             };
-            try (StatementGroupCommitConsumer commitConsumer = new StatementGroupCommitConsumer(delegate, getConfig(), getSchema(),
+
+            try (StatementGroupCommitConsumer commitConsumer = new StatementGroupCommitConsumer(delegate,
+                    SequenceSource.DISPATCH_ORDER, getConfig(), getSchema(),
                     (table, column, event) -> reselectLobValue(table, column, event, commitScn))) {
                 getTransactionCache().forEachEvent(transaction, event -> {
                     if (!getContext().isRunning()) {
                         return false;
                     }
-                    if (event.getEventType() == EventType.INTERNAL || event instanceof RollbackToSavepointEvent) {
+                    if (event.getEventType() == EventType.INTERNAL || event.isRollbackFlag()) {
                         return true;
                     }
-                    LOGGER.trace("Dispatching event {}", event.getEventType());
-                    commitConsumer.accept(event, null, 0L);
+                    if (isStoredSchemaChange(event)) {
+                        // Events held for grouping are dispatched first, and the schema change has its own place in
+                        // the transaction, so that a resumed transaction skips it like any other event, and the
+                        // rows after it are parsed with the changed schema
+                        LOGGER.trace("Dispatching event {}", event.getEventType());
+                        commitConsumer.acceptBarrier(event, transactionId);
+                    }
+                    else {
+                        resolveAtCommit((LogMinerRedoEvent) event, transactionId, resolved -> {
+                            LOGGER.trace("Dispatching event {}", resolved.getEventType());
+                            commitConsumer.accept(resolved, transactionId);
+                        });
+                    }
                     return true;
                 });
             }
@@ -816,45 +866,19 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             return;
         }
 
-        if (hasSchemaChangeBeenSeen(event)) {
-            LOGGER.trace("DDL: Scn {}, SQL '{}' has already been processed, skipped.", event.getScn(), event.getRedoSql());
-            return;
-        }
-
         if (!Strings.isNullOrEmpty(event.getTableName())) {
-            Loggings.logDebugAndTraceRecord(LOGGER, event, "Processing DDL event with SCN {}: {}",
-                    event.getScn(), event.getRedoSql());
-
-            if (canAdvanceLowerScnBoundaryOnSchemaChange(event)) {
-                LOGGER.debug("Schema change advanced offset SCN to {}", event.getScn());
-                getOffsetContext().setScn(event.getScn());
-            }
-
-            // Should always advance the commit SCN point with schema changes
-            LOGGER.debug("Schema change advanced offset commit SCN to {} for thread {}", event.getScn(), event.getThread());
-            getOffsetContext().getCommitScn().recordCheckpoint(event);
-
-            if (getConfig().isLobEnabled()) {
-                getSchemaChangesCache().put(event.getScn().toString(), event.getTableId().identifier());
-            }
-
-            dispatchSchemaChangeEventInternal(event);
+            // Applied when the transaction commits, so that the schema only changes if the transaction does, in
+            // its place among the transaction's events
+            Loggings.logDebugAndTraceRecord(LOGGER, event, "Buffering DDL event with SCN {}: {}",
+                    event.getScn(), Loggings.maybeRedactSensitiveData(event.getRedoSql()));
+            enqueueEvent(event, new LogMinerRedoEvent(event));
         }
     }
 
     @Override
-    protected void handleTruncateEvent(LogMinerEventRow event) throws InterruptedException {
-        try {
-            final Table table = getTableForDataEvent(event);
-            if (table != null) {
-                LOGGER.debug("Dispatching TRUNCATE event for table '{}' with SCN {}", table.id(), event.getScn());
-                enqueueEvent(event, new TruncateEvent(event, parseTruncateEvent(event)));
-            }
-        }
-        catch (SQLException e) {
-            LOGGER.warn("Failed to process truncate event", e);
-            getMetrics().incrementWarningCount();
-        }
+    protected void handleTruncateEvent(LogMinerEventRow event) {
+        // A TRUNCATE is emitted when its transaction commits, see dispatchTruncateEventAtCommit
+        throw new IllegalStateException("The buffered adapter emits TRUNCATE when its transaction commits");
     }
 
     @Override
@@ -922,10 +946,6 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         if (!minCacheScn.isNull()) {
             getProcessedTransactionsCache().removeIf(entry -> Scn.valueOf(entry.getValue()).compareTo(minCacheScn) < 0);
-            getSchemaChangesCache().removeIf(entry -> Scn.valueOf(entry.getKey()).compareTo(minCacheScn) < 0);
-        }
-        else {
-            getSchemaChangesCache().removeIf(e -> true);
         }
 
         if (!lastProcessedScn.isNull() && lastProcessedScn.compareTo(endScn) < 0) {
@@ -1160,6 +1180,76 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     }
 
     /**
+     * Emits the change event of a data change that the commit consumer dispatched.
+     *
+     * @param dmlEvent the event, should not be {@code null}
+     * @throws InterruptedException if the thread is interrupted
+     */
+    private void dispatchDataChangeEventAtCommit(DmlEvent dmlEvent) throws InterruptedException {
+        final LogMinerChangeRecordEmitter logMinerChangeRecordEmitter;
+        if (dmlEvent instanceof TruncateEvent) {
+            // a truncate event is seen by logminer as a DDL event type.
+            // So force this here to be a Truncate Operation.
+            logMinerChangeRecordEmitter = new LogMinerChangeRecordEmitter(
+                    getConfig(),
+                    getPartition(),
+                    getOffsetContext(),
+                    Envelope.Operation.TRUNCATE,
+                    dmlEvent.getOldValues(),
+                    dmlEvent.getNewValues(),
+                    getSchema().tableFor(dmlEvent.getTableId()),
+                    getSchema(),
+                    Clock.system());
+        }
+        else {
+            logMinerChangeRecordEmitter = new LogMinerChangeRecordEmitter(
+                    getConfig(),
+                    getPartition(),
+                    getOffsetContext(),
+                    dmlEvent.getEventType(),
+                    dmlEvent.getOldValues(),
+                    dmlEvent.getNewValues(),
+                    getSchema().tableFor(dmlEvent.getTableId()),
+                    getSchema(),
+                    Clock.system());
+        }
+        getEventDispatcher().dispatchDataChangeEvent(getPartition(), dmlEvent.getTableId(), logMinerChangeRecordEmitter);
+    }
+
+    /**
+     * Applies a schema change of the committing transaction. A {@code TRUNCATE} emits its change event through
+     * the emitter's callback, with the same offsets.
+     *
+     * @param event the schema change, should not be {@code null}
+     * @param transactionId the transaction the schema change belongs to
+     * @param skipEvents whether the transaction's data changes are skipped
+     * @throws InterruptedException if the thread is interrupted
+     */
+    private void dispatchSchemaChangeEventAtCommit(LogMinerRedoEvent event, String transactionId, boolean skipEvents) throws InterruptedException {
+        LOGGER.debug("Processing DDL event with SCN {}: {}", event.getScn(), Loggings.maybeRedactSensitiveData(event.getRedoSql()));
+        dispatchSchemaChangeEvent(event.getTableId(), event.getObjectId(), event.getRedoSql(), event.getChangeTime(),
+                () -> dispatchTruncateEventAtCommit(event, transactionId, skipEvents));
+    }
+
+    private void dispatchTruncateEventAtCommit(LogMinerRedoEvent event, String transactionId, boolean skipEvents) throws InterruptedException {
+        if (skipEvents) {
+            return;
+        }
+        try {
+            final Table table = getTableForDataEvent(event.getTableId());
+            if (table != null) {
+                LOGGER.debug("Dispatching TRUNCATE event for table '{}' with SCN {}", table.id(), event.getScn());
+                final LogMinerEventRow row = LogMinerEventRow.fromRedoEvent(event, transactionId);
+                dispatchDataChangeEventAtCommit(new TruncateEvent(row, parseTruncateEvent(row)));
+            }
+        }
+        catch (SQLException e) {
+            LOGGER.warn("Failed to process truncate event", e);
+            getMetrics().incrementWarningCount();
+        }
+    }
+
+    /**
      * Checks whether the given transaction should be skipped at commit time by inspecting various
      * criteria that may not have been applied at query time during to the configured query filter
      * mode.
@@ -1194,26 +1284,6 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         if (getConfig().isLobEnabled()) {
             getProcessedTransactionsCache().put(transactionId, eventScn.toString());
         }
-    }
-
-    /**
-     * Checks whether the lower system change number in the offsets can be advanced on a schema change.
-     *
-     * @param row the event, should not be {@code null}
-     * @return true if the offset scn can be advanced, false otherwise
-     */
-    private boolean canAdvanceLowerScnBoundaryOnSchemaChange(LogMinerEventRow row) {
-        final int cacheSize = getTransactionCache().getTransactionCount();
-        if (cacheSize == 0) {
-            // The DDL isn't wrapped in a transaction, fast-forward the lower boundary
-            return true;
-        }
-        else if (cacheSize == 1) {
-            // The row's transaction is the current and only active transaction.
-            return getTransactionCache().streamTransactionsAndReturn(stream -> stream.map(Transaction::getTransactionId)
-                    .allMatch(trxId -> trxId.equals(row.getTransactionId())));
-        }
-        return false;
     }
 
     @Override
@@ -1482,7 +1552,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             final Set<String> tableNames = new HashSet<>();
             getTransactionCache().forEachEvent(transaction, event -> {
                 // Undo markers and INTERNAL events carry no change of their own, mirror the commit path and skip them
-                if (event.getEventType() != EventType.INTERNAL && !(event instanceof RollbackToSavepointEvent)) {
+                if (event.getEventType() != EventType.INTERNAL && !event.isRollbackFlag()) {
                     tableNames.add(event.getTableId().identifier());
                 }
                 return true;

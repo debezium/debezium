@@ -17,7 +17,6 @@ import org.infinispan.commons.api.BasicCache;
 
 import io.debezium.connector.oracle.logminer.buffered.AbstractLogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
-import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
 
 /**
  * A concrete implementation of {@link AbstractLogMinerTransactionCache} for Infinispan.
@@ -35,8 +34,6 @@ public class InfinispanLogMinerTransactionCache extends AbstractLogMinerTransact
     public InfinispanLogMinerTransactionCache(BasicCache<String, InfinispanTransaction> transactionCache, BasicCache<String, LogMinerEvent> eventCache) {
         this.transactionCache = transactionCache;
         this.eventCache = eventCache;
-
-        primeHeapCacheFromOffHeapCaches();
     }
 
     @Override
@@ -120,7 +117,7 @@ public class InfinispanLogMinerTransactionCache extends AbstractLogMinerTransact
             transactionEvents++;
         }
 
-        if (event instanceof RollbackToSavepointEvent) {
+        if (event.isRollbackFlag()) {
             final Iterator<LogMinerEventEntry> reverseIterator = new LogMinerEventEntryIterator(
                     eventIds.descendingIterator(), id -> eventCache.get(transaction.getEventId(id)));
             final LogMinerEventEntryRange range = findRolledBackRange(transaction.getTransactionId(), reverseIterator);
@@ -183,26 +180,5 @@ public class InfinispanLogMinerTransactionCache extends AbstractLogMinerTransact
 
         // Necessary to synchronize state
         transactionCache.put(transaction.getTransactionId(), transaction);
-    }
-
-    private void primeHeapCacheFromOffHeapCaches() {
-        // Primes the heap-based cache if the Infinispan disk caches contained data on start-up
-        // A transaction may be persisted without any events, i.e. START mined with no captured DML yet
-        try (Stream<String> stream = transactionCache.keySet().stream()) {
-            stream.forEach(transactionId -> eventIdsByTransactionId.putIfAbsent(transactionId, new TreeSet<>()));
-        }
-
-        eventKeys(keyStream -> {
-            keyStream.map(k -> k.split("-", 2))
-                    .filter(parts -> parts.length == 2)
-                    .forEach(parts -> {
-                        final String transactionId = parts[0];
-                        final int eventId = Integer.parseInt(parts[1]);
-                        if (transactionCache.containsKey(transactionId)
-                                && eventIdsByTransactionId.computeIfAbsent(transactionId, k -> new TreeSet<>()).add(eventId)) {
-                            transactionEvents++;
-                        }
-                    });
-        });
     }
 }

@@ -8,7 +8,6 @@ package io.debezium.connector.oracle.logminer.buffered.ehcache;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG;
-import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG;
 import static io.debezium.connector.oracle.OracleConnectorConfig.LOG_MINING_BUFFER_EHCACHE_TRANSACTIONS_CONFIG;
 
 import java.io.BufferedReader;
@@ -61,7 +60,6 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
     private final CacheManager cacheManager;
     private final EhcacheLogMinerTransactionCache transactionCache;
     private final EhcacheLogMinerCache<String, String> processedTransactionsCache;
-    private final EhcacheLogMinerCache<String, String> schemaChangesCache;
 
     public EhcacheCacheProvider(OracleConnectorConfig connectorConfig) {
         LOGGER.info("Using Ehcache provider to buffer transactions");
@@ -71,19 +69,13 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
 
         final EhcacheEvictionListener evictionListener = new EhcacheEvictionListener();
 
-        this.transactionCache = createTransactionCache(evictionListener);
         this.processedTransactionsCache = createProcessedTransactionCache(evictionListener);
-        this.schemaChangesCache = createSchemaChangesCache(evictionListener);
+        this.transactionCache = createTransactionCache(evictionListener);
     }
 
     @Override
     public LogMinerTransactionCache<EhcacheTransaction> getTransactionCache() {
         return transactionCache;
-    }
-
-    @Override
-    public LogMinerCache<String, String> getSchemaChangesCache() {
-        return schemaChangesCache;
     }
 
     @Override
@@ -99,12 +91,10 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
                 if (dropBufferOnStop) {
                     LOGGER.info("Clearing Ehcache caches");
                     transactionCache.clear();
-                    schemaChangesCache.clear();
                     processedTransactionsCache.clear();
 
                     cacheManager.removeCache(TRANSACTIONS_CACHE_NAME);
                     cacheManager.removeCache(PROCESSED_TRANSACTIONS_CACHE_NAME);
-                    cacheManager.removeCache(SCHEMA_CHANGES_CACHE_NAME);
                     cacheManager.removeCache(EVENTS_CACHE_NAME);
                 }
 
@@ -168,8 +158,6 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
                         configuration.getString(LOG_MINING_BUFFER_EHCACHE_TRANSACTIONS_CONFIG, ""))
                 .replace("${log.mining.buffer.ehcache.processedtransactions.config}",
                         configuration.getString(LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG, ""))
-                .replace("${log.mining.buffer.ehcache.schemachanges.config}",
-                        configuration.getString(LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG, ""))
                 .replace("${log.mining.buffer.ehcache.events.config}",
                         configuration.getString(LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG, ""));
     }
@@ -196,10 +184,14 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
     }
 
     private EhcacheLogMinerTransactionCache createTransactionCache(EhcacheEvictionListener evictionListener) {
-        return new EhcacheLogMinerTransactionCache(
-                getCache(TRANSACTIONS_CACHE_NAME, String.class, EhcacheTransaction.class, evictionListener),
-                getCache(EVENTS_CACHE_NAME, String.class, LogMinerEvent.class, evictionListener),
-                evictionListener);
+        final Cache<String, EhcacheTransaction> transactions = getCache(TRANSACTIONS_CACHE_NAME, String.class, EhcacheTransaction.class, evictionListener);
+        final Cache<String, LogMinerEvent> events = getCache(EVENTS_CACHE_NAME, String.class, LogMinerEvent.class, evictionListener);
+
+        clearBufferLeftByPreviousRun(processedTransactionsCache,
+                new EhcacheLogMinerCache<>(transactions, TRANSACTIONS_CACHE_NAME, evictionListener),
+                new EhcacheLogMinerCache<>(events, EVENTS_CACHE_NAME, evictionListener));
+
+        return new EhcacheLogMinerTransactionCache(transactions, events, evictionListener);
     }
 
     private EhcacheLogMinerCache<String, String> createProcessedTransactionCache(EhcacheEvictionListener evictionListener) {
@@ -209,10 +201,4 @@ public class EhcacheCacheProvider extends AbstractCacheProvider<EhcacheTransacti
                 evictionListener);
     }
 
-    private EhcacheLogMinerCache<String, String> createSchemaChangesCache(EhcacheEvictionListener evictionListener) {
-        return new EhcacheLogMinerCache<>(
-                getCache(SCHEMA_CHANGES_CACHE_NAME, String.class, String.class, evictionListener),
-                SCHEMA_CHANGES_CACHE_NAME,
-                evictionListener);
-    }
 }

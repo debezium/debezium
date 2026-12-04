@@ -5,11 +5,7 @@
  */
 package io.debezium.connector.oracle.logminer.events;
 
-import java.time.Instant;
-
-import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.parser.LogMinerDmlEntry;
-import io.debezium.relational.TableId;
 
 /**
  * Represents a {@code 32K_BEGIN} LogMiner event.
@@ -22,12 +18,6 @@ public class ExtendedStringBeginEvent extends DmlEvent {
 
     public ExtendedStringBeginEvent(LogMinerEventRow row, LogMinerDmlEntry dmlEntry, String columnName) {
         super(row, dmlEntry);
-        this.columnName = columnName;
-    }
-
-    public ExtendedStringBeginEvent(EventType eventType, Scn scn, TableId tableId, String rowId, String rsId,
-                                    Instant changeTime, Object[] oldValues, Object[] newValues, String columnName) {
-        super(eventType, scn, tableId, rowId, rsId, changeTime, oldValues, newValues);
         this.columnName = columnName;
     }
 

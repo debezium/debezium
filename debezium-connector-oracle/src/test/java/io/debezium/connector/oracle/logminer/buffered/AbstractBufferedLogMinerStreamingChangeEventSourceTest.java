@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
 import java.util.List;
@@ -65,6 +66,8 @@ import io.debezium.connector.oracle.logminer.buffered.BufferedLogMinerStreamingC
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
+import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
+import io.debezium.connector.oracle.logminer.parser.DmlParserException;
 import io.debezium.connector.oracle.relational.OracleRelationalMetadataFactory;
 import io.debezium.connector.oracle.util.TestHelper;
 import io.debezium.data.Envelope.Operation;
@@ -1194,6 +1197,126 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
+    @FixFor("debezium/dbz#2943")
+    void shouldStoreDataEventUnparsedUntilCommit() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1));
+
+            final LogMinerTransactionCache<Transaction> cache = source.getTransactionCache();
+            final List<LogMinerEvent> events = new ArrayList<>();
+            cache.forEachEvent(cache.getTransaction(TRANSACTION_ID_1), event -> {
+                events.add(event);
+                return true;
+            });
+
+            assertThat(events).hasSize(1);
+            assertThat(events.get(0)).isInstanceOf(LogMinerRedoEvent.class);
+            assertThat(((LogMinerRedoEvent) events.get(0)).getRedoSql())
+                    .isEqualTo("insert into \"DEBEZIUM\".\"TEST_TABLE\"(\"ID\",\"DATA\") values ('1','Test');");
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    void shouldStoreInternalAndRollbackRowsAsRedoEvents() throws Exception {
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_INCLUDE_INTERNAL_EVENTS, "true").build();
+        try (var source = getChangeEventSource(config)) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getUpdateLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'update'"));
+            source.processEvent(getInternalLogMinerEventRow(3, TRANSACTION_ID_1, "AAAAAAAAAAAAAAAAAB", "TEST_TABLE"));
+            source.processEvent(getStartLogMinerEventRow(4, TRANSACTION_ID_2));
+            source.processEvent(getUpdateLogMinerEventRow(5, TRANSACTION_ID_2, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAC", "'update'"));
+            // Undoes the update, which leaves only the rollback row in the transaction
+            source.processEvent(getRollbackToSavepointLogMinerEventRow(6, TRANSACTION_ID_2, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAC", "'before'"));
+
+            final LogMinerTransactionCache<Transaction> cache = source.getTransactionCache();
+            final List<LogMinerEvent> first = new ArrayList<>();
+            cache.forEachEvent(cache.getTransaction(TRANSACTION_ID_1), event -> {
+                first.add(event);
+                return true;
+            });
+            final List<LogMinerEvent> second = new ArrayList<>();
+            cache.forEachEvent(cache.getTransaction(TRANSACTION_ID_2), event -> {
+                second.add(event);
+                return true;
+            });
+
+            assertThat(first).hasSize(2).allMatch(LogMinerRedoEvent.class::isInstance);
+            assertThat(first.get(1).getEventType()).isEqualTo(EventType.INTERNAL);
+            assertThat(second).hasSize(1).allMatch(LogMinerRedoEvent.class::isInstance);
+            assertThat(second.get(0).isRollbackFlag()).isTrue();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    void shouldParseDataEventWithTableSchemaAtCommit() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+
+            // The row names a column that the relational model does not have yet
+            final LogMinerEventRow insert = getInsertLogMinerEventRow(2, TRANSACTION_ID_1);
+            Mockito.when(insert.getRedoSql())
+                    .thenReturn("insert into \"DEBEZIUM\".\"TEST_TABLE\"(\"ID\",\"DATA\",\"DATA2\") values ('1','Test','Test2');");
+            source.processEvent(insert);
+
+            // The column is added to the relational model before the transaction commits
+            schema.refresh(schema.tableFor(TableId.parse("ORCLPDB1.DEBEZIUM.TEST_TABLE")).edit()
+                    .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("DATA2").create())
+                    .create());
+
+            source.processEvent(getCommitLogMinerEventRow(3, TRANSACTION_ID_1));
+
+            Mockito.verify(dispatcher, Mockito.times(1))
+                    .dispatchDataChangeEvent(any(), any(), argThat(emitter -> emitter.getOperation() == Operation.CREATE));
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    void shouldFailToParseUnparseableDataEventAtCommit() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getUnparseableInsertLogMinerEventRow(2, TRANSACTION_ID_1));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+            assertThatThrownBy(() -> source.processEvent(getCommitLogMinerEventRow(3, TRANSACTION_ID_1)))
+                    .isInstanceOf(DmlParserException.class);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    void shouldNotParseDataEventOfRolledBackTransaction() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getUnparseableInsertLogMinerEventRow(2, TRANSACTION_ID_1));
+            source.processEvent(getRollbackLogMinerEventRow(3, TRANSACTION_ID_1));
+
+            assertThat(source.getTransactionCache().isEmpty()).isTrue();
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    void shouldNotParseDataEventOfAlreadyHandledTransaction() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            // Records a checkpoint past the commit of the transaction re-mined below
+            source.processEvent(getRollbackLogMinerEventRow(300, TRANSACTION_ID_2, 1));
+
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getUnparseableInsertLogMinerEventRow(2, TRANSACTION_ID_1));
+            source.processEvent(getCommitLogMinerEventRow(250, TRANSACTION_ID_1, 1));
+
+            assertThat(source.getTransactionCache().isEmpty()).isTrue();
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    @Test
     @FixFor("dbz#2049")
     void testEventFromPublicThreadIsNotSkipped() throws Exception {
         try (var source = getChangeEventSource(getConfig().build())) {
@@ -1429,6 +1552,183 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         }
     }
 
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void testSchemaChangeIsAppliedWhenItsTransactionCommits() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(100, TRANSACTION_ID_1));
+            source.processEvent(getDdlLogMinerEventRow(101, TRANSACTION_ID_1));
+
+            Mockito.verify(dispatcher, Mockito.never()).dispatchSchemaChangeEvent(any(), any(), any(), any());
+
+            source.processEvent(getCommitLogMinerEventRow(102, TRANSACTION_ID_1, 1));
+
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchSchemaChangeEvent(any(), any(), any(), any());
+            assertThat(source.getTransactionCache().isEmpty()).isTrue();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void testSchemaChangeIsNotAppliedWhenItsTransactionRollsBack() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(100, TRANSACTION_ID_1));
+            source.processEvent(getDdlLogMinerEventRow(101, TRANSACTION_ID_1));
+            source.processEvent(getRollbackLogMinerEventRow(102, TRANSACTION_ID_1, 1));
+
+            Mockito.verify(dispatcher, Mockito.never()).dispatchSchemaChangeEvent(any(), any(), any(), any());
+            assertThat(source.getTransactionCache().isEmpty()).isTrue();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void testSchemaChangeIsAppliedOnceWhenRereadAfterAnotherTransactionCommits() throws Exception {
+        assertSchemaChangeIsAppliedOnceWhenRereadAfterAnotherTransactionEnds(false);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void testSchemaChangeIsAppliedOnceWhenRereadAfterAnotherTransactionRollsBack() throws Exception {
+        assertSchemaChangeIsAppliedOnceWhenRereadAfterAnotherTransactionEnds(true);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void testSchemaChangeIsAppliedAfterRestartWhenAnotherTransactionCommittedBeforeItsCommit() throws Exception {
+        assertSchemaChangeIsAppliedAfterRestartWhenAnotherTransactionEndedBeforeItsCommit(false);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void testSchemaChangeIsAppliedAfterRestartWhenAnotherTransactionRolledBackBeforeItsCommit() throws Exception {
+        assertSchemaChangeIsAppliedAfterRestartWhenAnotherTransactionEndedBeforeItsCommit(true);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void testSchemaChangeOfExcludedUserIsNotApplied() throws Exception {
+        final Configuration config = getConfig()
+                .with(OracleConnectorConfig.LOG_MINING_SCHEMA_CHANGES_USERNAME_EXCLUDE_LIST, TestHelper.SCHEMA_USER)
+                .build();
+        try (var source = getChangeEventSource(config)) {
+            source.processEvent(getStartLogMinerEventRow(100, TRANSACTION_ID_1));
+            source.processEvent(getDdlLogMinerEventRow(101, TRANSACTION_ID_1));
+            source.processEvent(getCommitLogMinerEventRow(102, TRANSACTION_ID_1, 1));
+
+            Mockito.verify(dispatcher, Mockito.never()).dispatchSchemaChangeEvent(any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void testSchemaChangeIsAppliedWhenTransactionDataIsSkippedByUserName() throws Exception {
+        final Configuration config = getConfig()
+                .with(OracleConnectorConfig.LOG_MINING_USERNAME_EXCLUDE_LIST, TestHelper.SCHEMA_USER)
+                .build();
+        try (var source = getChangeEventSource(config)) {
+            final LogMinerEventRow start = getStartLogMinerEventRow(100, TRANSACTION_ID_1);
+            Mockito.when(start.getUserName()).thenReturn(TestHelper.SCHEMA_USER);
+            source.processEvent(start);
+            source.processEvent(getInsertLogMinerEventRow(101, TRANSACTION_ID_1));
+            source.processEvent(getDdlLogMinerEventRow(102, TRANSACTION_ID_1));
+            source.processEvent(getCommitLogMinerEventRow(103, TRANSACTION_ID_1, 1));
+
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(any(), any(), any());
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchSchemaChangeEvent(any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void testSchemaChangeAlreadySentIsSkippedWhenTransactionIsResumed() throws Exception {
+        // The offsets show that the schema change, the transaction's first event, was sent before a restart
+        Mockito.when(offsetContext.getTransactionId()).thenReturn(TRANSACTION_ID_1);
+        Mockito.when(offsetContext.getTransactionSequence()).thenReturn(1L);
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(100, TRANSACTION_ID_1));
+            source.processEvent(getDdlLogMinerEventRow(101, TRANSACTION_ID_1));
+            source.processEvent(getInsertLogMinerEventRow(102, TRANSACTION_ID_1));
+            source.processEvent(getCommitLogMinerEventRow(103, TRANSACTION_ID_1, 1));
+
+            Mockito.verify(dispatcher, Mockito.never()).dispatchSchemaChangeEvent(any(), any(), any(), any());
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2943")
+    public void testRowAfterSchemaChangeInSameTransactionIsParsedWithChangedSchema() throws Exception {
+        // Applying the schema change adds the column to the relational model
+        final TableId tableId = TableId.parse("ORCLPDB1.DEBEZIUM.TEST_TABLE");
+        Mockito.doAnswer(invocation -> {
+            schema.refresh(schema.tableFor(tableId).edit()
+                    .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("DATA2").create())
+                    .create());
+            return null;
+        }).when(dispatcher).dispatchSchemaChangeEvent(any(), any(), any(), any());
+
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(100, TRANSACTION_ID_1));
+            source.processEvent(getDdlLogMinerEventRow(101, TRANSACTION_ID_1));
+
+            // A column added with a sequence default is filled in for the existing rows by updates that follow the
+            // schema change in its transaction
+            final LogMinerEventRow update = getUpdateLogMinerEventRow(102, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'Test'");
+            Mockito.when(update.getRedoSql())
+                    .thenReturn("update \"DEBEZIUM\".\"TEST_TABLE\" set \"DATA2\" = '3' where \"ID\" = '1' and ROWID = 'AAAAAAAAAAAAAAAAAB';");
+            source.processEvent(update);
+
+            source.processEvent(getCommitLogMinerEventRow(103, TRANSACTION_ID_1, 1));
+
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchSchemaChangeEvent(any(), any(), any(), any());
+            Mockito.verify(dispatcher, Mockito.times(1))
+                    .dispatchDataChangeEvent(any(), any(), argThat(emitter -> emitter.getOperation() == Operation.UPDATE));
+        }
+    }
+
+    private void assertSchemaChangeIsAppliedOnceWhenRereadAfterAnotherTransactionEnds(boolean rollback) throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(100, TRANSACTION_ID_1));
+            source.processEvent(getDdlLogMinerEventRow(101, TRANSACTION_ID_1));
+            source.processEvent(getStartLogMinerEventRow(102, TRANSACTION_ID_2));
+            source.processEvent(getInsertLogMinerEventRow(103, TRANSACTION_ID_2));
+            source.processEvent(endLogMinerEventRow(rollback, 104, TRANSACTION_ID_2));
+
+            // The next mining step reads again from the start of the transaction in progress, after the checkpoint
+            // of the other transaction's end
+            source.processEvent(getStartLogMinerEventRow(100, TRANSACTION_ID_1));
+            source.processEvent(getDdlLogMinerEventRow(101, TRANSACTION_ID_1));
+            source.processEvent(getStartLogMinerEventRow(102, TRANSACTION_ID_2));
+            source.processEvent(getInsertLogMinerEventRow(103, TRANSACTION_ID_2));
+            source.processEvent(endLogMinerEventRow(rollback, 104, TRANSACTION_ID_2));
+            source.processEvent(getCommitLogMinerEventRow(105, TRANSACTION_ID_1, 1));
+
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchSchemaChangeEvent(any(), any(), any(), any());
+            Mockito.verify(dispatcher, Mockito.times(rollback ? 0 : 1)).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    private void assertSchemaChangeIsAppliedAfterRestartWhenAnotherTransactionEndedBeforeItsCommit(boolean rollback) throws Exception {
+        // The offsets of a stop after the other transaction ended, while the schema change's transaction was in progress
+        offsetContext.getCommitScn().recordCheckpoint(endLogMinerEventRow(rollback, 104, TRANSACTION_ID_2));
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(100, TRANSACTION_ID_1));
+            source.processEvent(getDdlLogMinerEventRow(101, TRANSACTION_ID_1));
+            source.processEvent(getStartLogMinerEventRow(102, TRANSACTION_ID_2));
+            source.processEvent(getInsertLogMinerEventRow(103, TRANSACTION_ID_2));
+            source.processEvent(endLogMinerEventRow(rollback, 104, TRANSACTION_ID_2));
+            source.processEvent(getCommitLogMinerEventRow(105, TRANSACTION_ID_1, 1));
+
+            Mockito.verify(dispatcher, Mockito.times(1)).dispatchSchemaChangeEvent(any(), any(), any(), any());
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    private LogMinerEventRow endLogMinerEventRow(boolean rollback, long scn, String transactionId) {
+        return rollback ? getRollbackLogMinerEventRow(scn, transactionId, 1) : getCommitLogMinerEventRow(scn, transactionId, 1);
+    }
+
     private Configuration.Builder getPhysicalStandbyConfig() {
         // An include list is required so that an object-id based table name is not treated as captured.
         return getConfig()
@@ -1651,6 +1951,12 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         return row;
     }
 
+    private LogMinerEventRow getUnparseableInsertLogMinerEventRow(long scn, String transactionId) {
+        final LogMinerEventRow row = getInsertLogMinerEventRow(scn, transactionId);
+        Mockito.when(row.getRedoSql()).thenReturn("not a DML statement");
+        return row;
+    }
+
     private LogMinerEventRow getUpdateLogMinerEventRow(long scn, String transactionId, Instant changeTime, String tableName, String rowId, String dataValue) {
         LogMinerEventRow row = Mockito.mock(LogMinerEventRow.class);
         Mockito.when(row.getEventType()).thenReturn(EventType.UPDATE);
@@ -1702,6 +2008,24 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             Mockito.when(row.getTableId()).thenReturn(TableId.parse("ORCLPDB1.DEBEZIUM." + tableName));
         }
         Mockito.when(row.getRsId()).thenReturn("A.B.C");
+        return row;
+    }
+
+    private LogMinerEventRow getDdlLogMinerEventRow(long scn, String transactionId) {
+        final LogMinerEventRow row = Mockito.mock(LogMinerEventRow.class);
+        Mockito.when(row.getEventType()).thenReturn(EventType.DDL);
+        Mockito.when(row.getTransactionId()).thenReturn(transactionId);
+        Mockito.when(row.getScn()).thenReturn(Scn.valueOf(scn));
+        Mockito.when(row.getChangeTime()).thenReturn(Instant.now());
+        Mockito.when(row.getThread()).thenReturn(1);
+        Mockito.when(row.getRowId()).thenReturn("AAAAAAAAAAAAAAAAAA");
+        Mockito.when(row.getTableName()).thenReturn("TEST_TABLE");
+        Mockito.when(row.getTableId()).thenReturn(TableId.parse("ORCLPDB1.DEBEZIUM.TEST_TABLE"));
+        Mockito.when(row.getRedoSql()).thenReturn("ALTER TABLE \"DEBEZIUM\".\"TEST_TABLE\" ADD \"DATA2\" VARCHAR2(50);");
+        Mockito.when(row.getObjectId()).thenReturn(12345L);
+        Mockito.when(row.getRsId()).thenReturn("A.B.C");
+        Mockito.when(row.getTablespaceName()).thenReturn("DEBEZIUM");
+        Mockito.when(row.getUserName()).thenReturn(TestHelper.SCHEMA_USER);
         return row;
     }
 

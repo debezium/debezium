@@ -493,14 +493,15 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withValidation(OracleConnectorConfig::validateLogMiningInfinispanCacheConfiguration)
             .withDescription("Specifies the XML configuration for the Infinispan 'events' cache");
 
+    @Deprecated
     public static final Field LOG_MINING_BUFFER_INFINISPAN_CACHE_SCHEMA_CHANGES = Field.create("log.mining.buffer.infinispan.cache.schema_changes")
             .withDisplayName("Infinispan 'schema-changes' cache configuration")
             .withType(Type.STRING)
             .withWidth(Width.LONG)
             .withImportance(Importance.LOW)
             .withGroup(Field.createGroupEntry(Field.Group.CONNECTION_ADVANCED))
-            .withValidation(OracleConnectorConfig::validateLogMiningInfinispanCacheConfiguration)
-            .withDescription("Specifies the XML configuration for the Infinispan 'schema-changes' cache");
+            .withValidation(OracleConnectorConfig::validateRemovedSchemaChangesCacheOption)
+            .withDescription("No longer used; the 'schema-changes' cache has been removed.");
 
     public static final Field LOG_MINING_BUFFER_DROP_ON_STOP = Field.create("log.mining.buffer.drop.on.stop")
             .withDisplayName("Controls whether the buffer cache is dropped when connector is stopped")
@@ -509,7 +510,8 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
             .withDescription("When set to true the underlying buffer cache is not retained when the connector is stopped. " +
-                    "When set to false (the default), the buffer cache is retained across restarts.");
+                    "When set to false (the default), the buffer cache is left in place when the connector stops, " +
+                    "and the connector clears it when it starts again.");
 
     public static final Field LOG_MINING_LOG_QUERY_MAX_RETRIES = Field.createInternal("log.mining.log.query.max.retries")
             .withDisplayName("Maximum number of retries before failing to locate redo logs")
@@ -702,14 +704,14 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withDescription("Specifies the inner body the Ehcache <cache/> tag for the processed transaction cache, but " +
                     "should not include the <key-type/> nor the <value-type/> attributes as these are managed by Debezium.");
 
+    @Deprecated
     public static final Field LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG = Field.create("log.mining.buffer.ehcache.schemachanges.config")
             .withDisplayName("Defines the partial ehcache configuration for the schema changes cache")
             .withType(Type.STRING)
             .withWidth(Width.LONG)
             .withImportance(Importance.LOW)
-            .withValidation(OracleConnectorConfig::validateEhcacheCacheConfigField)
-            .withDescription("Specifies the inner body the Ehcache <cache/> tag for the schema changes cache, but " +
-                    "should not include the <key-type/> nor the <value-type/> attributes as these are managed by Debezium.");
+            .withValidation(OracleConnectorConfig::validateRemovedSchemaChangesCacheOption)
+            .withDescription("No longer used; the schema changes cache has been removed.");
 
     public static final Field LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG = Field.create("log.mining.buffer.ehcache.events.config")
             .withDisplayName("Defines the partial ehcache configuration for the events cache")
@@ -2581,6 +2583,17 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                     "The connector will use the standard LogMiner query instead, which emits transaction markers " +
                     "for all transactions and honors '{}' if set.",
                     LOG_MINING_USE_CTE_QUERY.name(), LOG_MINING_WINDOW_MAX_MS.name());
+        }
+        return 0;
+    }
+
+    public static int validateRemovedSchemaChangesCacheOption(Configuration config, Field field, ValidationOutput problems) {
+        if (config.hasKey(field.name())) {
+            // The schema changes cache has been removed, only inform the user that the option has no effect.
+            // This is done during validation rather than in the constructor so that it is logged on start-up
+            // and not every time a configuration object is created.
+            LOGGER.warn("The '{}' option is no longer used, the schema changes cache has been removed. The option can be removed " +
+                    "from the configuration, and an existing 'schema-changes' cache can be deleted.", field.name());
         }
         return 0;
     }
