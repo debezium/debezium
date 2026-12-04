@@ -16,123 +16,63 @@ The MySQL ANTLR grammar files in this module are taken from the official Oracle 
 
 ## Customizations Applied
 
-The following customizations have been applied to the Oracle grammar files for Debezium:
+All Debezium-specific customizations applied to the upstream Oracle MySQL grammar are documented in:
 
-### MySqlLexer.g4
+👉 [`mysql-grammar-customizations.md`](src/main/resources/doc/mysql-grammar-customizations.md)
 
-**Line 1** - Grammar name changed to match Java naming conventions:
-```antlr
-// Upstream
-lexer grammar MySQLLexer;
-
-// Debezium
-lexer grammar MySqlLexer;
-```
-
-**Line 30** - SuperClass name changed to match Java naming conventions:
-```antlr
-// Upstream
-superClass = MySQLLexerBase;
-
-// Debezium
-superClass = MySqlLexerBase;
-```
-
-**Lines 43-45** - Header section added with Debezium-specific import:
-```antlr
-// Upstream
-// Insert here @header for lexer.
-
-// Debezium
-@header {
-    import io.debezium.antlr.mysql.MySqlLexerBase;
-}
-```
-
-**Lines 3578-3581** - VECTOR_SYMBOL token added for vector type support (not available in Oracle grammar yet since is based on MySQL 8.0):
-```antlr
-// Added in Debezium
-VECTOR_SYMBOL
-    : V E C T O R
-    ;
-```
-
-### MySqlParser.g4
-
-**Line 1** - Grammar name changed to match Java naming conventions:
-```antlr
-// Upstream
-parser grammar MySQLParser;
-
-// Debezium
-parser grammar MySqlParser;
-```
-
-**Line 30** - SuperClass name changed to match Java naming conventions:
-```antlr
-// Upstream
-superClass = MySQLParserBase;
-
-// Debezium
-superClass = MySqlParserBase;
-```
-
-**Line 31** - TokenVocab reference updated to match renamed lexer:
-```antlr
-// Upstream
-tokenVocab = MySQLLexer;
-
-// Debezium
-tokenVocab = MySqlLexer;
-```
-
-**Lines 34-36** - Header section added with Debezium-specific import:
-```antlr
-// Upstream
-// Insert here @header for parser.
-
-// Debezium
-@header {
-    import io.debezium.antlr.mysql.MySqlParserBase;
-}
-```
-
-**Line 3779** - MySQL 9.x VECTOR type added in dataType rule (not available in Oracle grammar yet since is based on MySQL 8.0):
-```antlr
-// Added in Debezium
-| type = VECTOR_SYMBOL fieldLength?
-```
-
-**Line 3919** - Added catch-all for engine-specific table options (TokuDB, RocksDB, Aria) that aren't defined in the upstream grammar:
-```antlr
-// Added in Debezium
-| identifier EQUAL_OPERATOR? textOrIdentifier  // Engine-specific options
-```
+Whenever you introduce a new grammar customization or modify an existing one, update `mysql-grammar-customizations.md` as well.
 
 ## Upgrading Grammar Files
 
-To upgrade to a newer version of the Oracle MySQL grammar:
+The grammar is synchronized with upstream by a GitHub Actions workflow, `.github/workflows/mysql-grammar-sync.yml`,
+which runs weekly.
+It performs a Git three-way merge (`git merge-file`):
 
-1. **Download the latest grammar files** from the grammars-v4 repository:
+|        |                                                                                                     |
+|--------|-----------------------------------------------------------------------------------------------------|
+| BASE   | upstream revision recorded in `upstream-sync/mysql-grammar.properties` (`upstream.last-synced-sha`) |
+| OURS   | the customized grammar in this repository                                                           |
+| THEIRS | the latest upstream revision of `MySQLLexer.g4` and `MySQLParser.g4`                                |
+
+### What the workflow does
+
+1. Fetches `antlr/grammars-v4` and checks whether the tracked files changed since the recorded SHA. If not, it stops: no branch, no pull request.
+2. Runs the three-way merge in a temporary directory.
+3. If the merge is clean, applies it and runs ANTLR generation, compilation and the MySQL DDL parser tests. If the tests pass, it updates the `upstream.last-synced-sha` in the manifest and commits the changes to a new branch `automation/mysql-grammar-sync-<yyyy-mm-dd>-<run-id>`.
+4. Opens a pull request. It lists the previous and new upstream SHA,
+   a compare link, the upstream commits, the merge result per file and the validation result.
+5. Closes any earlier open pull request labelled `mysql-grammar-sync`, so only the most recent sync pull request stays open (the old branch is kept, so manual work on a draft is never lost)
+6. The pull request is **never merged automatically**.
+
+| Merge     | Tests   | Result                                                                                                                                                    |
+|-----------|---------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
+| clean     | pass    | Regular pull request: grammar files changed and `upstream.last-synced-sha` update                                                                         |
+| clean     | fail    | **Draft** pull request titled `[NEEDS MANUAL MERGE]`: grammar files and baseline unchanged, merge result in `upstream-sync/pending/`                      |
+| conflicts | not run | **Draft** pull request titled `[NEEDS MANUAL MERGE]`: grammar files and baseline unchanged, merge result with conflict markers in `upstream-sync/pending/` |
+
+The baseline is only ever updated together with a successful validation.
+
+### Resolving a draft pull request manually
+
+1. Check out the pull request branch.
+2. Edit the parked files `upstream-sync/pending/MySqlLexer.g4.merged` and `MySqlParser.g4.merged` in place to resolve all conflicts.
+   Conflict regions use the `diff3` style (`<<<<<<<` Debezium, `|||||||` upstream base, `=======`/`>>>>>>>` new upstream)
+   so both sides and the base version are visible. Keep the Debezium customization and the upstream change as appropriate.
+3. Run the automated resolution command:
    ```bash
-   curl -O https://raw.githubusercontent.com/antlr/grammars-v4/master/sql/mysql/Oracle/MySQLLexer.g4
-   curl -O https://raw.githubusercontent.com/antlr/grammars-v4/master/sql/mysql/Oracle/MySQLParser.g4
+   python3 .github/scripts/sync-mysql-grammar/sync.py resolve
    ```
-
-2. **Copy the files** to the Debezium grammar directory:
+   This will:
+   - verify that no conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`, `|||||||`) remain in the pending files,
+   - copy the resolved grammar files into `src/main/antlr4/io/debezium/ddl/parser/mysql/generated/`,
+   - update `upstream.last-synced-sha` in `upstream-sync/mysql-grammar.properties` to the target upstream commit recorded in the pending report,
+   - delete the `upstream-sync/pending/` directory.
+4. Build and test to verify the grammar and parser tests pass:
    ```bash
-   cp MySQLLexer.g4 debezium-ddl-parser/src/main/antlr4/io/debezium/ddl/parser/mysql/generated/MySqlLexer.g4
-   cp MySQLParser.g4 debezium-ddl-parser/src/main/antlr4/io/debezium/ddl/parser/mysql/generated/MySqlParser.g4
+   ./mvnw clean install -pl debezium-ddl-parser,debezium-connector-binlog,debezium-connector-mysql -am -DskipITs
    ```
-
-3. **Re-apply the customizations** listed above to the copied files. Pay attention to the line numbers mentioned (they may shift slightly if upstream grammar has changed).
-
-4. **Build and test** to verify the grammar works correctly:
-   ```bash
-   mvn clean install -pl debezium-ddl-parser
-   mvn clean install -pl debezium-connector-binlog
-   mvn clean install -pl debezium-connector-mysql
-   ```
+5. If an upstream change makes a customization unnecessary (e.g. upstream accepted the same fix), remove the customization and its entry in the list above.
+6. Commit the changes, push, and mark the pull request ready for review.
 
 ## Notes
 
