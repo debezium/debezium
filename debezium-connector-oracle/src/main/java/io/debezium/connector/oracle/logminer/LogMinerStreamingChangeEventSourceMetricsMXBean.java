@@ -153,6 +153,13 @@ public interface LogMinerStreamingChangeEventSourceMetricsMXBean
     long getScnFreezeCount();
 
     /**
+     * @return number of times a transaction id without a sequence matched more than one transaction in flight with
+     * the same undo segment and slot, which means that the end of all but the most recent of them was missed;
+     * counted once per mining pass for each transaction whose end was missed
+     */
+    long getAmbiguousTransactionIdCount();
+
+    /**
      * @return duration of the last LogMiner query execution in milliseconds
      */
     long getLastDurationOfFetchQueryInMilliseconds();

@@ -476,6 +476,12 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     }
 
     @Override
+    protected void processEvent(LogMinerEventRow event) throws SQLException, InterruptedException {
+        resolveTransactionId(event);
+        super.processEvent(event);
+    }
+
+    @Override
     protected void handleStartEvent(LogMinerEventRow event) {
         final String transactionId = event.getTransactionId();
         if (!isRecentlyProcessed(transactionId)) {
@@ -522,18 +528,6 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             if (!Strings.isNullOrEmpty(transactionId) && deferredTransactions.remove(transactionId) != null) {
                 LOGGER.debug("Transaction {} was deferred with no DML events, removing on commit.", transactionId);
                 removedDeferredTransaction = true;
-            }
-            else if (!Strings.isNullOrEmpty(transactionId) && transactionId.endsWith(NO_SEQUENCE_TRX_ID_SUFFIX)) {
-                // LogMiner could not resolve the commit's transaction sequence because the transaction
-                // was read in a prior mining session. There is no cached transaction to apply, but
-                // deferred entries with the same undo segment and slot prefix must still be cleaned
-                // up: the most recently started one is the transaction this commit terminates, and
-                // any older one's slot has since been reused, proving it already ended. Leaving them
-                // behind pins the offset SCN low watermark until the deferred transaction retention
-                // expires. Removal is safe because deferred entries hold no events. Cached
-                // transactions are intentionally not resolved by prefix here, since committing a
-                // guessed transaction would emit its events.
-                removedDeferredTransaction = removeDeferredTransactionsByPrefix(transactionId, "commit");
             }
 
             if (!getOffsetContext().getCommitScn().hasEventScnBeenHandled(row)) {
@@ -724,65 +718,6 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         else {
             LOGGER.debug("Transaction {} not found in cache, no events to rollback.", transactionId);
 
-            if (!Strings.isNullOrEmpty(transactionId) && transactionId.endsWith(NO_SEQUENCE_TRX_ID_SUFFIX)) {
-                // This means that Oracle LogMiner found a rollback that should be applied but its
-                // corresponding transaction was read in a prior mining session and the transaction's
-                // sequence could not be resolved. We need to search for a matching transaction by prefix.
-                final String prefix = transactionId.substring(0, ORACLE_TRANSACTION_ID_PREFIX_LENGTH);
-                LOGGER.debug("Rollback event refers to a transaction '{}' with no explicit sequence; checking all transactions with prefix '{}'",
-                        transactionId, prefix);
-
-                final List<MatchedTransaction> matchingTransactions = getMatchingTransactionsByPrefix(prefix);
-
-                if (matchingTransactions.isEmpty()) {
-                    LOGGER.debug("No matching transaction found for partial transaction '{}' with prefix '{}'",
-                            transactionId, prefix);
-                }
-                else {
-                    // Oracle reuses an undo slot only after the transaction that previously occupied
-                    // it has ended, so of all same-prefix candidates only the one with the highest
-                    // start SCN can still be in progress, and it is the one this rollback terminates.
-                    final MatchedTransaction matched = matchingTransactions.stream()
-                            .max(Comparator.comparing(MatchedTransaction::startScn))
-                            .orElseThrow();
-
-                    LOGGER.warn("Matched partial transaction '{}' to the most recent of {} transaction(s) with prefix '{}', " +
-                            "the {} transaction '{}' (startScn={}, changeTime={}). Rolling back the matched transaction.",
-                            transactionId,
-                            matchingTransactions.size(),
-                            prefix,
-                            matched.deferred() ? "deferred" : "cached",
-                            matched.transactionId(),
-                            matched.startScn(),
-                            matched.changeTime());
-
-                    if (matched.deferred()) {
-                        removeDeferredTransaction(matched.transactionId());
-                    }
-                    else {
-                        finalizeTransaction(matched.transactionId(), event.getScn(), true);
-                        getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());
-                        getMetrics().setBufferedEventCount(getTransactionCache().getTransactionEvents());
-                    }
-
-                    // Any older candidate's undo slot has since been reused, which proves that its
-                    // transaction already ended and that its terminal event was never matched. Stale
-                    // deferred entries would otherwise pin the offset SCN low watermark until the
-                    // deferred transaction retention expires; removing them is safe because a deferred
-                    // entry holds no events and a later DML event recreates the transaction. Cached
-                    // candidates are intentionally left untouched because they may carry events.
-                    for (MatchedTransaction candidate : matchingTransactions) {
-                        if (candidate != matched && candidate.deferred() && removeDeferredTransaction(candidate.transactionId())) {
-                            LOGGER.warn("Removed stale deferred transaction '{}' (startScn={}, changeTime={}) whose undo " +
-                                    "slot was reused; its terminal event was never matched.",
-                                    candidate.transactionId(),
-                                    candidate.startScn(),
-                                    candidate.changeTime());
-                        }
-                    }
-                }
-            }
-
             // In the event the transaction was prematurely removed due to retention policy, when we do find
             // the transaction's rollback in the logs in the future, we should remove the entry if it exists
             // to avoid any potential memory-leak with the cache.
@@ -813,32 +748,21 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         return !Strings.isNullOrEmpty(transactionId) && deferredTransactions.remove(transactionId) != null;
     }
 
-    private boolean removeDeferredTransactionsByPrefix(String partialTransactionId, String terminalEventName) {
-        final String prefix = partialTransactionId.substring(0, ORACLE_TRANSACTION_ID_PREFIX_LENGTH);
-        final List<DeferredTransaction> matches = deferredTransactions.values().stream()
-                .filter(t -> t.transactionId().startsWith(prefix))
-                .toList();
-        for (DeferredTransaction match : matches) {
-            deferredTransactions.remove(match.transactionId());
-            LOGGER.warn("Matched partial transaction '{}' {} to deferred transaction '{}' (startScn={}, changeTime={}); " +
-                    "removed the deferred entry.",
-                    partialTransactionId,
-                    terminalEventName,
-                    match.transactionId(),
-                    match.startScn(),
-                    match.changeTime());
-        }
-        return !matches.isEmpty();
-    }
-
-    private List<MatchedTransaction> getMatchingTransactionsByPrefix(String prefix) {
+    /**
+     * @param prefix the undo segment and slot of a transaction id
+     * @param scn the SCN of the row that is being resolved
+     * @return the transactions in flight with that undo segment and slot that had started by the row's SCN
+     */
+    private List<MatchedTransaction> getMatchingTransactionsByPrefix(String prefix, Scn scn) {
         final List<MatchedTransaction> matches = new ArrayList<>();
         matches.addAll(getTransactionCache().streamTransactionsAndReturn(
-                stream -> stream.filter(t -> t.getTransactionId().startsWith(prefix))
+                stream -> stream.filter(t -> t.getTransactionId().startsWith(prefix) && !isWithoutSequence(t.getTransactionId()))
+                        .filter(t -> t.getStartScn().compareTo(scn) <= 0)
                         .map(t -> new MatchedTransaction(t.getTransactionId(), t.getStartScn(), t.getChangeTime(), false))
                         .toList()));
         matches.addAll(deferredTransactions.values().stream()
-                .filter(t -> t.transactionId().startsWith(prefix))
+                .filter(t -> t.transactionId().startsWith(prefix) && !isWithoutSequence(t.transactionId()))
+                .filter(t -> t.startScn().compareTo(scn) <= 0)
                 .map(t -> new MatchedTransaction(t.transactionId(), t.startScn(), t.changeTime(), true))
                 .toList());
         return matches;
@@ -897,6 +821,62 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     @Override
     protected List<String> getActiveTransactionIds() {
         return getTransactionCache().streamTransactionsAndReturn(stream -> stream.map(Transaction::getTransactionId).toList());
+    }
+
+    /**
+     * Gives a row whose transaction id has no sequence ({@code ffffffff}) the id of the transaction in flight
+     * that it belongs to, so that every later step finds the transaction by its real id.
+     * <p>
+     * Oracle reuses an undo slot only after its transaction has ended, so the row belongs to the transaction
+     * with its undo segment and slot that started last, at or before the row's SCN. Any older match is a
+     * transaction whose end was missed: it is reported once per mining pass, and removed if it is deferred.
+     *
+     * @param event the row, should not be {@code null}
+     */
+    private void resolveTransactionId(LogMinerEventRow event) {
+        final String transactionId = event.getTransactionId();
+        if (!isWithoutSequence(transactionId)) {
+            return;
+        }
+
+        final List<MatchedTransaction> matches = getMatchingTransactionsByPrefix(
+                transactionId.substring(0, ORACLE_TRANSACTION_ID_PREFIX_LENGTH), event.getScn());
+        if (matches.isEmpty()) {
+            LOGGER.debug("No transaction in flight that had started by SCN {} has the undo segment and slot of transaction {}.",
+                    event.getScn(), transactionId);
+            return;
+        }
+
+        final MatchedTransaction resolved = matches.stream().max(Comparator.comparing(MatchedTransaction::startScn)).orElseThrow();
+        if (matches.size() > 1) {
+            boolean reported = true;
+            for (MatchedTransaction candidate : matches) {
+                if (candidate != resolved && miningPass.reportSuperseded(candidate.transactionId())) {
+                    reported = false;
+                }
+            }
+            if (!reported) {
+                getMetrics().incrementAmbiguousTransactionIdCount();
+                LOGGER.warn("Transaction {} has no sequence and {} transactions in flight have its undo segment and slot: {}. " +
+                        "Oracle reuses an undo slot only after its transaction has ended, so the end of all but the most recent " +
+                        "one was missed. The row is assigned to transaction {} (startScn={}).",
+                        transactionId, matches.size(), matches.stream().map(MatchedTransaction::transactionId).collect(Collectors.joining(", ")),
+                        resolved.transactionId(), resolved.startScn());
+            }
+            for (MatchedTransaction candidate : matches) {
+                if (candidate != resolved && candidate.deferred() && removeDeferredTransaction(candidate.transactionId())) {
+                    LOGGER.warn("Removed the deferred transaction {} (startScn={}, changeTime={}) whose undo slot was reused.",
+                            candidate.transactionId(), candidate.startScn(), candidate.changeTime());
+                }
+            }
+        }
+
+        LOGGER.debug("Resolved transaction {} to the transaction in flight {}.", transactionId, resolved.transactionId());
+        event.setTransactionId(resolved.transactionId());
+    }
+
+    private static boolean isWithoutSequence(String transactionId) {
+        return !Strings.isNullOrEmpty(transactionId) && transactionId.endsWith(NO_SEQUENCE_TRX_ID_SUFFIX);
     }
 
     /**
@@ -1265,7 +1245,11 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         getTransactionCache().removeAbandonedTransaction(transactionId);
 
-        getTransactionCache().markTransactionProcessed(transactionId, eventScn);
+        // An id without a sequence names only an undo segment and slot, which a later transaction reuses, so
+        // remembering it would skip that transaction's rows; a re-read relies on the commit SCN instead
+        if (!isWithoutSequence(transactionId)) {
+            getTransactionCache().markTransactionProcessed(transactionId, eventScn);
+        }
     }
 
     @Override
@@ -1283,33 +1267,11 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                     getTransactionCache().addTransaction(transaction);
                     getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());
                 }
-                else if (event.isRollbackFlag() && transactionId.endsWith(NO_SEQUENCE_TRX_ID_SUFFIX)) {
-                    // This means that Oracle LogMiner found an event that should be undone but its corresponding
-                    // undo entry was read in a prior mining session and the transaction's sequence could not be
-                    // resolved.
-                    final String prefix = transactionId.substring(0, ORACLE_TRANSACTION_ID_PREFIX_LENGTH);
-                    LOGGER.debug("Undo change refers to a transaction that has no explicit sequence, '{}'", event.getTransactionId());
-                    LOGGER.debug("Checking all transactions with prefix '{}'", prefix);
-
-                    final List<Transaction> matchingTransactions = getTransactionCache().streamTransactionsAndReturn(
-                            stream -> stream.filter(t -> t.getTransactionId().startsWith(prefix))
-                                    .toList());
-
-                    if (matchingTransactions.isEmpty()) {
-                        LOGGER.debug("No matching transaction found in cache for partial transaction '{}' with prefix '{}'",
-                                transactionId, prefix);
-                        return;
-                    }
-                    else if (matchingTransactions.size() == 1) {
-                        transaction = matchingTransactions.get(0);
-                    }
-                    else {
-                        LOGGER.warn("Unable to match partial transaction '{}' to a single cached transaction. Found {} transactions " +
-                                "with prefix '{}'. Manual investigation required. Transactions: {}",
-                                transactionId, matchingTransactions.size(), prefix,
-                                matchingTransactions.stream().map(Transaction::getTransactionId).collect(Collectors.joining(", ")));
-                        return;
-                    }
+                else if (event.isRollbackFlag() && isWithoutSequence(transactionId)) {
+                    // No transaction in flight has the undo's segment and slot, see resolveTransactionId, so the
+                    // change it undoes was never buffered and there is nothing to undo
+                    LOGGER.debug("Undo change of transaction {} matches no transaction in flight, skipped.", transactionId);
+                    return;
                 }
             }
 
@@ -1709,6 +1671,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
      * so that the next pass reads the same range again as if this one had never run. What the pass dispatched stays
      * dispatched: mining the range again skips a transaction the pass committed, as its commit is recorded in the
      * offsets' commit SCN and in the processed transactions.
+     * <p>
+     * The pass also remembers the transactions that it reported as superseded, so that each is reported once.
      */
     private final class MiningPass {
 
@@ -1716,6 +1680,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         private boolean discarded;
         private Scn startLastProcessedScn = Scn.NULL;
         private Instant startLastProcessedScnChangeTime;
+        private final Set<String> reportedSupersededTransactions = new HashSet<>();
 
         /**
          * Starts the pass: the cache records the state of the transactions still in progress, and the read position
@@ -1726,6 +1691,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             startLastProcessedScnChangeTime = lastProcessedScnChangeTime;
             discarded = false;
             active = true;
+            reportedSupersededTransactions.clear();
             getTransactionCache().beginBatch();
         }
 
@@ -1765,6 +1731,16 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             getMetrics().setBufferedEventCount(getTransactionCache().getTransactionEvents());
             getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());
             LOGGER.debug("Discarded {} events stored by the failed mining pass.", eventsBefore - getTransactionCache().getTransactionEvents());
+        }
+
+        /**
+         * Notes that a transaction's undo slot was found reused, see {@link #resolveTransactionId(LogMinerEventRow)}.
+         *
+         * @param transactionId the transaction whose end was missed, should not be {@code null}
+         * @return whether this is the first time during the pass that the transaction is reported
+         */
+        boolean reportSuperseded(String transactionId) {
+            return reportedSupersededTransactions.add(transactionId);
         }
 
         /**
