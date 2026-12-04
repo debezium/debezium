@@ -90,6 +90,9 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
     private final Map<String, DeferredTransaction> deferredTransactions = new HashMap<>();
 
+    // The mining pass in progress, which a pass that fails part-way discards
+    private final MiningPass miningPass = new MiningPass();
+
     /**
      * Lightweight metadata record for a deferred transaction that has not yet emitted any DML events.
      */
@@ -294,7 +297,14 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
             getMetrics().setLastMiningFetchRange(startScn, endScn);
 
+            miningPass.begin();
             executeAndProcessQuery(statement);
+            if (miningPass.isDiscarded()) {
+                // Nothing of the pass remains, so the next pass reads the same range again
+                LOGGER.debug("The mining pass for SCN [{}, {}] was discarded and is read again.", startScn, endScn);
+                return new ProcessResult(getLogMinerContext().getCurrentSessionStartScn(), startScn);
+            }
+            miningPass.complete();
 
             logPendingTransactions();
 
@@ -309,6 +319,11 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
             return result;
         }
+    }
+
+    @Override
+    protected void discardMiningPass() {
+        miningPass.discard();
     }
 
     @VisibleForTesting
@@ -1706,6 +1721,78 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         pending.sort(PendingTransaction.OLDEST_FIRST);
         return pending;
+    }
+
+    /**
+     * A mining pass, from the query of a range to the end of its result set. A pass that fails part-way is discarded:
+     * what it stored in the transactions still in progress is dropped and the read position bookkeeping is restored,
+     * so that the next pass reads the same range again as if this one had never run. What the pass dispatched stays
+     * dispatched: mining the range again skips a transaction the pass committed, as its commit is recorded in the
+     * offsets' commit SCN and in the processed transactions.
+     */
+    private final class MiningPass {
+
+        private boolean active;
+        private boolean discarded;
+        private Scn startLastProcessedScn = Scn.NULL;
+        private Instant startLastProcessedScnChangeTime;
+
+        /**
+         * Starts the pass: the cache records the state of the transactions still in progress, and the read position
+         * bookkeeping is saved.
+         */
+        void begin() {
+            startLastProcessedScn = lastProcessedScn;
+            startLastProcessedScnChangeTime = lastProcessedScnChangeTime;
+            discarded = false;
+            active = true;
+            getTransactionCache().beginBatch();
+        }
+
+        /**
+         * Completes the pass after it read every row of its result set; it can no longer be discarded.
+         */
+        void complete() {
+            active = false;
+            getTransactionCache().completeBatch();
+        }
+
+        /**
+         * Discards the pass, unless none is in progress. With deferred transaction starts, a transaction that the pass
+         * added is deferred again: if the pass promoted it, its start is not mined again, and if the pass mined its
+         * start, mining it again keeps the same deferred transaction.
+         */
+        void discard() {
+            if (!active) {
+                return;
+            }
+
+            final int eventsBefore = getTransactionCache().getTransactionEvents();
+            final List<Transaction> removed = getTransactionCache().discardBatch();
+            if (getConfig().isDeferredLogMinerTransactionStartBehaviorEnabled()) {
+                for (Transaction transaction : removed) {
+                    deferredTransactions.putIfAbsent(transaction.getTransactionId(), new DeferredTransaction(transaction.getTransactionId(),
+                            transaction.getStartScn(), transaction.getChangeTime(), transaction.getUserName(), transaction.getClientId(),
+                            transaction.getRedoThreadId()));
+                }
+            }
+
+            lastProcessedScn = startLastProcessedScn;
+            lastProcessedScnChangeTime = startLastProcessedScnChangeTime;
+            active = false;
+            discarded = true;
+
+            getMetrics().setBufferedEventCount(getTransactionCache().getTransactionEvents());
+            getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());
+            LOGGER.debug("Discarded {} events stored by the failed mining pass.", eventsBefore - getTransactionCache().getTransactionEvents());
+        }
+
+        /**
+         * @return whether the last pass was discarded, so that the same range is read again
+         */
+        boolean isDiscarded() {
+            return discarded;
+        }
     }
 
     /**
