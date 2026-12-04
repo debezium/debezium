@@ -79,6 +79,11 @@ public class BlockingSnapshotIT extends AbstractBlockingSnapshotTest<SqlServerCo
     }
 
     @Override
+    protected JdbcConnection newDatabaseConnection() {
+        return TestHelper.testConnection();
+    }
+
+    @Override
     protected String topicName() {
         return "server1.testDB1.dbo.a";
     }

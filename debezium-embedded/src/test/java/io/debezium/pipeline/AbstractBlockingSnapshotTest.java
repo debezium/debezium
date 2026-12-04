@@ -58,6 +58,15 @@ public abstract class AbstractBlockingSnapshotTest<T extends SourceConnector> ex
 
     protected abstract JdbcConnection databaseConnection();
 
+    /**
+     * Returns a connection that the background insert task can own. Connectors whose
+     * {@link #databaseConnection()} returns a shared connection must override this so that another test action
+     * cannot close the connection while the inserts are running.
+     */
+    protected JdbcConnection newDatabaseConnection() {
+        return databaseConnection();
+    }
+
     @Override
     protected abstract String topicName();
 
@@ -633,7 +642,7 @@ public abstract class AbstractBlockingSnapshotTest<T extends SourceConnector> ex
 
     private void insertRecordsWithRandomSleep(int rowCount, int startingPkId, int maxSleep, Runnable actionOnInsert) throws SQLException {
 
-        try (JdbcConnection connection = databaseConnection()) {
+        try (JdbcConnection connection = newDatabaseConnection()) {
             connection.setAutoCommit(true);
             for (int i = 0; i < rowCount; i++) {
                 connection.execute(String.format("INSERT INTO %s (%s, aa) VALUES (%s, %s)",
