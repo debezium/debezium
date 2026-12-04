@@ -59,7 +59,6 @@ import io.debezium.connector.oracle.logminer.events.RedoSqlDmlEvent;
 import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 import io.debezium.connector.oracle.logminer.events.TruncateEvent;
 import io.debezium.connector.oracle.logminer.logwriter.LogWriterFlushStrategy;
-import io.debezium.connector.oracle.logminer.parser.LogMinerDmlEntryImpl;
 import io.debezium.data.Envelope;
 import io.debezium.pipeline.ErrorHandler;
 import io.debezium.pipeline.EventDispatcher;
@@ -871,7 +870,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             // Applied when the transaction commits, so that the schema only changes if the transaction does, in
             // its place among the transaction's events
             Loggings.logDebugAndTraceRecord(LOGGER, event, "Buffering DDL event with SCN {}: {}",
-                    event.getScn(), event.getRedoSql());
+                    event.getScn(), Loggings.maybeRedactSensitiveData(event.getRedoSql()));
             enqueueEvent(event, new LogMinerRedoEvent(event));
         }
     }
@@ -1240,8 +1239,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             final Table table = getTableForDataEvent(event.getTableId());
             if (table != null) {
                 LOGGER.debug("Dispatching TRUNCATE event for table '{}' with SCN {}", table.id(), event.getScn());
-                dispatchDataChangeEventAtCommit(new TruncateEvent(LogMinerEventRow.fromRedoEvent(event, transactionId),
-                        LogMinerDmlEntryImpl.forValuelessDdl()));
+                final LogMinerEventRow row = LogMinerEventRow.fromRedoEvent(event, transactionId);
+                dispatchDataChangeEventAtCommit(new TruncateEvent(row, parseTruncateEvent(row)));
             }
         }
         catch (SQLException e) {
