@@ -75,7 +75,7 @@ public abstract class AbstractLogMinerQueryBuilder implements LogMinerQueryBuild
 
         // NOTE: Mandatory columns (positions 1-21, always present), and should be placed before optional columns
         columns.add("SCN");
-        columns.add("SQL_REDO");
+        columns.add(getSqlRedoColumn());
         columns.add("OPERATION_CODE");
         columns.add("TIMESTAMP");
         columns.add("XID");
@@ -114,6 +114,14 @@ public abstract class AbstractLogMinerQueryBuilder implements LogMinerQueryBuild
         }
 
         return String.join(", ", columns) + " ";
+    }
+
+    /**
+     * @return the {@code SQL_REDO} column of the SELECT clause, which an implementation can blank for rows whose
+     *         redo SQL it never reads
+     */
+    protected String getSqlRedoColumn() {
+        return "SQL_REDO";
     }
 
     /**

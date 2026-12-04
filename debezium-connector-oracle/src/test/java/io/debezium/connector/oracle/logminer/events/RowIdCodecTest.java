@@ -10,6 +10,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.Test;
 
+import io.debezium.doc.FixFor;
+
 public class RowIdCodecTest {
 
     // A real Oracle ROWID whose chars at indices 3–5 are S, J, q (non-zero).
@@ -126,5 +128,23 @@ public class RowIdCodecTest {
         RowIdCodec.Packed a = RowIdCodec.encode("AAASJqAANAAAAnkAAI");
         RowIdCodec.Packed b = RowIdCodec.encode("AAAR/aAANAAAAPtAAA");
         assertThat(a).isNotEqualTo(b);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2634")
+    void shouldDetectAnEmptyRowLocation() {
+        assertThat(hasEmptyRowLocation("AAAAAAAAAAAAAAAAAA")).isTrue();
+        // A row on a LOB segment carries only the segment's data object number
+        assertThat(hasEmptyRowLocation("AAASmYAAAAAAAAAAAA")).isTrue();
+        assertThat(hasEmptyRowLocation("AAASmYAAMAAAB0HAAA")).isFalse();
+        // The first and the last character of the row location
+        assertThat(hasEmptyRowLocation("AAASmYBAAAAAAAAAAA")).isFalse();
+        assertThat(hasEmptyRowLocation("AAASmYAAAAAAAAAAAB")).isFalse();
+        assertThat(hasEmptyRowLocation("//////AAAAAAAAAAAA")).isTrue();
+    }
+
+    private static boolean hasEmptyRowLocation(String rowId) {
+        final RowIdCodec.Packed packed = RowIdCodec.encode(rowId);
+        return RowIdCodec.hasEmptyRowLocation(packed.high(), packed.low());
     }
 }

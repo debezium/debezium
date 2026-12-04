@@ -322,7 +322,9 @@ public class LogMinerQueryBuilderTest {
         final List<String> columns = new ArrayList<>();
         // Mandatory first
         columns.add("SCN");
-        columns.add("SQL_REDO");
+        columns.add(config.isLogMiningIncludeInternalEvents()
+                ? "CASE WHEN OPERATION_CODE IN (0, 118) THEN NULL ELSE SQL_REDO END SQL_REDO"
+                : "SQL_REDO");
         columns.add("OPERATION_CODE");
         columns.add("TIMESTAMP");
         columns.add("XID");
@@ -364,7 +366,7 @@ public class LogMinerQueryBuilderTest {
     }
 
     private String getBufferedQuery(OracleConnectorConfig config) {
-        final String internalEventsPredicate = " OR (OPERATION_CODE = 0 AND ROLLBACK = 0 AND ROW_ID NOT LIKE '%AAAAAAAAAAAA' AND SEQUENCE# > 1)";
+        final String internalEventsPredicate = " OR OPERATION_CODE IN (0, 118)";
         final String operationDdlPredicate = " OR (OPERATION_CODE = 5 AND INFO NOT LIKE 'INTERNAL DDL%')";
 
         String query = "SELECT " + buildSelectColumns(config) + "FROM V$LOGMNR_CONTENTS WHERE ";
