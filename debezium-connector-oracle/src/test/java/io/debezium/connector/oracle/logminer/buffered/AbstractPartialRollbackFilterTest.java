@@ -678,7 +678,17 @@ public abstract class AbstractPartialRollbackFilterTest {
             events.add(event(EventType.DELETE, 1, rowId, "3"));
             expected.add(event(EventType.DELETE, 1, rowId, "3"));
         }
-        assertThat(cache(events.toArray(new LogMinerEvent[0]))).isEqualTo(expected.toArray(new LogMinerEvent[0]));
+        final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+        final Transaction transaction = transaction("1");
+        for (LogMinerEvent event : events) {
+            addEvent(cache, transaction, event);
+        }
+        final PartialRollbackFilter filter = (PartialRollbackFilter) PartialRollbackFilter.forTransaction(cache, transaction);
+        final List<LogMinerEvent> result = new ArrayList<>();
+        cache.forEachEventFiltered(transaction, filter, result::add);
+        assertThat(result).isEqualTo(expected);
+        // Only the first rollback row walks back to the statement
+        assertThat(filter.walks()).isEqualTo(1);
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
         assertThat(logInterceptor.containsWarnMessage("Please enable 'log.mining.include.internal.events'")).isFalse();
     }
