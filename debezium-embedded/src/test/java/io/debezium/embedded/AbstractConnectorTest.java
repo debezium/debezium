@@ -95,7 +95,7 @@ import io.debezium.util.Testing;
  */
 public abstract class AbstractConnectorTest implements Testing {
 
-    protected static final Path OFFSET_STORE_PATH = Testing.Files.createTestingPath("file-connector-offsets.txt").toAbsolutePath();
+    protected Path OFFSET_STORE_PATH = Testing.Files.createTestingPath("file-connector-offsets.txt").toAbsolutePath();
     private static final String TEST_PROPERTY_PREFIX = "debezium.test.";
 
     private ExecutorService executor;
@@ -215,7 +215,7 @@ public abstract class AbstractConnectorTest implements Testing {
 
     @BeforeEach
     public final void initializeConnectorTestFramework() {
-        LoggingContext.forConnector(getClass().getSimpleName(), "", "test");
+        LoggingContext.forConnector(getClass().getSimpleName(), getTestDatabaseName(), "test");
         keyJsonConverter = new JsonConverter();
         valueJsonConverter = new JsonConverter();
         keyJsonDeserializer = new JsonDeserializer();
@@ -230,6 +230,7 @@ public abstract class AbstractConnectorTest implements Testing {
         resetBeforeEachTest();
         lastEngineFailure.set(null);
         consumedLines = new ArrayBlockingQueue<>(getMaximumEnqueuedRecordCount());
+        OFFSET_STORE_PATH = getOffsetStorePath();
         Testing.Files.delete(OFFSET_STORE_PATH);
         OFFSET_STORE_PATH.getParent().toFile().mkdirs();
     }
@@ -606,7 +607,7 @@ public abstract class AbstractConnectorTest implements Testing {
         assertThat(executor).isNull();
         executor = Executors.newFixedThreadPool(1);
         executor.execute(() -> {
-            LoggingContext.forConnector(getClass().getSimpleName(), "", "engine");
+            LoggingContext.forConnector(getClass().getSimpleName(), getTestDatabaseName(), "engine");
             engine.run();
         });
         startStreamingConnectedWatcher();
@@ -1643,4 +1644,13 @@ public abstract class AbstractConnectorTest implements Testing {
     protected static String getStreamingNamespace() {
         return MetricsHelper.getStreamingNamespace();
     }
+
+    public String getTestDatabaseName() {
+        return "";
+    }
+
+    protected Path getOffsetStorePath() {
+        return Testing.Files.createTestingPath("file-connector-offsets.txt").toAbsolutePath();
+    }
+
 }
