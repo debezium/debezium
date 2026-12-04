@@ -56,7 +56,12 @@ public class DefaultValueParserListener extends MariaDBParserBaseListener {
         }
         if (ctx.constant() != null) {
             if (ctx.constant().stringLiteral() != null) {
-                columnEditor.defaultValueExpression(sign + parser.parseStringLiteral(ctx.constant().stringLiteral()));
+                if (parser.isColumnReference(ctx.constant().stringLiteral())) {
+                    columnEditor.defaultValueExpression(null);
+                }
+                else {
+                    columnEditor.defaultValueExpression(sign + parser.parseStringLiteral(ctx.constant().stringLiteral()));
+                }
             }
             else if (ctx.constant().decimalLiteral() != null) {
                 columnEditor.defaultValueExpression(sign + ctx.constant().decimalLiteral().getText());

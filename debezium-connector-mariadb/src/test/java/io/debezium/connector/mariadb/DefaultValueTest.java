@@ -155,6 +155,50 @@ public class DefaultValueTest extends BinlogDefaultValueTest<MariaDbValueConvert
         assertThat(getColumnSchema(tables.forTable(tableId), "v").defaultValue()).isNull();
     }
 
+    @ParameterizedTest(name = "{0} DEFAULT {1}, sql_mode={2}")
+    @MethodSource("columnReferenceDefaults")
+    @FixFor("debezium/dbz#3232")
+    void shouldKeepColumnReferenceDefaultsUnknownForAnyType(String type, String reference, String sqlMode, String literal) {
+        if (sqlMode != null) {
+            parser.systemVariables().setVariable(BinlogScope.SESSION, "sql_mode", sqlMode);
+        }
+        final var tableId = new TableId(null, null, "reference_defaults");
+        parser.parse("CREATE TABLE reference_defaults (a " + type + " NOT NULL DEFAULT " + literal
+                + ", v " + type + " NOT NULL DEFAULT " + reference + ")", tables);
+        assertThat(tables.forTable(tableId).columnWithName("v").defaultValueExpression()).isEmpty();
+        assertThat(getColumnSchema(tables.forTable(tableId), "v").defaultValue()).isNull();
+        assertThat(getColumnSchema(tables.forTable(tableId), "a").defaultValue()).isNotNull();
+
+        parser.parse("ALTER TABLE reference_defaults ALTER COLUMN v SET DEFAULT " + literal, tables);
+        assertThat(getColumnSchema(tables.forTable(tableId), "v").defaultValue()).isNotNull();
+        parser.parse("ALTER TABLE reference_defaults ALTER COLUMN v SET DEFAULT " + reference, tables);
+
+        assertThat(tables.forTable(tableId).columnWithName("v").defaultValueExpression()).isEmpty();
+        assertThat(getColumnSchema(tables.forTable(tableId), "v").defaultValue()).isNull();
+    }
+
+    private static Stream<Arguments> columnReferenceDefaults() {
+        return Stream.of(
+                Arguments.of("INT", "`a`", null, "1"),
+                Arguments.of("VARCHAR(255)", "`a`", null, "'x'"),
+                Arguments.of("INT", "\"a\"", "ANSI_QUOTES", "1"),
+                Arguments.of("VARCHAR(255)", "\"a\"", "ANSI_QUOTES", "'x'"));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3232")
+    void shouldIgnoreColumnReferenceDefaultsStoredByOlderSchemaHistory() {
+        parser.parse("CREATE TABLE reference_defaults (v INT NOT NULL, s VARCHAR(255) NOT NULL)", tables);
+        final var table = tables.forTable(new TableId(null, null, "reference_defaults"));
+        final var recovered = table.edit()
+                .updateColumn(table.columnWithName("v").edit().defaultValueExpression("`a`").create())
+                .updateColumn(table.columnWithName("s").edit().defaultValueExpression("`b`").create())
+                .create();
+
+        assertThat(getColumnSchema(recovered, "v").defaultValue()).isNull();
+        assertThat(getColumnSchema(recovered, "s").defaultValue()).isNull();
+    }
+
     @Override
     protected MariaDbAntlrDdlParser getDdlParser() {
         return new MariaDbAntlrDdlParser(true, false, true, Tables.TableFilter.includeAll(), new MariaDbCharsetRegistry());
