@@ -16,10 +16,12 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
+import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.buffered.AbstractLogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.buffered.LogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
+import io.debezium.connector.oracle.logminer.events.TruncateEvent;
 
 /**
  * A concrete implementation of the {@link LogMinerTransactionCache} that stores transactions and events
@@ -182,6 +184,35 @@ public class MemoryLogMinerTransactionCache extends AbstractLogMinerTransactionC
             }
         }
         return eldest == null ? Optional.empty() : Optional.of(new ScnDetails(eldest.getStartScn(), eldest.getChangeTime()));
+    }
+
+    @Override
+    public void resetTransactionEventsFromScn(MemoryTransaction transaction, Scn fromScn) {
+        removeLastEnqueuedEvent(transaction.getTransactionId());
+        final List<LogMinerEventEntry> entries = eventsByTransactionId.get(transaction.getTransactionId());
+        if (entries == null || entries.isEmpty()) {
+            if (transaction.getStartScn().compareTo(fromScn) >= 0) {
+                resetTransactionToStart(transaction);
+            }
+            return;
+        }
+
+        final boolean canResetAll = transaction.getStartScn().compareTo(fromScn) >= 0
+                && entries.stream().noneMatch(entry -> entry.event() instanceof TruncateEvent);
+        if (canResetAll) {
+            removeTransactionEvents(transaction);
+            resetTransactionToStart(transaction);
+            return;
+        }
+
+        final Iterator<LogMinerEventEntry> iterator = entries.iterator();
+        while (iterator.hasNext()) {
+            final LogMinerEventEntry entry = iterator.next();
+            if (!(entry.event() instanceof TruncateEvent) && entry.event().getScn().compareTo(fromScn) >= 0) {
+                iterator.remove();
+                transactionEvents--;
+            }
+        }
     }
 
     @Override

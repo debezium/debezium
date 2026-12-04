@@ -215,6 +215,23 @@ public interface LogMinerTransactionCache<T extends Transaction> {
     void resetTransactionToStart(T transaction);
 
     /**
+     * Clears all non-truncate transaction events and rewinds the transaction to its start state.
+     *
+     * @param transaction the transaction to reset, should not be {@code null}
+     */
+    void resetTransactionEventsToStart(T transaction);
+
+    /**
+     * Removes non-truncate transaction events at or after the specified {@code fromScn} and, if no
+     * events remain and the transaction started at or after {@code fromScn}, rewinds the transaction
+     * to its start state.
+     *
+     * @param transaction the transaction to reset, should not be {@code null}
+     * @param fromScn the lower SCN bound (inclusive) from which buffered events will be replayed, should not be {@code null}
+     */
+    void resetTransactionEventsFromScn(T transaction, Scn fromScn);
+
+    /**
      * Synchronizes the transaction state in heap with disk caches.
      *
      * @param transaction the transaction to synchronize, should not be {@code null}

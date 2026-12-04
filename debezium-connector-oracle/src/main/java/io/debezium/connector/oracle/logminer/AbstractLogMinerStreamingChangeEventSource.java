@@ -498,7 +498,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
             final Instant startProcessTime = Instant.now();
 
-            while (getContext().isRunning() && hasNextWithMetricsUpdate(resultSet)) {
+            while (getContext().isRunning() && !shouldAbortCurrentBatch() && hasNextWithMetricsUpdate(resultSet)) {
                 getBatchMetrics().rowObserved();
 
                 final LogMinerEventRow event = LogMinerEventRow.fromResultSet(resultSet, schema, columnIndexes);
@@ -531,6 +531,25 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      */
     protected void dispatchHeartbeatEvent() throws InterruptedException {
         getEventDispatcher().dispatchHeartbeatEvent(getPartition(), getOffsetContext());
+    }
+
+    /**
+     * Checks whether processing of the current JDBC {@link ResultSet} batch should stop immediately.
+     *
+     * @return true to abort reading the remainder of the current result set, false otherwise
+     */
+    protected boolean shouldAbortCurrentBatch() {
+        return false;
+    }
+
+    /**
+     * Checks whether a data change event should be skipped prior to status validation and parsing.
+     *
+     * @param event the event, should not be {@code null}
+     * @return true if the data change event should be skipped, false otherwise
+     */
+    protected boolean shouldSkipDataChangeEvent(LogMinerEventRow event) {
+        return false;
     }
 
     /**
@@ -731,6 +750,19 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
         Loggings.logDebugAndTraceRecord(LOGGER, event, "DML: {}", event);
 
+        // There are some obscure corner cases where Oracle may mistakenly introduce a redo entry provided
+        // by LogMiner for temporary tables, which should not happen as they're officially unsupported nor
+        // are supported to be tracked by supplemental logging. Should any of these show up in the event
+        // stream, they should be gracefully discarded.
+        if (isNoSqlRedoForTemporaryTable(event)) {
+            Loggings.logDebugAndTraceRecord(LOGGER, event, "Skipped a change for a temporary table.");
+            return;
+        }
+
+        if (shouldSkipDataChangeEvent(event)) {
+            return;
+        }
+
         // LogMiner reports LONG data types with STATUS=2 on UPDATE events, but there is no value
         // in the INFO column, and the record can be managed by the connector successfully. To
         // be backward compatible, only trigger this behavior if there is an error reason when
@@ -741,15 +773,6 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                 notifyEventProcessingFailure(event, null);
                 return;
             }
-        }
-
-        // There are some obscure corner cases where Oracle may mistakenly introduce a redo entry provided
-        // by LogMiner for temporary tables, which should not happen as they're officially unsupported nor
-        // are supported to be tracked by supplemental logging. Should any of these show up in the event
-        // stream, they should be gracefully discarded.
-        if (isNoSqlRedoForTemporaryTable(event)) {
-            Loggings.logDebugAndTraceRecord(LOGGER, event, "Skipped a change for a temporary table.");
-            return;
         }
 
         getBatchMetrics().dataChangeEventObserved(event.getEventType());

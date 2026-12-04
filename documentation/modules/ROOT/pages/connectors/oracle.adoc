@@ -1351,6 +1351,8 @@ If you use the `memory` buffer setting, be sure that the amount of memory that y
 
 When you set xref:oracle-property-log-mining-buffer-deferred-transaction-start[`log.mining.buffer.deferred.transaction.start`] to `true`, the connector retains lightweight metadata for transactions that emit only a `START` event until a DML event promotes the transaction into the main cache.
 To limit how long the connector retains metadata for transactions that never emit DML, set xref:oracle-property-log-mining-buffer-deferred-transaction-retention-ms[`log.mining.buffer.deferred.transaction.retention.ms`].
+To pin the mining window only to promoted (DML-bearing) transactions in the cache so that transactions that never progress beyond `START` do not pin or re-read the mining window, set xref:oracle-property-log-mining-buffer-deferred-transaction-cache-pin[`log.mining.buffer.deferred.transaction.cache.pin`] to `true`.
+As with the non-deferred path, if a pinned transaction's start SCN ages out of the available redo logs, the connector stops and a re-snapshot is required.
 
 ifdef::community[]
 [[oracle-event-buffering-infinispan]]
@@ -1518,7 +1520,7 @@ When `lob.enabled` is set to `true`, the connector always re-reads the in-progre
 
 ifdef::community[]
 When xref:oracle-property-log-mining-window-max-ms[`log.mining.window.max.ms`] advances the mining window past the oldest in-progress transaction and xref:oracle-property-lob-enabled[`lob.enabled`] is set to `false`, the connector does not re-read any in-progress transaction during that mining step, and it advances the read position as if this property is set to `false`.
-The `log.mining.window.max.ms` property does not apply when xref:oracle-property-log-mining-buffer-deferred-transaction-start[`log.mining.buffer.deferred.transaction.start`] is set to `true`, so the mining window remains pinned to the oldest in-progress transaction while the connector re-reads in-progress transactions.
+When xref:oracle-property-log-mining-buffer-deferred-transaction-start[`log.mining.buffer.deferred.transaction.start`] is set to `true` without xref:oracle-property-log-mining-buffer-deferred-transaction-cache-pin[`log.mining.buffer.deferred.transaction.cache.pin`], the `log.mining.window.max.ms` property does not apply, so the mining window remains pinned to the oldest in-progress transaction while the connector re-reads in-progress transactions.
 endif::community[]
 
 // Type: concept
@@ -5283,7 +5285,15 @@ When set to `true`, the connector stores only lightweight transaction metadata a
 This option cannot be enabled when xref:oracle-property-lob-enabled[`lob.enabled`] is set to `true`.
 
 By default, while transactions are in progress, the mining window is pinned to the oldest in-progress transaction because xref:oracle-property-log-mining-buffer-reread-transactions[`log.mining.buffer.reread.transactions`] is set to `true`.
-To retain the block-by-block sliding mining window of deferred transaction start behavior, set `log.mining.buffer.reread.transactions` to `false`, after you review the risks that are described in xref:oracle-event-buffering-reread-transactions[Re-reading in-progress transactions].
+To retain the block-by-block sliding mining window of deferred transaction start behavior, set `log.mining.buffer.reread.transactions` to `false`, after you review the risks that are described in xref:oracle-event-buffering-reread-transactions[Re-reading in-progress transactions], or set xref:oracle-property-log-mining-buffer-deferred-transaction-cache-pin[`log.mining.buffer.deferred.transaction.cache.pin`] to `true` so that only promoted transactions pin the window.
+
+|[[oracle-property-log-mining-buffer-deferred-transaction-cache-pin]]<<oracle-property-log-mining-buffer-deferred-transaction-cache-pin, `log.mining.buffer.deferred.transaction.cache.pin`>>
+|`false`
+|Boolean value that specifies whether the mining window is pinned only to the oldest promoted (DML-bearing) transaction in the cache when deferred transaction start behavior is enabled.
+When set to `true`, unpromoted deferred transactions do not pin or re-read the mining window, and only promoted transactions in the cache pin the window (and are re-read when xref:oracle-property-log-mining-buffer-reread-transactions[`log.mining.buffer.reread.transactions`] is `true`), similar to the non-deferred path.
+If a promoted transaction's `START` SCN predates the active mining session window, the connector performs a healing pass from that `START` SCN to reconstruct the full transaction before continuing with the pinned window.
+When set to `false` (the default), deferred transaction start behavior does not pin the mining session solely to promoted transactions.
+This option has no effect when `log.mining.buffer.deferred.transaction.start` is not enabled.
 
 |[[oracle-property-log-mining-transaction-retention-ms]]<<oracle-property-log-mining-transaction-retention-ms, `log.mining.transaction.retention.ms`>>
 |`0`
