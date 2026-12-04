@@ -79,6 +79,11 @@ public class BlockingSnapshotIT extends AbstractBlockingSnapshotTest<OracleConne
     }
 
     @Override
+    protected JdbcConnection newDatabaseConnection() {
+        return TestHelper.testConnection();
+    }
+
+    @Override
     protected String topicName() {
         return "server1.DEBEZIUM.A";
     }
