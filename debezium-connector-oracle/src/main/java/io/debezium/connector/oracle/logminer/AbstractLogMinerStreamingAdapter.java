@@ -36,7 +36,6 @@ import io.debezium.document.Document;
 import io.debezium.pipeline.metrics.CapturedTablesSupplier;
 import io.debezium.pipeline.source.snapshot.incremental.SignalBasedIncrementalSnapshotContext;
 import io.debezium.pipeline.source.spi.EventMetadataProvider;
-import io.debezium.pipeline.txmetadata.TransactionContext;
 import io.debezium.relational.RelationalSnapshotChangeEventSource.RelationalSnapshotContext;
 import io.debezium.relational.history.HistoryRecordComparator;
 import io.debezium.util.HexConverter;
@@ -210,7 +209,7 @@ public abstract class AbstractLogMinerStreamingAdapter
                 .scn(currentScn)
                 .snapshotScn(currentScn)
                 .snapshotPendingTransactions(pendingTransactions)
-                .transactionContext(new TransactionContext())
+                .transactionContext(connectorConfig.getTransactionMetadataFactory().getTransactionContext())
                 .incrementalSnapshotContext(new SignalBasedIncrementalSnapshotContext<>())
                 .build();
     }

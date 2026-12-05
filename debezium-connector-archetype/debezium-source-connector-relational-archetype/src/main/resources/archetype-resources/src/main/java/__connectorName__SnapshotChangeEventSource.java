@@ -92,7 +92,7 @@ public class ${connectorName}SnapshotChangeEventSource
         }
         // TODO: read the current streaming position (LSN, change id, log offset, ...) from the same
         // read view the snapshot uses, and store it on the offset so streaming resumes without gaps.
-        ctx.offset = new ${connectorName}OffsetContext(new ${connectorName}SourceInfo(connectorConfig));
+        ctx.offset = new ${connectorName}OffsetContext(connectorConfig, new ${connectorName}SourceInfo(connectorConfig));
     }
 
     @Override
