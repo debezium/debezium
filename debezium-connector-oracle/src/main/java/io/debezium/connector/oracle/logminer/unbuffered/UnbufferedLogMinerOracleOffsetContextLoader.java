@@ -14,7 +14,6 @@ import io.debezium.connector.oracle.OracleOffsetContext;
 import io.debezium.connector.oracle.SourceInfo;
 import io.debezium.pipeline.source.snapshot.incremental.SignalBasedIncrementalSnapshotContext;
 import io.debezium.pipeline.spi.OffsetContext;
-import io.debezium.pipeline.txmetadata.TransactionContext;
 
 /**
  * An {@link OffsetContext.Loader} implementation for the unbuffered Oracle LogMiner adapter.
@@ -40,7 +39,7 @@ public class UnbufferedLogMinerOracleOffsetContextLoader implements OffsetContex
                 .snapshotPendingTransactions(OracleOffsetContext.loadSnapshotPendingTransactions(offset))
                 .snapshot(loadSnapshot(offset).orElse(null))
                 .snapshotCompleted(loadSnapshotCompleted(offset))
-                .transactionContext(TransactionContext.load(offset))
+                .transactionContext(connectorConfig.getTransactionMetadataFactory().getTransactionContext().newTransactionContextFromOffsets(offset))
                 .incrementalSnapshotContext(SignalBasedIncrementalSnapshotContext.load(offset))
                 .transactionId(OracleOffsetContext.loadTransactionId(offset))
                 .transactionSequence(OracleOffsetContext.loadTransactionSequence(offset))

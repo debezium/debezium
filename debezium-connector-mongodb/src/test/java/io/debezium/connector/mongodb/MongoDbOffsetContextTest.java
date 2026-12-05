@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
 import io.debezium.doc.FixFor;
+import io.debezium.pipeline.txmetadata.TestTransactionMetadataFactory;
 
 /**
  * Unit tests for {@link MongoDbOffsetContext} and its {@link MongoDbOffsetContext.Loader}.
@@ -190,5 +191,35 @@ public class MongoDbOffsetContextTest {
         assertThat(context.lastResumeTokenDoc())
                 .as("Incomplete snapshot offset should have null resume token doc")
                 .isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3242")
+    public void loaderShouldRestoreTransactionContextFromOffset() {
+        MongoDbOffsetContext context = MongoDbOffsetContext.empty(connectorConfig);
+        context.getTransactionContext().beginTransaction("tx-1");
+        context.getTransactionContext().event(new CollectionId("db", "c1"));
+
+        MongoDbOffsetContext reloaded = loader.load(context.getOffset());
+
+        assertThat(reloaded.getTransactionContext().getTransactionId()).isEqualTo("tx-1");
+        assertThat(reloaded.getTransactionContext().getPerTableEventCount()).containsEntry("db.c1", 1L);
+        assertThat(reloaded.getTransactionContext().getTotalEventCount()).isEqualTo(1L);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3242")
+    public void shouldUseTransactionContextFromTransactionMetadataFactory() {
+        final MongoDbConnectorConfig config = new MongoDbConnectorConfig(TestTransactionMetadataFactory.configure(Configuration.create()
+                .with(MongoDbConnectorConfig.CONNECTION_STRING, "mongodb://localhost:2017/?replicaSet=" + REPLICA_SET_NAME)
+                .with(CommonConnectorConfig.TOPIC_PREFIX, "serverX"))
+                .build());
+
+        final MongoDbOffsetContext context = MongoDbOffsetContext.empty(config);
+        final MongoDbOffsetContext.Loader configLoader = new MongoDbOffsetContext.Loader(config);
+        TestTransactionMetadataFactory.assertContextRoundTrip(
+                context.getTransactionContext(),
+                tx -> context.getOffset(),
+                offset -> configLoader.load(offset).getTransactionContext());
     }
 }
