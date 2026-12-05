@@ -21,14 +21,17 @@ ifdef::community[]
 :icons: font
 
 toc::[]
-
-[[oracle-overview]]
-== Overview
 endif::community[]
 
 {prodname}'s Oracle connector captures and records row-level changes that occur in databases on an Oracle server,
 including tables that are added while the connector is running.
 You can configure the connector to emit change events for specific subsets of schemas and tables, or to ignore, mask, or truncate values in specific columns.
+
+// Type: concept
+// Title: Overview of {prodname} Oracle connector
+// ModuleID: overview-of-debezium-oracle-connector
+[[oracle-overview]]
+== Overview
 
 ifdef::community[]
 For information about the Oracle Database versions that are compatible with this connector, see the link:https://debezium.io/releases/[{prodname} release overview].
@@ -50,15 +53,16 @@ ifdef::product[]
 
 Information and procedures for using a {prodname} Oracle connector are organized as follows:
 
-  * xref:how-debezium-oracle-connectors-work[]
-  * xref:descriptions-of-debezium-oracle-connector-data-change-events[]
-  * xref:how-debezium-oracle-connectors-map-data-types[]
-  * xref:setting-up-oracle-to-work-with-debezium[]
-  * xref:debezium-oracle-connector-converters[]
-  * xref:deployment-of-debezium-oracle-connectors[]
-  * xref:descriptions-of-debezium-oracle-connector-configuration-properties[]
-  * xref:monitoring-debezium-oracle-connector-performance[]
-  * xref:debezium-oracle-connector-frequently-asked-questions[]
+* xref:overview-of-debezium-oracle-connector[]
+* xref:how-debezium-oracle-connectors-work[]
+* xref:descriptions-of-debezium-oracle-connector-data-change-events[]
+* xref:how-debezium-oracle-connectors-map-data-types[]
+* xref:setting-up-oracle-to-work-with-debezium[]
+* xref:debezium-oracle-connector-converters[]
+* xref:deployment-of-debezium-oracle-connectors[]
+* xref:descriptions-of-debezium-oracle-connector-configuration-properties[]
+* xref:monitoring-debezium-oracle-connector-performance[]
+* xref:debezium-oracle-connector-frequently-asked-questions[]
 endif::product[]
 
 // Type: assembly
@@ -448,17 +452,17 @@ include::{partialsdir}/modules/all-connectors/con-connector-ad-hoc-snapshots.ado
 === Incremental snapshots
 include::{partialsdir}/modules/all-connectors/con-connector-incremental-snapshot.adoc[leveloffset=+3,tags=incremental-snapshots-abstract]
 
-[WARNING]
-====
-The {prodname} connector for Oracle does not support schema changes while an incremental snapshot is running.
-====
-
 // Type: concept
 // ModuleID: debezium-oracle-incremental-snapshot-overview
 [id="oracle-incremental-snapshot-overview"]
 ==== Overview of incremental snapshots
 
 include::{partialsdir}/modules/all-connectors/con-connector-incremental-snapshot.adoc[leveloffset=+3,tags=incremental-snapshots-overview]
+
+[WARNING]
+====
+The {prodname} connector for Oracle does not support schema changes while an incremental snapshot is running.
+====
 
 // Type: concept
 // ModuleID: debezium-oracle-incremental-snapshot-process
@@ -1023,6 +1027,12 @@ In the following example, the `payload` field contains the `databaseName` key:
 
 {prodname} can generate events that represent transaction metadata boundaries and that enrich data change event messages.
 
+// Type: concept
+// ModuleID: debezium-oracle-connector-transaction-boundary-events
+// Title: Transaction boundary events in the {prodname} Oracle connector
+[id="oracle-transaction-boundary-events"]
+==== Transaction boundary events
+
 [NOTE]
 .Limits on when {prodname} receives transaction metadata
 ====
@@ -1079,6 +1089,7 @@ the connector emits transaction events to the xref:oracle-property-topic-prefix[
 // Type: concept
 // ModuleID: how-the-debezium-oracle-connector-enriches-change-event-messages-with-transaction-metadata
 // Title: How the {prodname} Oracle connector enriches change event messages with transaction metadata
+[id="oracle-change-data-event-enrichment"]
 ==== Change data event enrichment
 
 When transaction metadata is enabled, the data message `Envelope` is enriched with a new `transaction` field.
@@ -1130,6 +1141,7 @@ However, before you choose a log mining strategy, it's important to consider the
 // Type: concept
 // ModuleID: oracle-logminer-writing-data-dictionary-to-redo-logs
 // Title: Writing the Oracle data dictionary to redo logs
+[id="oracle-writing-data-dictionary-to-redo-logs"]
 ==== Writing the data dictionary to redo logs
 
 The `redo_log_catalog` mining strategy provides reliable schema change tracking at the cost of higher redo log volume and archive log consumption.
@@ -1156,6 +1168,7 @@ If you configure the connector to use the `redo_log_catalog` mode, do not use mu
 // Type: concept
 // ModuleID: oracle-logminer-using-the-online-catalog-directly
 // Title: Using the Oracle online catalog mining strategy
+[id="oracle-using-online-catalog-directly"]
 ==== Using the online catalog directly
 
 The default strategy mode, `online_catalog`, works differently from the `redo_log_catalog` mode.
@@ -1179,6 +1192,7 @@ Following this procedure helps to ensure that Oracle LogMiner can safely reconst
 // Type: concept
 // ModuleID: oracle-logminer-hybrid-mining-strategy
 // Title: Oracle LogMiner hybrid mining strategy
+[id="oracle-hybrid-mining-approach"]
 ==== Hybrid approach
 
 You can enable this strategy by setting the value of the xref:oracle-property-log-mining-strategy[`log.mining.strategy`] configuration property to `hybrid`.
@@ -1244,7 +1258,15 @@ For more information about the support scope of Red{nbsp}Hat Technology Preview 
 ====
 endif::product[]
 
-.Prerequisites
+// Type: concept
+// ModuleID: requirements-for-using-the-oracle-connector-with-a-downstream-mining-database
+// Title: Requirements and key properties for using the {prodname} Oracle connector with a downstream mining database
+[id="oracle-downstream-mining-requirements-and-key-properties"]
+==== Requirements and key properties
+
+To capture change events from an Oracle primary database by using a downstream mining database, both the database environment and the connector configuration must meet specific requirements.
+
+The following list describes the requirements for the database environment:
 
 * An Oracle downstream mining database is configured as `STANDBY SNAPSHOT` to use real-time synchronization with the primary instance. The using of a flat-file extract dictionary file is not supported, as this mode requires the explicit use of `redo_log_catalog` to function.
 * The use of a `PRIMARY` with `NOREGISTER` for Oracle RFS is not supported.
@@ -1258,7 +1280,8 @@ The Oracle downstream database must be configured as a `STANDBY SNAPSHOT` with a
 Using a `PRIMARY` downstream database is known as an archive-log-mode downstream database and is not supported.
 ====
 
-The connector configuration includes following key properties:
+To configure the connector to capture changes from a downstream mining database instead of the primary database, you must configure properties that specify how to connect to the secondary database.
+The connector configuration must include the following key properties:
 
 `capture.mode`:: Specifies the capture mode, which should be set to `downstream` to activate downstream mining.
 `secondary.dbname`:: Specifies the database name of the downstream mining database instance.
@@ -1269,6 +1292,7 @@ The connector configuration includes following key properties:
 // Type: concept
 // ModuleID: how-the-oracle-connector-uses-a-downstream-mining-database
 // Title: How the {prodname} Oracle connector uses a downstream mining database
+[id="oracle-downstream-mining-how-this-works"]
 ==== How this works
 
 When {prodname} Oracle connector is configured to capture changes from a downstream mining database, the connector operates as follows:
@@ -1281,6 +1305,7 @@ When {prodname} Oracle connector is configured to capture changes from a downstr
 // Type: concept
 // ModuleID: considerations-for-using-the-oracle-connector-with-a-downstream-mining-database
 // Title: Considerations for using the {prodname} Oracle connector with a downstream mining database
+[id="oracle-downstream-mining-important-considerations"]
 ==== Important considerations when the connector uses a downstream mining database
 
 To use the connector with a downstream mining database, you must first register transaction logs with that database.
@@ -1342,6 +1367,7 @@ You can configure the buffering mechanism that the connector uses by setting the
 // Type: concept
 // ModuleID: oracle-connector-heap-buffer-for-transaction-event-data
 // Title: Oracle connector heap buffer for transaction event data
+[id="oracle-heap-buffering"]
 ==== Heap buffering
 
 The heap buffer stores in-progress transaction data in the JVM process memory, making it suitable for environments where transactions are short-lived and transaction volume is moderate.
@@ -1661,6 +1687,20 @@ Every data change event that the Oracle connector emits has a key and a value.
 The structures of the key and value depend on the table from which the change events originate.
 For information about how {prodname} constructs topic names, see xref:oracle-topic-names[Topic names].
 
+ifdef::product[]
+The following topics contain more details about data change events:
+
+* xref:debezium-oracle-connector-change-event-structure[]
+* xref:about-keys-in-debezium-oracle-connector-change-events[]
+* xref:about-values-in-debezium-oracle-connector-change-events[]
+endif::product[]
+
+// Type: reference
+// ModuleID: debezium-oracle-connector-change-event-structure
+// Title: Change event structure in {prodname} Oracle connector
+[id="oracle-change-event-structure"]
+=== Change event structure
+
 [WARNING]
 ====
 The {prodname} Oracle connector ensures that all Kafka Connect _schema names_ are http://avro.apache.org/docs/current/spec.html#names[valid Avro schema names].
@@ -1682,13 +1722,6 @@ The schema describes the structure of the payload, while the payload contains th
 The connector can capture both DDL and DML changes that result from user-initiated or application-level operations.
 It can also capture DML changes that originate from `SYS` or `SYSTEM` accounts.
 ====
-
-ifdef::product[]
-The following topics contain more details about data change events:
-
-* xref:about-keys-in-debezium-oracle-connector-change-events[]
-* xref:about-values-in-debezium-oracle-connector-change-events[]
-endif::product[]
 
 // Type: concept
 // ModuleID: about-keys-in-debezium-oracle-connector-change-events
@@ -3011,6 +3044,8 @@ BC values stored in `TIMESTAMP(7 - 9)` columns exceed the representable range of
 If a column may contain BC values at nanosecond precision, use `time.precision.mode` set to `isostring` or `structured` to represent the values without loss.
 ====
 
+// Type: reference
+// Title: {prodname} Oracle connector zero date handling
 [id="oracle-temporal-types-zero-dates"]
 ==== Zero dates
 
@@ -3021,9 +3056,10 @@ Because these zero dates do not represent a valid point in time, the connector e
 * If the column is `NOT NULL` and has a default value, the connector emits the column default value.
 * If the column is `NOT NULL` and has no default value, the connector emits the epoch, `1970-01-01 00:00:00`, in the representation of the configured `time.precision.mode`.
 
-Only a month or day of `0` identifies a zero date; values with a zero year and a valid month and day are emitted as described in xref:oracle-temporal-types-bc-era[].
+Only a month or day of `0` identifies a zero date; values with a zero year and a valid month and day are emitted as described in xref:oracle-temporal-types-bc-era[BC era and pre-Gregorian date handling].
 During snapshots, the connector logs a warning for each zero date that it reads.
 To silence these warnings, set the level of the `io.debezium.connector.oracle.OracleConnection.ZeroDates` logger to `ERROR`.
+
 To replace zero dates in `DATE` and `TIMESTAMP` columns with a value of your choice, use the xref:debezium-oracle-connector-custom-converters-zero-date-fallback[zero date fallback converter].
 
 // Type: reference
@@ -3294,10 +3330,12 @@ For example, if the database encoding is `WE8ISO8859P1`, this field would need t
 
 |===
 
+// Type: reference
+// Title: {prodname} Oracle connector zero date fallback converter
 [id="debezium-oracle-connector-custom-converters-zero-date-fallback"]
 === Zero date fallback
 
-By default, the connector emits an Oracle xref:oracle-temporal-types-zero-dates[zero date] in the same way as an absent value: `null` for an optional column, the column default for a `NOT NULL` column with a default value, or the epoch otherwise.
+By default, the connector emits an Oracle xref:oracle-temporal-types-zero-dates[zero date] in the same way that it emits an absent value: as `null` for an optional column, as the column default for a NOT NULL column with a default value, or as the epoch for all other columns.
 To replace zero dates with a value of your choice, you can configure {prodname} to use the `ZeroDateFallbackConverter`.
 The converter applies to `DATE` and `TIMESTAMP` columns; it does not apply to `TIMESTAMP WITH TIME ZONE` or `TIMESTAMP WITH LOCAL TIME ZONE` columns, which always use the default zero date handling.
 The converter emits `DATE` and `TIMESTAMP(0 - 3)` columns as `io.debezium.time.Timestamp`, `TIMESTAMP(4 - 6)` columns as `io.debezium.time.MicroTimestamp`, and `TIMESTAMP(7 - 9)` columns as `io.debezium.time.NanoTimestamp`, regardless of the `time.precision.mode`.
@@ -3434,6 +3472,7 @@ To enable the connector to capture a table with a name that matches any of the p
 // Type: procedure
 // ModuleID: preparing-oracle-databases-for-use-with-debezium
 // Title: Preparing Oracle databases for use with {prodname}
+[id="oracle-preparing-the-database"]
 === Preparing the database
 
 Before you deploy the {prodname} Oracle connector, you must configure the Oracle database to run in archive log mode and enable supplemental logging.
@@ -3739,12 +3778,21 @@ A standby database provides a synchronized copy of the primary instance.
 In the event of a primary database failure, standby databases provide for continuous availability, and disaster recovery.
 Oracle makes use of both physical and logical standby databases.
 
-.Physical standbys
+// Type: concept
+// ModuleID: physical-and-logical-oracle-standby-databases
+// Title: Physical and logical Oracle standby databases
+[id="oracle-physical-and-logical-standby-databases"]
+==== Physical and logical standby databases
+
+Oracle standby databases are either physical or logical, and the type determines how the {prodname} Oracle connector captures change events from the standby.
+The following list describes each type:
+
+Physical standbys::
 A physical standby is an exact, block-for-block copy of the primary production database, and its system change number (SCN) values are identical to those of the primary.
 The {prodname} Oracle connector can capture change events from a physical standby database by connecting to the primary for snapshots and metadata queries while streaming changes from the standby.
 You can xref:configuring-the-debezium-oracle-connector-to-capture-events-from-a-physical-standby[configure the {prodname} Oracle connector to capture changes from a physical standby database].
 
-.Logical standbys
+Logical standbys::
 A logical standby contains the same logical data as the primary, but data might be stored in a different physical manner.
 SCN offsets in a logical standby differ from the offsets in the primary database.
 You can xref:configuring-the-debezium-oracle-connector-to-capture-events-from-a-logical-standby[configure the {prodname} Oracle connector to capture changes from a logical standby database].
@@ -3753,6 +3801,7 @@ You can xref:configuring-the-debezium-oracle-connector-to-capture-events-from-a-
 // Type: concept
 // Title: Capturing data from an Oracle failover database
 // ModuleID: capturing-data-from-an-oracle-failover-database
+[id="oracle-failover-databases"]
 ==== Failover databases
 
 When you set up a failover database, it is generally best practice to use a physical standby database rather than a logical standby database.
@@ -3967,13 +4016,6 @@ To deploy a {prodname} Oracle connector, you install the {prodname} Oracle conne
 
 . Download the {prodname} https://repo1.maven.org/maven2/io/debezium/debezium-connector-oracle/{debezium-version}/debezium-connector-oracle-{debezium-version}-plugin.tar.gz[Oracle connector plug-in archive].
 . Extract the files into your Kafka Connect environment.
-ifdef::product[]
-. Download the link:https://repo1.maven.org/maven2/com/oracle/database/jdbc/ojdbc11/{ojdbc-version}/ojdbc11-{ojdbc-version}.jar[JDBC driver for Oracle] from Maven Central and extract the downloaded driver file to the directory that contains the {prodname} Oracle connector JAR file.
-+
-NOTE: If you use the {prodname} Oracle connector with Oracle XStream, obtain the JDBC driver as part of the Oracle Instant Client package.
-For more information, see xref:obtaining-oracle-jdbc-driver-and-xstreams-api-files[].
-. Download the link:https://repo1.maven.org/maven2/com/oracle/database/xml/xdb/{ojdbc-version}/xdb-{ojdbc-version}.jar[XDB library for Oracle] from Maven Central and extract the downloaded file to the directory that contains the {prodname} Oracle connector JAR file.
-endif::product[]
 . Add the directory with the JAR files to {link-kafka-docs}/#connectconfigs[Kafka Connect's `plugin.path`].
 . Restart your Kafka Connect process to pick up the new JAR files.
 
@@ -3985,13 +4027,7 @@ endif::community[]
 
 ifdef::product[]
 To deploy a {prodname} Oracle connector, use {StreamsName} to automatically create a Kafka Connect image that includes the connector plug-in.
-
-[IMPORTANT]
-====
-Due to licensing requirements, the {prodname} Oracle connector archive does not include the Oracle JDBC driver that the connector requires to connect to an Oracle database.
-To enable the connector to access the database, you must add the driver to your connector environment.
-For more information, see xref:obtaining-the-oracle-jdbc-driver[Obtaining the Oracle JDBC driver].
-====
+Before you deploy the connector, you must add the Oracle JDBC driver and the Oracle XDB library to your connector environment, as described in xref:obtaining-the-oracle-jdbc-driver[Obtaining the Oracle JDBC driver].
 
 .Additional resources
 
@@ -4004,6 +4040,12 @@ For more information, see xref:obtaining-the-oracle-jdbc-driver[Obtaining the Or
 Due to licensing requirements, the Oracle JDBC driver file that {prodname} requires to connect to an Oracle database is not included in the {prodname} Oracle connector archive.
 The driver is available for download from Maven Central.
 To add the connector to your Kafka Connect image, add the Maven Central location for the driver to `builds.plugins.artifact.url` in the `KafkaConnect` custom resource as shown in xref:using-streams-to-deploy-debezium-oracle-connectors[].
+
+The connector also requires the link:https://repo1.maven.org/maven2/com/oracle/database/xml/xdb/{ojdbc-version}/xdb-{ojdbc-version}.jar[XDB library for Oracle], which is likewise not included in the connector archive.
+Add the Maven Central location of the XDB library to `builds.plugins.artifact.url` in the same way.
+
+NOTE: If you use the {prodname} Oracle connector with Oracle XStream, obtain the JDBC driver as part of the Oracle Instant Client package.
+For more information, see xref:obtaining-oracle-jdbc-driver-and-xstreams-api-files[].
 
 // Type: concept
 [id="openshift-streams-oracle-connector-deployment"]
@@ -5645,7 +5687,7 @@ Each key represents a tag for the MBean object name, and the corresponding value
 The connector appends the specified tags to the base MBean object name.
 Tags can help you to organize and categorize metrics data.
 You can define tags to identify particular application instances, environments, regions, versions, and so forth.
-For more information, see xref:customized-mbean-names[Customized MBean names].
+For more information, see xref:oracle-customized-mbean-names[Customized MBean names].
 
 |[[oracle-property-custom-sanitize-pattern]]<<oracle-property-custom-sanitize-pattern, `custom.sanitize.pattern`>>
 |`.*secret$\|.*password$\|.*sasl\.jaas\.config$\|.*basic\.auth\.user\.info$\|.*registry\.auth\.client-secret`
@@ -5795,6 +5837,7 @@ Please refer to the {link-prefix}:{link-debezium-monitoring}#monitoring-debezium
 // Type: concept
 // ModuleID: monitoring-debezium-oracle-connectors-customized-mbean-names
 // Title: Customized names for Oracle connector snapshot and streaming MBean objects
+[id="oracle-customized-mbean-names"]
 === Customized MBean names
 
 include::{partialsdir}/modules/all-connectors/frag-common-mbean-name.adoc[leveloffset=+1,tags=mbeans-shared]
@@ -6674,9 +6717,6 @@ The {prodname} Oracle connector by default ingests changes using native Oracle L
 The connector can be toggled to use Oracle XStream instead.
 To configure the connector to use Oracle XStream, you must apply specific database and connector configurations that differ from those that you use with LogMiner.
 
-ifdef::product[]
-[IMPORTANT]
-endif::product[]
 .Prerequisites
 
 * To use the XStream API, you must have a license for the GoldenGate product.
@@ -6685,6 +6725,7 @@ Installing GoldenGate is not required.
 // Type: procedure
 // ModuleID: preparing-oracle-xstream-databases-for-use-with-debezium
 // Title: Preparing Oracle XStream databases for use with {prodname}
+[id="oracle-xstream-preparing-the-database"]
 === Preparing the Database
 
 Before you configure the {prodname} Oracle connector to use XStream, you must prepare the Oracle database by enabling archive log mode and supplemental logging.
@@ -6769,6 +6810,7 @@ sqlplus sys/top_secret@//localhost:1521/ORCLCDB as sysdba
 // Type: procedure
 // ModuleID: creating-an-xstream-user-for-the-debezium-oracle-connector
 // Title: Creating an XStream user for the {prodname} Oracle connector
+[id="oracle-xstream-creating-connector-user"]
 ==== Creating the connector's XStream user
 
 The connector's XStream user requires a dedicated tablespace and a set of privileges that grant access to the database views and objects needed for change data capture.
@@ -6804,6 +6846,7 @@ sqlplus sys/top_secret@//localhost:1521/ORCLCDB as sysdba
 // Type: procedure
 // ModuleID: creating-an-xstream-outbound-server
 // Title: Creating an XStream outbound server
+[id="oracle-xstream-create-outbound-server"]
 === Create an XStream Outbound Server
 
 Create an https://docs.oracle.com/en/database/oracle/oracle-database/19/xstrm/xstream-out-concepts.html[XStream Outbound server].

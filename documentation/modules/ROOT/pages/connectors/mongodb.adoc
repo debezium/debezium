@@ -25,12 +25,26 @@ endif::community[]
 {prodname}'s MongoDB connector tracks a MongoDB replica set or a MongoDB sharded cluster for document changes in databases and collections, recording those changes as events in Kafka topics.
 The connector automatically handles the addition or removal of shards in a sharded cluster, changes in membership of each replica set, elections within each replica set, and awaiting the resolution of communications problems.
 
+// Type: concept
+// Title: Overview of {prodname} MongoDB connector
+// ModuleID: overview-of-debezium-mongodb-connector
+[[mongodb-overview]]
+== Overview
+
 ifdef::community[]
 For information about the MongoDB versions that are compatible with this connector, see the link:https://debezium.io/releases/[{prodname} release overview].
 endif::community[]
 ifdef::product[]
 For information about the MongoDB versions that are compatible with this connector, see the link:{LinkDebeziumSupportedConfigurations}[{NameDebeziumSupportedConfigurations}].
 endif::product[]
+
+MongoDB's replication mechanism provides redundancy and high availability, and is the preferred way to run MongoDB in production.
+MongoDB connector captures the changes in a replica set or sharded cluster.
+
+A MongoDB _replica set_ consists of a set of servers that all have copies of the same data, and replication ensures that all changes made by clients to documents on the replica set's _primary_ are correctly applied to the other replica set's servers, called _secondaries_.
+MongoDB replication works by having the primary record the changes in its _oplog_ (or operation log), and then each of the secondaries reads the primary's oplog and applies in order all of the operations to their own documents.
+When a new server is added to a replica set, that server first performs an https://docs.mongodb.com/manual/core/replica-set-sync/[snapshot] of all of the databases and collections on the primary, and then reads the primary's oplog to apply all changes that might have been made since it began the snapshot.
+This new server becomes a secondary (and able to handle queries) when it catches up to the tail of the primary's oplog.
 
 ifdef::product[]
 
@@ -45,20 +59,6 @@ Information and procedures for using a {prodname} MongoDB connector is organized
 * xref:how-debezium-mongodb-connectors-handle-faults-and-problems[]
 
 endif::product[]
-
-// Type: concept
-// Title: Overview of {prodname} MongoDB connector
-// ModuleID: overview-of-debezium-mongodb-connector
-[[mongodb-overview]]
-== Overview
-
-MongoDB's replication mechanism provides redundancy and high availability, and is the preferred way to run MongoDB in production.
-MongoDB connector captures the changes in a replica set or sharded cluster.
-
-A MongoDB _replica set_ consists of a set of servers that all have copies of the same data, and replication ensures that all changes made by clients to documents on the replica set's _primary_ are correctly applied to the other replica set's servers, called _secondaries_.
-MongoDB replication works by having the primary record the changes in its _oplog_ (or operation log), and then each of the secondaries reads the primary's oplog and applies in order all of the operations to their own documents.
-When a new server is added to a replica set, that server first performs an https://docs.mongodb.com/manual/core/replica-set-sync/[snapshot] of all of the databases and collections on the primary, and then reads the primary's oplog to apply all changes that might have been made since it began the snapshot.
-This new server becomes a secondary (and able to handle queries) when it catches up to the tail of the primary's oplog.
 
 // Type: concept
 // Title: Description of how the MongoDB connector uses change streams to capture event records
@@ -367,6 +367,13 @@ include::{partialsdir}/modules/all-connectors/con-connector-ad-hoc-snapshots.ado
 
 include::{partialsdir}/modules/all-connectors/con-connector-incremental-snapshot.adoc[leveloffset=+3,tags=incremental-snapshots-abstract]
 
+// Type: concept
+// ModuleID: debezium-mongodb-incremental-snapshot-overview
+[id="mongodb-incremental-snapshot-overview"]
+==== Overview of incremental snapshots
+
+include::{partialsdir}/modules/all-connectors/con-connector-incremental-snapshot.adoc[leveloffset=+3,tags=incremental-snapshots-overview]
+
 [WARNING]
 ====
 Incremental snapshots require that the primary key for each table is stably ordered.
@@ -375,13 +382,6 @@ When performing incremental snapshots, it's best to set the primary key to a dat
 
 For more information about BSON string types in MongoDB, see the https://www.mongodb.com/docs/manual/reference/bson-types/#string/[MongoDB documentation]).
 ====
-
-// Type: concept
-// ModuleID: debezium-mongodb-incremental-snapshot-overview
-[id="mongodb-incremental-snapshot-overview"]
-==== Overview of incremental snapshots
-
-include::{partialsdir}/modules/all-connectors/con-connector-incremental-snapshot.adoc[leveloffset=+3,tags=incremental-snapshots-overview]
 
 // Type: concept
 // ModuleID: debezium-mongodb-incremental-snapshot-process
@@ -496,16 +496,18 @@ To summarize, the MongoDB connector continues running in most situations. Commun
 // Title: MongoDB support for populating the `before` field in {prodname} change event
 [[mongodb-pre-image-support]]
 === Pre-image support
+
 In MongoDB 6.0 and later, you can configure change streams to emit the pre-image state of a document to populate the `before` field for MongoDB change events.
+A pre-image represents the state of a MongoDB document before an update or delete operation.
+When pre-images exist, the connector can include the previous document state in emitted change events.
+
 To enable the use of pre-images in MongoDB, you must set the `changeStreamPreAndPostImages` for a collection by using `db.createCollection()`, `create`, or `collMod`.
 To include pre-images in change events, set xref:mongodb-property-capture-mode-pre-image[`capture.mode.pre.image`] to `when_available` or `required`.
 The `required` value causes the connector to fail if MongoDB cannot provide a required pre-image.
 
 [NOTE]
-.Size limits on MongoDB change stream events
 ====
-The size of a MongoDB change stream event is limited to 16 megabytes.
-The use of pre-images thus increases the likelihood of exceeding this threshold, which can lead to failures.
+Because the size of a MongoDB change stream event is limited to 16 megabytes, the use of pre-images increases the likelihood of exceeding this threshold, which can lead to failures.
 For information about how to avoid exceeding the change stream limit, see the https://www.mongodb.com/docs/manual/changeStreams/#change-streams-with-document-pre--and-post-images/[MongoDB documentation].
 ====
 
@@ -637,6 +639,20 @@ Following is an example of what a message looks like:
 
 The {prodname} MongoDB connector generates a data change event for each document-level operation that inserts, updates, or deletes data. Each event contains a key and a value. The structure of the key and the value depends on the collection that was changed.
 
+ifdef::product[]
+For more information, see the following topics:
+
+* xref:debezium-mongodb-change-event-structure[]
+* xref:about-keys-in-debezium-mongodb-change-events[]
+* xref:about-values-in-debezium-mongodb-change-events[]
+endif::product[]
+
+// Type: reference
+// ModuleID: debezium-mongodb-change-event-structure
+// Title: Change event structure in {prodname} MongoDB
+[id="mongodb-change-event-structure"]
+=== Change event structure
+
 {prodname} and Kafka Connect are designed around _continuous streams of event messages_. However, the structure of these events may change over time, which can be difficult for consumers to handle. To address this, each event contains the schema for its content or, if you are using a schema registry, a schema ID that a consumer can use to obtain the schema from the registry. This makes each event self-contained.
 
 The following skeleton JSON shows the basic four parts of a change event. However, how you configure the Kafka Connect converter that you choose to use in your application determines the representation of these four parts in change events. A `schema` field is in a change event only when you configure the converter to produce it. Likewise, the event key and event payload are in a change event only if you configure a converter to produce it. If you use the JSON converter and you configure it to produce all four basic change event parts, change events have this structure:
@@ -688,14 +704,6 @@ The MongoDB connector ensures that all Kafka Connect schema names adhere to the 
 
 This can lead to unexpected conflicts if the logical server name, a database name, or a collection name contains invalid characters, and the only characters that distinguish names from one another are invalid and thus replaced with underscores.
 ====
-
-
-ifdef::product[]
-For more information, see the following topics:
-
-* xref:about-keys-in-debezium-mongodb-change-events[]
-* xref:about-values-in-debezium-mongodb-change-events[]
-endif::product[]
 
 
 // Type: concept
@@ -849,6 +857,9 @@ Do not use their textual representation as a permanent identifier across seriali
 When `updateLookup` supplies a full document, replaying an event can return newer document contents even if the event token is unchanged.
 Document field exclusion and masking settings do not modify the token's contents.
 
+// Type: reference
+// ModuleID: debezium-mongodb-create-events
+// Title: MongoDB _create_ events
 [id="mongodb-create-events"]
 === _create_ events
 
@@ -1065,6 +1076,9 @@ The time is based on the system clock in the JVM running the Kafka Connect task.
 In the `source` object, `ts_ms` indicates the time that the change was made in the database.
 By comparing the value for `payload.source.ts_ms` with the value for `payload.ts_ms`, you can determine the lag between the source database update and {prodname}.
 
+// Type: reference
+// ModuleID: debezium-mongodb-update-events
+// Title: MongoDB _update_ events
 [id="mongodb-update-events"]
 === _update_ events
 
@@ -1177,6 +1191,9 @@ It is thus possible if multiple updates are closely following one after the othe
 If your application depends on gradual change evolution then you should rely on `updateDescription` only.
 ====
 
+// Type: reference
+// ModuleID: debezium-mongodb-delete-events
+// Title: MongoDB _delete_ events
 [id="mongodb-delete-events"]
 === _delete_ events
 
@@ -1250,6 +1267,9 @@ The source metadata includes:
 
 MongoDB connector events are designed to work with link:{link-kafka-docs}/#compaction[Kafka log compaction]. Log compaction enables removal of some older messages as long as at least the most recent message for every key is kept. This lets Kafka reclaim storage space while ensuring that the topic contains a complete data set and can be used for reloading key-based state.
 
+// Type: reference
+// ModuleID: debezium-mongodb-tombstone-events
+// Title: MongoDB tombstone events
 [id="mongodb-tombstone-events"]
 === Tombstone events
 All MongoDB connector events for a uniquely identified document have exactly the same key. When a document is deleted, the _delete_ event value still works with log compaction because Kafka can remove all earlier messages that have that same key. However, for Kafka to remove all messages that have that key, the message value must be `null`. To make this possible, after {prodname}’s MongoDB connector emits a _delete_ event, the connector emits a special tombstone event that has the same key but a `null` value. A tombstone event informs Kafka that all messages with that same key can be removed.
@@ -1261,14 +1281,27 @@ All MongoDB connector events for a uniquely identified document have exactly the
 [[setting-up-mongodb]]
 == Setting up MongoDB
 
-The MongoDB connector uses MongoDB's change streams to capture the changes, so the connector works only with MongoDB replica sets or with sharded clusters where each shard is a separate replica set.
-See the MongoDB documentation for setting up a https://docs.mongodb.com/manual/replication/[replica set] or https://docs.mongodb.com/manual/sharding/[sharded cluster].
-Also, be sure to understand how to enable https://docs.mongodb.com/manual/tutorial/deploy-replica-set-with-keyfile-access-control/#deploy-repl-set-with-auth[access control and authentication] with replica sets.
+The MongoDB connector uses MongoDB change streams to capture the changes, so the connector works only with MongoDB replica sets or with sharded clusters where each shard is a separate replica set.
+For information about setting up a https://docs.mongodb.com/manual/replication/[replica set] or https://docs.mongodb.com/manual/sharding/[sharded cluster], see the MongoDB documentation.
+You should be familiar with how to enable https://docs.mongodb.com/manual/tutorial/deploy-replica-set-with-keyfile-access-control/#deploy-repl-set-with-auth[access control and authentication] with replica sets.
 
-You must also have a MongoDB user that has the appropriate roles to read the `admin` database where the oplog can be read. Additionally, the user must also be able to read the `config` database in the configuration server of a sharded cluster, and if the connector's xref:mongodb-property-capture-scope[`capture.scope`] property is set to `deployment` (the default), the user must have the `listDatabases` privilege action.
-When change streams are used (the default) the user also must have the `find` and `changeStream` privilege actions. If `capture.scope` is set to `deployment`, these actions must be granted cluster-wide; if `capture.scope` is set to `database` or `collection`, see xref:required-user-permissions[Required user permissions] for the scope-dependent permissions to grant instead.
+// Type: concept
+// Title: MongoDB user roles and pre-image settings
+[id="mongodb-user-roles-and-pre-image-settings"]
+=== User roles and pre-image settings
 
-When you intend to utilize pre-image and populate the `before` field, you need to first enable `changeStreamPreAndPostImages` for a collection using `db.createCollection()`, `create`, or `collMod`.
+The {prodname} MongoDB connector requires a MongoDB user account with the roles and privileges needed to read change streams.
+
+The user account must have permission to read the `admin` database, which contains the oplog.
+In a sharded cluster, the user account must also have permission to read the `config` database on the configuration server.
+If the connector's xref:mongodb-property-capture-scope[`capture.scope`] property is set to `deployment` (the default), the user account must have the `listDatabases` privilege action.
+
+When the connector uses change streams (the default), the user account must also have the `find` and `changeStream` privilege actions.
+If `capture.scope` is set to `deployment`, grant these actions at the cluster level.
+If `capture.scope` is set to `database` or `collection`, see xref:required-user-permissions[Required user permissions] for the permissions that are required for each capture scope.
+
+To populate the `before` field in change events, you must enable change stream pre-images for the source collection, and the user account must have the `find` and `changeStream` privilege actions on those collections.
+For more information about pre-images and how to enable them, see xref:mongodb-pre-image-support[Pre-image support].
 
 ifdef::community[]
 [[mongodb-in-the-cloud]]
@@ -1279,6 +1312,9 @@ Note that MongoDB Atlas only supports secure connections via SSL, i.e. the xref:
 endif::community[]
 
 
+// Type: concept
+// ModuleID: optimal-mongodb-oplog-configuration
+// Title: Optimal oplog configuration for the {prodname} MongoDB connector
 [[mongodb-optimal-oplog-config]]
 === Optimal Oplog Config
 
@@ -2376,7 +2412,7 @@ Each key represents a tag for the MBean object name, and the corresponding value
 The connector appends the specified tags to the base MBean object name.
 Tags can help you to organize and categorize metrics data.
 You can define tags to identify particular application instances, environments, regions, versions, and so forth.
-For more information, see xref:customized-mbean-names[Customized MBean names].
+For more information, see xref:mongodb-customized-mbean-names[Customized MBean names].
 
 |[[mongodb-property-custom-sanitize-pattern]]<<mongodb-property-custom-sanitize-pattern, `custom.sanitize.pattern`>>
 |`.*secret$\|.*password$\|.*sasl\.jaas\.config$\|.*basic\.auth\.user\.info$\|.*registry\.auth\.client-secret`
@@ -2495,6 +2531,7 @@ The {link-prefix}:{link-debezium-monitoring}#monitoring-debezium[{prodname} moni
 // Type: concept
 // ModuleID: monitoring-debezium-mongodb-connectors-customized-mbean-names
 // Title: Customized names for MongoDB connector snapshot and streaming MBean objects
+[id="mongodb-customized-mbean-names"]
 === Customized MBean names
 
 include::{partialsdir}/modules/all-connectors/frag-common-mbean-name.adoc[leveloffset=+1,tags=mbeans-shared]
