@@ -588,6 +588,9 @@ The Kafka Connect `ARRAY` schema type is not mapped to the StarRocks `ARRAY` col
 
 To enable the JDBC connector to write to CockroachDB, you must specify a PostgreSQL JDBC URL in the connector's xref:jdbc-property-connection-url[`connection.url`] property, for example, `jdbc:postgresql://<_host_>:26257/<_database_>`.
 Because CockroachDB supports the PostgreSQL communication protocol, it works with the PostgreSQL JDBC driver that is included in the {prodname} JDBC connector archive.
+The driver uses the `OPERATOR(pg_catalog.~~)` operator when it looks up a target table by name.
+CockroachDB accepts the operator in the following patch releases and in later patch releases of the same version: v24.3.38, v25.2.30, v25.4.22, v26.2.13, v26.3.7, and v26.4.2.
+If CockroachDB runs a release that does not accept the operator, the connector fails with the error `at or near "~": syntax error` when it looks up a target table.
 
 As a sink target, CockroachDB supports idempotent writes through the same xref:jdbc-property-insert-mode[`insert.mode=upsert`] setting that the connector uses for other databases.
 For CockroachDB, the connector generates `INSERT ... ON CONFLICT ... DO UPDATE SET ...` statements.

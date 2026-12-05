@@ -933,6 +933,12 @@ For information about enabling rangefeeds and granting the required privileges, 
 CockroachDB cluster::
 A CockroachDB cluster that supports sink-based changefeeds.
 All changefeed features are available in every CockroachDB edition without an enterprise license.
++
+The cluster must run a release that accepts the `OPERATOR(pg_catalog.~~)` operator.
+The connector uses the PostgreSQL JDBC driver to read the structure of the tables that it captures, and the driver uses this operator when it looks up a table by name.
+CockroachDB accepts the operator in the following patch releases and in later patch releases of the same version: v24.3.38, v25.2.30, v25.4.22, v26.2.13, v26.3.7, and v26.4.2.
+If the cluster runs a release that does not accept the operator, the connector fails when it reads the structure of a table, which typically occurs when the connector starts.
+For more information, see xref:cockroachdb-connector-configuration-and-startup-errors[Configuration and startup errors].
 
 Intermediate Kafka cluster::
 A Kafka cluster where CockroachDB publishes changefeed events.
@@ -1615,11 +1621,14 @@ In the following situations, the connector fails when trying to start, reports a
 * The connector cannot create a changefeed because the user lacks sufficient privileges (`CHANGEFEED`, `ALL`, or `admin` role membership).
 * CockroachDB rejects the changefeed because an option has an invalid value or contains a syntax error.
 * CockroachDB rejects the changefeed because an option, a parameter of the sink URI, or the type of the sink does not exist.
+* The CockroachDB cluster runs a release that does not accept the `OPERATOR(pg_catalog.~~)` operator, which the PostgreSQL JDBC driver uses to look up a table by name.
 
 In these cases, the error message has details about the problem and possibly a suggested workaround.
 After you correct the configuration or address the CockroachDB problem, restart the connector.
 CockroachDB checks the changefeed privileges as of the time at which a changefeed starts.
 If a changefeed starts at a stored offset, a privilege that was granted after that offset does not count, and the error message from the connector says so.
+If CockroachDB does not accept the `OPERATOR(pg_catalog.~~)` operator, the error message contains the text `at or near "~": syntax error` and states that you must upgrade CockroachDB.
+For the patch releases that accept the operator, see xref:setting-up-cockroachdb[Setting up CockroachDB].
 
 The connector decides by the SQLSTATE of a CockroachDB error whether a retry can succeed.
 It stops for the error classes `0A` (feature not supported), `22` (data exception, which includes an invalid option value), `3D` (unknown database), and `42` (syntax error or access rule violation, which includes a missing privilege), and for the SQL state `28P01` (wrong password).
