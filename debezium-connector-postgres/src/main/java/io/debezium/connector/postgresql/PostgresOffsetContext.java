@@ -261,7 +261,7 @@ public class PostgresOffsetContext extends CommonOffsetContext<SourceInfo> {
             final PostgresOffsetContext context = new PostgresOffsetContext(connectorConfig, lsn,
                     lastCompletelyProcessedLsn, lastCommitLsn, txId, messageType, useconds, snapshot, lastSnapshotRecord,
                     snapshotCompleted,
-                    TransactionContext.load(offset),
+                    connectorConfig.getTransactionMetadataFactory().getTransactionContext().newTransactionContextFromOffsets(offset),
                     connectorConfig.isReadOnlyConnection()
                             ? PostgresReadOnlyIncrementalSnapshotContext.load(offset)
                             : SignalBasedIncrementalSnapshotContext.load(offset, false));
@@ -303,7 +303,7 @@ public class PostgresOffsetContext extends CommonOffsetContext<SourceInfo> {
                     null,
                     false,
                     false,
-                    new TransactionContext(),
+                    connectorConfig.getTransactionMetadataFactory().getTransactionContext(),
                     connectorConfig.isReadOnlyConnection()
                             ? new PostgresReadOnlyIncrementalSnapshotContext<>()
                             : new SignalBasedIncrementalSnapshotContext<>(false));

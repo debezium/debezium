@@ -4534,6 +4534,13 @@ For more information, see xref:postgresql-toasted-values[toasted values].
 Specify `true` if you want the connector to do this.
 For more information, see xref:postgresql-transaction-metadata[Transaction metadata].
 
+|[[postgresql-property-transaction-metadata-factory]]<<postgresql-property-transaction-metadata-factory, `+transaction.metadata.factory+`>>
+|`io.debezium.pipeline.txmetadata.DefaultTransactionMetadataFactory`
+|Determines the class that the connector uses to track transaction context and build the data structures and schemas to represent transactions.
+The class must implement `io.debezium.pipeline.txmetadata.spi.TransactionMetadataFactory`.
+A custom factory can provide its own transaction context, which the connector stores in and restores from the connector offsets, so that the context can keep additional per-transaction state across connector restarts.
+For more information, see xref:postgresql-transaction-metadata[Transaction metadata].
+
 |[[postgresql-property-publish-via-partition-root]]<<postgresql-property-publish-via-partition-root, `+publish.via.partition.root+`>>
 |`false`
 |Specifies how the connector captures and emits events for changes that it captures from partitioned tables.

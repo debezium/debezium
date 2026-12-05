@@ -13,7 +13,6 @@ import io.debezium.connector.oracle.OracleOffsetContext;
 import io.debezium.connector.oracle.SourceInfo;
 import io.debezium.pipeline.source.snapshot.incremental.SignalBasedIncrementalSnapshotContext;
 import io.debezium.pipeline.spi.OffsetContext;
-import io.debezium.pipeline.txmetadata.TransactionContext;
 
 /**
  * @author Chris Cranford
@@ -36,7 +35,7 @@ public class BufferedLogMinerOracleOffsetContextLoader implements OffsetContext.
                 .snapshotPendingTransactions(OracleOffsetContext.loadSnapshotPendingTransactions(offset))
                 .snapshot(loadSnapshot(offset).orElse(null))
                 .snapshotCompleted(loadSnapshotCompleted(offset))
-                .transactionContext(TransactionContext.load(offset))
+                .transactionContext(connectorConfig.getTransactionMetadataFactory().getTransactionContext().newTransactionContextFromOffsets(offset))
                 .transactionId(OracleOffsetContext.loadTransactionId(offset))
                 .transactionSequence(OracleOffsetContext.loadTransactionSequence(offset))
                 .incrementalSnapshotContext(SignalBasedIncrementalSnapshotContext.load(offset))

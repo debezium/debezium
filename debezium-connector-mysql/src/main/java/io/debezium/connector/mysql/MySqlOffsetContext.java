@@ -29,7 +29,7 @@ public class MySqlOffsetContext extends BinlogOffsetContext<SourceInfo> {
         final MySqlOffsetContext offset = new MySqlOffsetContext(
                 null,
                 false,
-                new TransactionContext(),
+                config.getTransactionMetadataFactory().getTransactionContext(),
                 config.isReadOnlyConnection()
                         ? new MySqlReadOnlyIncrementalSnapshotContext<>()
                         : new SignalBasedIncrementalSnapshotContext<>(),
@@ -56,7 +56,7 @@ public class MySqlOffsetContext extends BinlogOffsetContext<SourceInfo> {
             final MySqlOffsetContext offsetContext = new MySqlOffsetContext(
                     loadSnapshot(offset).orElse(null),
                     loadSnapshotCompleted(offset),
-                    TransactionContext.load(offset),
+                    connectorConfig.getTransactionMetadataFactory().getTransactionContext().newTransactionContextFromOffsets(offset),
                     connectorConfig.isReadOnlyConnection()
                             ? MySqlReadOnlyIncrementalSnapshotContext.load(offset)
                             : SignalBasedIncrementalSnapshotContext.load(offset),

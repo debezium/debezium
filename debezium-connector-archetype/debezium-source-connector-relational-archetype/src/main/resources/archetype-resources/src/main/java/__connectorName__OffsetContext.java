@@ -32,8 +32,12 @@ public class ${connectorName}OffsetContext extends CommonOffsetContext<${connect
 
     private final TransactionContext transactionContext;
 
-    public ${connectorName}OffsetContext(${connectorName}SourceInfo sourceInfo) {
-        this(sourceInfo, null, false, new TransactionContext());
+    /**
+     * Creates a new offset context. The transaction context is provided by the configured
+     * {@code transaction.metadata.factory}, so custom transaction contexts are honored.
+     */
+    public ${connectorName}OffsetContext(${connectorName}ConnectorConfig config, ${connectorName}SourceInfo sourceInfo) {
+        this(sourceInfo, null, false, config.getTransactionMetadataFactory().getTransactionContext());
     }
 
     /**

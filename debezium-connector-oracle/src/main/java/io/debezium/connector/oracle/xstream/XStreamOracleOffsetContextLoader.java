@@ -13,7 +13,6 @@ import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.SourceInfo;
 import io.debezium.pipeline.source.snapshot.incremental.SignalBasedIncrementalSnapshotContext;
 import io.debezium.pipeline.spi.OffsetContext;
-import io.debezium.pipeline.txmetadata.TransactionContext;
 
 /**
  * The {@link OffsetContext} loader implementation for the Oracle XStream adapter
@@ -38,7 +37,7 @@ public class XStreamOracleOffsetContextLoader implements OffsetContext.Loader<Or
                 .snapshotPendingTransactions(OracleOffsetContext.loadSnapshotPendingTransactions(offset))
                 .snapshot(loadSnapshot(offset).orElse(null))
                 .snapshotCompleted(loadSnapshotCompleted(offset))
-                .transactionContext(TransactionContext.load(offset))
+                .transactionContext(connectorConfig.getTransactionMetadataFactory().getTransactionContext().newTransactionContextFromOffsets(offset))
                 .incrementalSnapshotContext(SignalBasedIncrementalSnapshotContext.load(offset))
                 .build();
     }
