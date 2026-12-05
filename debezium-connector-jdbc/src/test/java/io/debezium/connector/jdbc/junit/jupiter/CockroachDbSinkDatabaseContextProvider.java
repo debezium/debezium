@@ -19,7 +19,7 @@ import io.debezium.connector.jdbc.junit.TestHelper;
 public class CockroachDbSinkDatabaseContextProvider extends AbstractSinkDatabaseContextProvider {
 
     // Registry-qualified so the image name is not rewritten by the configured image name substitutor.
-    private static final DockerImageName IMAGE_NAME = DockerImageName.parse("docker.io/cockroachdb/cockroach:v25.4.12")
+    private static final DockerImageName IMAGE_NAME = DockerImageName.parse("docker.io/cockroachdb/cockroach:v25.4.22")
             .asCompatibleSubstituteFor("cockroachdb/cockroach");
 
     @SuppressWarnings("resource")
