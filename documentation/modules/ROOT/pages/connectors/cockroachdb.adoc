@@ -1397,7 +1397,8 @@ To add an option that takes no value, such as `protect_data_from_gc_on_pause`, l
 The options take effect when the connector creates a changefeed.
 A changefeed that the connector reuses keeps the options that it was created with.
 The connector does not accept a property for an option that is reserved for the connector, such as `envelope`, `cursor`, `initial_scan`, or `resolved`.
-If you set such a property, the connector fails at startup.
+If you set such a property, Kafka Connect rejects the request when you create the connector or change its configuration.
+An existing connector that has such a property in its configuration fails at startup.
 If a connector property sets the option, the error message names that property.
 The connector also does not accept a property for the `split_column_families` option.
 For more information, see xref:cockroachdb-limitations[Limitations].
