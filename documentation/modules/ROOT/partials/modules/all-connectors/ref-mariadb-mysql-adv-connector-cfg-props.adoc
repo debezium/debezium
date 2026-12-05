@@ -539,6 +539,19 @@ For more information, see xref:{context}-transaction-metadata[Transaction metada
 
 
 
+[id="{context}-property-transaction-metadata-factory"]
+xref:{context}-property-transaction-metadata-factory[`transaction.metadata.factory`]::
+
+Default value::: `io.debezium.pipeline.txmetadata.DefaultTransactionMetadataFactory`
+
+Description:::
+Determines the class that the connector uses to track transaction context and build the data structures and schemas to represent transactions.
+The class must implement `io.debezium.pipeline.txmetadata.spi.TransactionMetadataFactory`.
+A custom factory can provide its own transaction context, which the connector stores in and restores from the connector offsets, so that the context can keep additional per-transaction state across connector restarts.
+For more information, see xref:{context}-transaction-metadata[Transaction metadata].
+
+
+
 ifdef::community[]
 [id="{context}-property-read-only"]
 xref:{context}-property-read-only[`read.only`]::

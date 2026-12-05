@@ -35,7 +35,7 @@ public class MariaDbOffsetContext extends BinlogOffsetContext<SourceInfo> {
         final MariaDbOffsetContext offset = new MariaDbOffsetContext(
                 null,
                 false,
-                new TransactionContext(),
+                config.getTransactionMetadataFactory().getTransactionContext(),
                 config.isReadOnlyConnection()
                         ? new MariaDbReadOnlyIncrementalSnapshotContext<>()
                         : new SignalBasedIncrementalSnapshotContext<>(),
@@ -62,7 +62,7 @@ public class MariaDbOffsetContext extends BinlogOffsetContext<SourceInfo> {
             final MariaDbOffsetContext offsetContext = new MariaDbOffsetContext(
                     loadSnapshot(offset).orElse(null),
                     loadSnapshotCompleted(offset),
-                    TransactionContext.load(offset),
+                    connectorConfig.getTransactionMetadataFactory().getTransactionContext().newTransactionContextFromOffsets(offset),
                     connectorConfig.isReadOnlyConnection()
                             ? MariaDbReadOnlyIncrementalSnapshotContext.load(offset)
                             : SignalBasedIncrementalSnapshotContext.load(offset),

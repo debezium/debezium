@@ -55,7 +55,7 @@ public class SqlServerOffsetContext extends CommonOffsetContext<SourceInfo> {
     }
 
     public SqlServerOffsetContext(SqlServerConnectorConfig connectorConfig, TxLogPosition position, SnapshotType snapshot, boolean snapshotCompleted) {
-        this(connectorConfig, position, snapshot, snapshotCompleted, 1, new TransactionContext(),
+        this(connectorConfig, position, snapshot, snapshotCompleted, 1, connectorConfig.getTransactionMetadataFactory().getTransactionContext(),
                 new SqlServerIncrementalSnapshotContext<>());
     }
 
@@ -140,7 +140,8 @@ public class SqlServerOffsetContext extends CommonOffsetContext<SourceInfo> {
             return new SqlServerOffsetContext(connectorConfig,
                     TxLogPosition.valueOf(commitLsn, changeLsn, 0, commandId),
                     snapshot, snapshotCompleted, eventSerialNo,
-                    TransactionContext.load(offset), SqlServerIncrementalSnapshotContext.load(offset));
+                    connectorConfig.getTransactionMetadataFactory().getTransactionContext().newTransactionContextFromOffsets(offset),
+                    SqlServerIncrementalSnapshotContext.load(offset));
         }
     }
 

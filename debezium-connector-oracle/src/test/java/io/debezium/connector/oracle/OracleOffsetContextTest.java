@@ -8,15 +8,20 @@ package io.debezium.connector.oracle;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import io.debezium.connector.oracle.junit.SkipWhenAdapterNameIsNot;
+import io.debezium.connector.oracle.logminer.buffered.BufferedLogMinerOracleOffsetContextLoader;
+import io.debezium.connector.oracle.logminer.unbuffered.UnbufferedLogMinerOracleOffsetContextLoader;
+import io.debezium.connector.oracle.olr.OpenLogReplicatorOracleOffsetContextLoader;
 import io.debezium.connector.oracle.util.TestHelper;
 import io.debezium.doc.FixFor;
 import io.debezium.pipeline.spi.OffsetContext;
+import io.debezium.pipeline.txmetadata.TestTransactionMetadataFactory;
 
 /**
  * Unit test that validates the behavior of the {@link OracleOffsetContext} and its friends.
@@ -120,5 +125,29 @@ public class OracleOffsetContextTest {
         assertThat(offsetContext.getCommitScn().getMaxCommittedScn()).isEqualTo(Scn.valueOf("23456"));
         assertThat(offsetContext.getTransactionId()).isEqualTo("123");
         assertThat(offsetContext.getTransactionSequence()).isEqualTo(98765L);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3242")
+    public void shouldUseTransactionContextFromTransactionMetadataFactory() throws Exception {
+        final OracleConnectorConfig config = new OracleConnectorConfig(
+                TestTransactionMetadataFactory.configure(TestHelper.defaultConfig()).build());
+
+        final List<OffsetContext.Loader<OracleOffsetContext>> loaders = List.of(
+                new BufferedLogMinerOracleOffsetContextLoader(config),
+                new UnbufferedLogMinerOracleOffsetContextLoader(config),
+                new OpenLogReplicatorOracleOffsetContextLoader(config));
+
+        for (OffsetContext.Loader<OracleOffsetContext> loader : loaders) {
+            final Map<String, Object> offsetValues = new HashMap<>();
+            offsetValues.put(SourceInfo.SCN_KEY, "12345");
+            offsetValues.put(SourceInfo.COMMIT_SCN_KEY, "23456");
+
+            final OracleOffsetContext offsetContext = loader.load(offsetValues);
+            TestTransactionMetadataFactory.assertContextRoundTrip(
+                    offsetContext.getTransactionContext(),
+                    tx -> offsetContext.getOffset(),
+                    offset -> loader.load(offset).getTransactionContext());
+        }
     }
 }

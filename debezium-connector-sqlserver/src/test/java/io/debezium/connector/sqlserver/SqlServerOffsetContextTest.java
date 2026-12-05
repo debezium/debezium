@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
 import io.debezium.doc.FixFor;
+import io.debezium.pipeline.txmetadata.TestTransactionMetadataFactory;
 
 /**
  * Unit tests for how {@code __$command_id} is written to and read back from the connector's offsets.
@@ -136,6 +137,27 @@ public class SqlServerOffsetContextTest {
         offset.setChangePosition(TxLogPosition.valueOf(Lsn.valueOf(COMMIT_LSN), Lsn.valueOf(CHANGE_LSN), 2, 2), 1);
 
         assertThat(offset.getEventSerialNo()).isEqualTo(2L);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3242")
+    void shouldUseTransactionContextFromTransactionMetadataFactory() {
+        final SqlServerConnectorConfig config = new SqlServerConnectorConfig(
+                TestTransactionMetadataFactory.configure(Configuration.create()
+                        .with(CommonConnectorConfig.TOPIC_PREFIX, "serverX"))
+                        .build());
+        final SqlServerOffsetContext.Loader loader = new SqlServerOffsetContext.Loader(config);
+
+        final SqlServerOffsetContext offsetContext = new SqlServerOffsetContext(
+                config,
+                TxLogPosition.valueOf(Lsn.valueOf(COMMIT_LSN), Lsn.valueOf(CHANGE_LSN), 0, 7),
+                null,
+                false);
+
+        TestTransactionMetadataFactory.assertContextRoundTrip(
+                offsetContext.getTransactionContext(),
+                tx -> offsetContext.getOffset(),
+                offset -> loader.load(offset).getTransactionContext());
     }
 
     private SqlServerOffsetContext offsetContextWithCommandId(int commandId) {

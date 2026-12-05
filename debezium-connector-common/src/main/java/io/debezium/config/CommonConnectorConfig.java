@@ -1680,7 +1680,7 @@ public abstract class CommonConnectorConfig {
         this.fieldNameAdjustmentMode = FieldNameAdjustmentMode.parse(config.getString(FIELD_NAME_ADJUSTMENT_MODE));
         this.eventConvertingFailureHandlingMode = EventConvertingFailureHandlingMode.parse(config.getString(EVENT_CONVERTING_FAILURE_HANDLING_MODE));
         this.sourceInfoStructMaker = getSourceInfoStructMaker(Version.V2);
-        this.transactionMetadataFactory = getTransactionMetadataFactory();
+        this.transactionMetadataFactory = getTransactionMetadataFactory(TRANSACTION_METADATA_FACTORY);
         this.shouldProvideTransactionMetadata = config.getBoolean(PROVIDE_TRANSACTION_METADATA);
         this.eventProcessingFailureHandlingMode = EventProcessingFailureHandlingMode.parse(config.getString(EVENT_PROCESSING_FAILURE_HANDLING_MODE));
         this.binaryHandlingMode = BinaryHandlingMode.parse(config.getString(BINARY_HANDLING_MODE));
@@ -2033,7 +2033,7 @@ public abstract class CommonConnectorConfig {
     }
 
     public TransactionMetadataFactory getTransactionMetadataFactory() {
-        return getTransactionMetadataFactory(TRANSACTION_METADATA_FACTORY);
+        return transactionMetadataFactory;
     }
 
     public EnumSet<Envelope.Operation> getSkippedOperations() {
