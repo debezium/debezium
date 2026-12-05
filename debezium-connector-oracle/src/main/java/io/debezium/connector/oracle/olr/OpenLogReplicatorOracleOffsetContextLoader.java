@@ -13,7 +13,6 @@ import io.debezium.connector.oracle.OracleOffsetContext;
 import io.debezium.connector.oracle.SourceInfo;
 import io.debezium.pipeline.source.snapshot.incremental.SignalBasedIncrementalSnapshotContext;
 import io.debezium.pipeline.spi.OffsetContext;
-import io.debezium.pipeline.txmetadata.TransactionContext;
 
 /**
  * The {@link OffsetContext} loader implementation for OpenLogReplicator.
@@ -38,7 +37,7 @@ public class OpenLogReplicatorOracleOffsetContextLoader implements OffsetContext
                 .commitScn(CommitScn.empty())
                 .snapshot(loadSnapshot(offset).orElse(null))
                 .snapshotCompleted(loadSnapshotCompleted(offset))
-                .transactionContext(TransactionContext.load(offset))
+                .transactionContext(connectorConfig.getTransactionMetadataFactory().getTransactionContext().newTransactionContextFromOffsets(offset))
                 .incrementalSnapshotContext(SignalBasedIncrementalSnapshotContext.load(offset))
                 .build();
     }

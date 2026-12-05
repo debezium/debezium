@@ -208,7 +208,7 @@ public class MongoDbOffsetContext extends CommonOffsetContext<SourceInfo> {
     public static MongoDbOffsetContext empty(MongoDbConnectorConfig connectorConfig) {
         return new MongoDbOffsetContext(
                 new SourceInfo(connectorConfig),
-                new TransactionContext(),
+                connectorConfig.getTransactionMetadataFactory().getTransactionContext(),
                 new MongoDbIncrementalSnapshotContext<>(false));
     }
 
@@ -234,7 +234,7 @@ public class MongoDbOffsetContext extends CommonOffsetContext<SourceInfo> {
 
             return new MongoDbOffsetContext(
                     sourceInfo,
-                    new TransactionContext(),
+                    connectorConfig.getTransactionMetadataFactory().getTransactionContext().newTransactionContextFromOffsets(offset),
                     MongoDbIncrementalSnapshotContext.load(offset, false));
         }
 

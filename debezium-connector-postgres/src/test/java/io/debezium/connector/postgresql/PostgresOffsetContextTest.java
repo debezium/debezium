@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import io.debezium.connector.postgresql.connection.Lsn;
 import io.debezium.doc.FixFor;
 import io.debezium.pipeline.spi.OffsetContext;
+import io.debezium.pipeline.txmetadata.TestTransactionMetadataFactory;
 
 /**
  * @author vjuranek
@@ -41,5 +42,23 @@ public class PostgresOffsetContextTest {
 
         final PostgresOffsetContext offsetContext = (PostgresOffsetContext) offsetLoader.load(offsetValues);
         assertThat(offsetContext.lsn()).isEqualTo(Lsn.valueOf(12345L));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3242")
+    public void shouldUseTransactionContextFromTransactionMetadataFactory() throws Exception {
+        final PostgresConnectorConfig config = new PostgresConnectorConfig(
+                TestTransactionMetadataFactory.configure(TestHelper.defaultConfig()).build());
+        final PostgresOffsetContext.Loader loader = new PostgresOffsetContext.Loader(config);
+
+        final Map<String, Object> offsetValues = new HashMap<>();
+        offsetValues.put(SourceInfo.LSN_KEY, 12345L);
+        offsetValues.put(SourceInfo.TIMESTAMP_USEC_KEY, 67890L);
+
+        final PostgresOffsetContext offsetContext = loader.load(offsetValues);
+        TestTransactionMetadataFactory.assertContextRoundTrip(
+                offsetContext.getTransactionContext(),
+                tx -> offsetContext.getOffset(),
+                offset -> loader.load(offset).getTransactionContext());
     }
 }
