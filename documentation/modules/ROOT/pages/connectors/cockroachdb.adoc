@@ -396,6 +396,30 @@ For example, CockroachDB interprets a `TIMESTAMPTZ` literal that has no UTC offs
 
 For more information about signaling, see {link-prefix}:{link-signalling}#sending-signals-to-a-debezium-connector[Sending signals to a {prodname} connector].
 
+[id="cockroachdb-incremental-snapshots-and-connector-restarts"]
+==== Incremental snapshots and connector restarts
+
+The connector records the progress of a running incremental snapshot in its offsets.
+If the connector restarts while a snapshot is running, the snapshot continues after the last row that the connector emitted before it stopped.
+After the snapshot completes the current table, it reads the remaining tables that the signal specifies.
+
+When a snapshot continues after a restart, the following conditions apply:
+
+* The connector might emit some rows again that it emitted shortly before the restart.
+* If the primary key of a table changes while the connector is stopped, run the incremental snapshot of that table again.
+* In `sinkless` delivery mode, CockroachDB delivers the events since the last resolved timestamp again after a restart.
+If the `execute-snapshot` signal is among these events, the connector does not add the tables that the snapshot still has to read for that signal a second time.
+If that snapshot is complete, the connector runs the snapshot again.
+* In `sinkless` delivery mode, if the connector restarts before its changefeed sends the first resolved timestamp, the connector starts a new changefeed, which repeats the initial scan if the `snapshot.mode` specifies one.
+The incremental snapshot continues after the new changefeed sends its first resolved timestamp.
+
+[NOTE]
+====
+If the `id` of an `execute-snapshot` signal matches the `id` of an earlier signal, the connector does not add the tables that the snapshot still has to read for the earlier signal with the same additional condition and surrogate key.
+The connector adds the other tables of the signal.
+Specify a unique `id` for each signal.
+====
+
 [[cockroachdb-topic-names]]
 === Topic names
 
