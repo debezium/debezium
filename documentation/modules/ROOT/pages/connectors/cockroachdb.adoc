@@ -321,6 +321,8 @@ The connector reads the rows of an incremental snapshot in the format in which a
 As a result, the key and the field values of a snapshot event are the same as in a change event for the same row.
 
 An incremental snapshot can read tables whose key contains a column that CockroachDB hides, such as tables without a primary key and `REGIONAL BY ROW` tables.
+It can also read tables that have a hash-sharded primary key.
+To return a chunk of such a table, CockroachDB reads up to one chunk of rows from each bucket of the primary index.
 
 You can use incremental snapshots to perform the following tasks:
 
@@ -493,6 +495,14 @@ The default xref: xref:cockroachdb-topic-names[topic naming behavior] results in
 === Change event keys
 
 The change event key for a table contains fields for each column that was present in the table's primary key at the time the event was created.
+
+For tables in which CockroachDB adds columns to the primary index, the connector applies the following rules:
+
+* For a table without a primary key, CockroachDB adds the hidden `rowid` column to the table and uses it as the primary key.
+The change event key contains the `rowid` field.
+* For a `REGIONAL BY ROW` table, the change event key contains the field for the region column, which is `crdb_region` by default, followed by the fields for the columns of the primary key.
+* For a table that has a hash-sharded primary key, the change event key contains the fields for the columns of the primary key.
+The key does not contain the shard column that CockroachDB computes from these columns.
 
 For example, consider the following definition for an `orders` table in the `defaultdb` database:
 
@@ -929,6 +939,18 @@ The connector strips this annotation, unwraps quoted literals, and converts the 
 
 Function-generated defaults such as `current_timestamp()`, `gen_random_uuid()`, `now()`, and `unique_rowid()` are not evaluated by the connector.
 For these columns, the connector omits the default from the schema so that CockroachDB computes the value at insert time.
+
+[id="cockroachdb-computed-and-hidden-columns"]
+=== Computed and hidden columns
+
+The connector applies the following rules to columns that CockroachDB computes or hides:
+
+* The connector captures a stored computed column in the same way as a regular column.
+* The connector does not capture a virtual computed column, because CockroachDB does not store its value and a changefeed does not emit it.
+Change events do not contain a field for the column.
+* The connector captures a virtual computed column that is part of the primary key, because the key of each changefeed message contains its value.
+* The connector captures a hidden column in the same way as a regular column.
+For example, the change events for a table without a primary key contain the `rowid` field, and the change events for a `REGIONAL BY ROW` table contain the `crdb_region` field.
 
 [[setting-up-cockroachdb]]
 == Setting up CockroachDB
