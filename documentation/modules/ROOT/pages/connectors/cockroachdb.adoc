@@ -247,6 +247,8 @@ In these events, the `source.snapshot` field is set to `incremental`, which dist
 The connector reads the rows of an incremental snapshot in the format in which a changefeed emits them.
 As a result, the key and the field values of a snapshot event are the same as in a change event for the same row.
 
+An incremental snapshot can read tables whose key contains a column that CockroachDB hides, such as tables without a primary key and `REGIONAL BY ROW` tables.
+
 You can use incremental snapshots to perform the following tasks:
 
 * Repopulate a downstream consumer that lost data.
