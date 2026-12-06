@@ -911,6 +911,8 @@ The schema type and representation depend on the setting for the xref:cockroachd
 |`JSONB`, `JSON`
 |`STRING` (Json logical type)
 |Represented as a JSON string using the {prodname} `Json` logical type.
+The field contains the JSON text of the value.
+For example, the field for the JSONB string `"pending"` contains the text `"pending"`, including the quotation marks.
 
 |`INET`
 |`STRING`
