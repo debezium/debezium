@@ -298,6 +298,9 @@ CockroachDB changefeeds handle schema changes natively by performing a _backfill
 A backfill ensures that no events are lost during the schema transition.
 After a backfill completes, the refreshed columns are immediately available to downstream consumers.
 
+If a column of a table changes while an incremental snapshot of that table is running, the snapshot reads the rows that it has not yet emitted again.
+As a result, the events of the snapshot also reflect the updated table structure.
+
 [NOTE]
 ====
 The connector adapts the schema of the change events that it emits, so that the records on the output topics always reflect the current table structure.
