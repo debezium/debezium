@@ -856,13 +856,14 @@ The following data type mappings are applied for CockroachDB data:
 |`INT16`
 |
 
-|`INT4`, `INT`, `INTEGER`
+|`INT4`
 |`INT32`
 |
 
-|`INT8`, `BIGINT`, `SERIAL`
+|`INT8`, `INT`, `INTEGER`, `BIGINT`, `SERIAL`
 |`INT64`
-|
+|By default, CockroachDB creates `INT` and `INTEGER` columns as `INT8` columns.
+If the `default_int_size` session variable is set to `4` when a table is created, CockroachDB creates them as `INT4` columns.
 
 |`FLOAT4`, `REAL`
 |`FLOAT32`
