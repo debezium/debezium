@@ -1616,6 +1616,9 @@ The connector treats the following SQL states as transient, retriable errors:
 * Node shutdown conditions (SQL state `57P01`) that occur while CockroachDB drains a node during a rolling restart.
 * Retriable transaction conditions, including serialization failures (`40001`), statement completion unknown conditions (`40003`), and deadlocks (`40P01`).
 
+The retry properties also apply to the queries that the connector runs for an incremental snapshot.
+If the connection that the connector uses for the snapshot is lost while a query runs, the connector opens a new connection and runs the query again.
+
 [id="cockroachdb-kafka-connect-process-stops-gracefully"]
 === Kafka Connect process stops gracefully
 
