@@ -177,7 +177,7 @@ public class PostgresReadOnlyIncrementalSnapshotChangeEventSource<P extends Post
 
     private void readUntilNewTransactionChange(P partition, OffsetContext offsetContext) throws InterruptedException {
 
-        Long eventTxId = offsetContext.getSourceInfo().getInt64(SourceInfo.TXID_KEY);
+        Long eventTxId = ((PostgresOffsetContext) offsetContext).lastKnownTxId();
 
         // A non-transactional logical decoding message carries no transaction id.
         if (eventTxId == null) {
