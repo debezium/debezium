@@ -342,6 +342,19 @@ The connector would stream records to the following two Kafka topics:
 
 The connector applies naming conventions that are similar to those used by other {prodname} connectors, and it supports the standard topic naming strategies.
 
+Kafka accepts only ASCII letters, digits, periods (`.`), underscores (`_`), and hyphens (`-`) in a topic name.
+By default, if the name of a schema or table contains any other character, the connector replaces that character with an underscore in the topic name.
+For example, the connector streams the events for a table named `Order Items` to the `cockroachdb.public.Order_Items` topic.
+
+In `kafka` delivery mode, CockroachDB applies the following rules to the names of the intermediate topics:
+
+* CockroachDB replaces each character that Kafka does not accept with the string `+_uNNNN_+`, where `NNNN` is the hexadecimal code point of the character.
+For example, the name of the intermediate topic for the `Order Items` table ends in `+Order_u0020_Items+`.
+* CockroachDB shortens a topic name that is longer than 249 characters to 249 characters.
+
+The connector reads from the topics that CockroachDB writes to.
+If you create the intermediate topics in advance, or if you define access control lists for them, use the names that result from these rules.
+
 [[cockroachdb-events]]
 == Data change events
 
@@ -1303,6 +1316,8 @@ The connector validates the value as JSON and applies it only when `cockroachdb.
 |String that the connector prefixes to intermediate changefeed topic names.
 The connector uses the exact prefix string that you specify, so the resulting topics are named `_prefix__database_._schema_._table_`.
 Include your own separator if you want one: for example, `crdb.` yields `crdb.mydb.public.orders`, and `env-prod-` yields `env-prod-mydb.public.orders`.
+CockroachDB changes a name that contains characters that Kafka does not accept in a topic name.
+For more information, see xref:cockroachdb-topic-names[Topic names].
 If you do not supply a value for this property, the connector defaults to using the value of `topic.prefix` followed by a dot.
 
 |[[cockroachdb-property-max-tables-per-changefeed]]<<cockroachdb-property-max-tables-per-changefeed, `+cockroachdb.changefeed.max.tables.per.changefeed+`>>
