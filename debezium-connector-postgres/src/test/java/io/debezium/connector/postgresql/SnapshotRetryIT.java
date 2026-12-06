@@ -48,6 +48,10 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
     private static final String TABLE_NAME = "snapshot_retry_test";
     private static final String QUALIFIED_TABLE_NAME = "public." + TABLE_NAME;
     private static final int ROW_COUNT = 2_000;
+    private static final int BATCH_SIZE = 50;
+    private static final int QUEUE_SIZE = 100;
+    private static final int FETCH_SIZE = 50;
+    private static final long KILL_TIMEOUT_SECONDS = 60;
 
     private PostgresConnection connection;
 
@@ -91,8 +95,12 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
                 .with(RelationalDatabaseConnectorConfig.SNAPSHOT_RETRY_MAX, 3)
                 .with(RelationalDatabaseConnectorConfig.SNAPSHOT_RETRY_DELAY_MS, 500)
                 .with(CommonConnectorConfig.SNAPSHOT_MAX_THREADS, snapshotMaxThreads)
-                .with(CommonConnectorConfig.MAX_BATCH_SIZE, ROW_COUNT + 100)
-                .with(CommonConnectorConfig.MAX_QUEUE_SIZE, ROW_COUNT + 200)
+                // Keep the queue and the fetch size far below the table size. The records are not consumed until
+                // the backend has been terminated, so the snapshot read blocks on the full queue with most of
+                // the rows still to be fetched, regardless of how fast the database serves them.
+                .with(CommonConnectorConfig.MAX_BATCH_SIZE, BATCH_SIZE)
+                .with(CommonConnectorConfig.MAX_QUEUE_SIZE, QUEUE_SIZE)
+                .with(CommonConnectorConfig.SNAPSHOT_FETCH_SIZE, FETCH_SIZE)
                 .build();
 
         // A latch that the killer thread uses to signal that it terminated a backend.
@@ -129,14 +137,20 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
             start(PostgresConnector.class, config);
             assertConnectorIsRunning();
 
-            // Wait for the snapshot to complete — the retry should handle the terminated backend.
-            waitForSnapshotToBeCompleted("postgres", TestHelper.TEST_SERVER);
+            // The snapshot cannot finish before the records are consumed, so the read is still in progress
+            // when the backend is terminated.
+            assertThat(killed.await(KILL_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                    .as("backend was terminated during snapshot")
+                    .isTrue();
 
             final SourceRecords allRecords = consumeRecordsByTopic(ROW_COUNT);
             final List<SourceRecord> tableRecords = allRecords.recordsForTopic(
                     TestHelper.topicName(QUALIFIED_TABLE_NAME));
 
             assertThat(tableRecords).as("all rows captured").hasSize(ROW_COUNT);
+
+            // The retry should have handled the terminated backend and let the snapshot complete.
+            waitForSnapshotToBeCompleted("postgres", TestHelper.TEST_SERVER);
 
             // No duplicate keys
             final Set<Integer> keys = new HashSet<>();
@@ -150,11 +164,6 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
 
             // FIRST and LAST snapshot markers
             assertFirstAndLastMarkers(tableRecords);
-
-            // The backend should have been terminated at least once.
-            assertThat(killed.await(0, TimeUnit.SECONDS))
-                    .as("backend was terminated during snapshot")
-                    .isTrue();
         }
         finally {
             stopKiller.set(true);
@@ -187,11 +196,14 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
      * Returns the number of backends terminated.
      */
     private int terminateSnapshotBackend(PostgresConnection monitor) throws SQLException {
-        // Look for backends that are executing a SELECT on our test table and are NOT us.
+        // Look for backends whose current statement is the snapshot SELECT on our test table and are NOT us.
+        // The read is cursor based, so between two fetches the backend is reported as 'idle in transaction'
+        // with the SELECT still being its current statement. Only the data SELECT projects the "data" column,
+        // which tells it apart from the chunk boundary queries that run on the main connection.
         String sql = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
                 + "WHERE pid <> pg_backend_pid() "
-                + "AND state = 'active' "
-                + "AND query LIKE '%" + TABLE_NAME + "%' "
+                + "AND state IN ('active', 'idle in transaction') "
+                + "AND query LIKE 'SELECT %\"data\"%" + TABLE_NAME + "%' "
                 + "AND query NOT LIKE '%pg_stat_activity%' "
                 + "LIMIT 1";
         try (java.sql.Statement stmt = monitor.connection().createStatement();
