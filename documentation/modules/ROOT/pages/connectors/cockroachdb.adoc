@@ -1012,6 +1012,17 @@ The connector represents the default value of a `BYTES` column in the format tha
 
 Function-generated defaults such as `current_timestamp()`, `gen_random_uuid()`, `now()`, and `unique_rowid()` are not evaluated by the connector.
 For these columns, the connector omits the default from the schema so that CockroachDB computes the value at insert time.
+The connector also omits the default if it is an expression other than a constant, or if the column is a `GEOGRAPHY` or `GEOMETRY` column.
+
+The default value in the schema has the same representation as a value of the column in a change event.
+For example, the schema for a `DECIMAL(10,2)` column that has the default `1.5` contains the default `1.50`.
+
+The connector also omits the following defaults, because a sink connector that creates a column from the schema cannot apply them:
+
+* A `FLOAT4` or `FLOAT8` default that is infinite, that is `NaN`, or that is out of range for the column.
+* A `DATE` default that is infinite or outside the years 1 to 9999.
+* A `TIMESTAMP` default that is infinite or after the year 9999.
+* A `TIMESTAMPTZ` default that is after the year 9999.
 
 [id="cockroachdb-computed-and-hidden-columns"]
 === Computed and hidden columns
