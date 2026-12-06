@@ -940,6 +940,66 @@ For example, the field for the JSONB string `"pending"` contains the text `"pend
 Uses the {prodname} `DoubleVector` logical type.
 |===
 
+[id="cockroachdb-special-date-and-time-values"]
+=== Special date and time values
+
+CockroachDB accepts date and time values that the Kafka Connect representation of the column cannot express directly, such as `infinity`.
+The following table describes how the connector represents these values.
+Except for the `DATE` value `infinity`, the representation of `infinity` and `-infinity` matches the values that the {prodname} connector for PostgreSQL emits for columns of the same type and precision.
+
+.Representation of special date and time values
+[cols="25%a,30%a,45%a",options="header"]
+|===
+|CockroachDB data type
+|Value
+|Representation in the change event
+
+|`DATE`
+|`infinity`
+|`null`.
+The connector logs a warning.
+
+|`DATE`
+|`-infinity`
+|`-2147472691`
+
+|`TIMESTAMP`
+|`infinity`
+|`9223372036854775807`
+
+|`TIMESTAMP`
+|`-infinity`
+|`-9223372036854775808`
+
+|`TIMESTAMPTZ`
+|`infinity`
+|`infinity`
+
+|`TIMESTAMPTZ`
+|`-infinity`
+|`-infinity`
+
+|`TIME`
+|`24:00:00`
+|`86400000000`
+
+|`TIMETZ`
+|`24:00:00+00`
+|`24:00:00Z`
+
+|`TIMETZ`
+|`24:00:00` with a UTC offset other than `+00`, for example `24:00:00+05:30`
+|`00:00:00` with the same offset, for example `00:00:00+05:30`
+|===
+
+The connector also applies the following rules:
+
+* In a `TIMESTAMPTZ` field, a year before the common era is a negative year.
+For example, the connector represents the value `0044-03-15 12:00:00+00 BC` as `-0043-03-15T12:00:00Z`.
+* In a `TIMESTAMPTZ` field, a year that has more than four digits has a plus sign, for example `+10000-01-01T00:00:00Z`.
+* The connector cannot represent a `TIMESTAMP` value after `294247-01-10 04:00:54.775806` as a 64-bit number of microseconds.
+The connector emits `null` for such a value and logs a warning.
+
 [id="cockroachdb-default-values"]
 === Default values
 
