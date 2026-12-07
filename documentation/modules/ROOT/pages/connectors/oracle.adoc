@@ -1373,7 +1373,7 @@ The connector still keeps the per-event fields described in xref:oracle-event-bu
 Size the heap for the number of events that the connector buffers at once, plus up to xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes for each in-progress transaction.
 If many large transactions are in progress at the same time, you can reduce the heap that their open chunks use by lowering `log.mining.buffer.chunk.size`.
 
-In order to allow flexibility with Infinispan cache configurations, the connector expects a series of cache configuration properties to be supplied when using Infinispan to buffer event data.
+In order to allow flexibility with Infinispan cache configurations, the connector expects the cache configuration to be supplied through connector properties when using Infinispan to buffer event data.
 See the xref:oracle-connector-properties[configuration properties] in the `log.mining.buffer.infinispan.cache` namespace.
 The contents of these configuration properties depend on whether the connector is to integrate with a remote Infinispan cluster or to use the embedded engine.
 
@@ -1383,7 +1383,7 @@ For example, the following illustrates what an embedded configuration would look
 ----
 <local-cache name="events">
   <persistence passivation="false">
-    <file-store read-only="false" preload="true" shared="false">
+    <file-store read-only="false" preload="false" shared="false">
       <data path="./data"/>
       <index path="./index"/>
     </file-store>
@@ -1433,7 +1433,7 @@ Just like the embedded local-cache configuration from the previous example, this
 
 However, there are a few differences with noting.
 First, the cache is defined as a distributed cache rather than a local-cache.
-Secondly, the cache is defined to use the `application/x-protostream` encoding, which is required for all Debezium caches.
+Secondly, the cache is defined to use the `application/x-protostream` encoding, which is the encoding that the connector's Hot Rod client uses by default.
 And lastly, no `path` attribute is necessary on the file store definition since the Infinispan cluster will handle this automatically.
 
 [IMPORTANT]
