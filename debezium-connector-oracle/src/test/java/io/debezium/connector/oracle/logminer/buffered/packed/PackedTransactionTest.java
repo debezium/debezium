@@ -6,6 +6,7 @@
 package io.debezium.connector.oracle.logminer.buffered.packed;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -13,6 +14,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import io.debezium.DebeziumException;
 import io.debezium.doc.FixFor;
 
 /**
@@ -135,6 +137,21 @@ public class PackedTransactionTest {
         final List<String> events = new ArrayList<>();
         transaction.forEach(position -> true, event -> events.add(event) && events.size() < 2);
         assertThat(events).hasSize(2);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void shouldFailWhenTheStoreNoLongerHasASealedChunk() {
+        final PackedTransaction<String, StringFormat> transaction = transaction(ChunkCompressor.lz4());
+        appendUpTo(transaction, 12);
+        assertThat(transaction.isChunkSealed(0)).isTrue();
+
+        // What a cache that evicts or expires its entries does to a chunk
+        store.remove("1-0");
+
+        assertThatThrownBy(() -> read(transaction))
+                .isInstanceOf(DebeziumException.class)
+                .hasMessageContaining("no longer has the payload chunk '1-0'");
     }
 
     @Test
