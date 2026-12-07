@@ -6,6 +6,7 @@
 package io.debezium.connector.mongodb.transforms;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
@@ -639,5 +640,51 @@ public class MongoDataConverterTest {
         assertThat(itemsStruct.getStruct("_0").get("price")).isEqualTo(899);
         assertThat(itemsStruct.getStruct("_1").get("title")).isEqualTo("Product");
         assertThat(itemsStruct.getStruct("_1").get("price")).isEqualTo(899);
+    }
+
+    @Test
+    void shouldKeepPositionsInMixedArray() {
+        val = BsonDocument.parse("{\"a\": [ {\"x\": 1}, \"hello\" ]}");
+        converter = new MongoDataConverter(ArrayEncoding.DOCUMENT);
+
+        assertThatCode(() -> converter.buildSchema(converter.parseBsonDocument(val), builder))
+                .doesNotThrowAnyException();
+
+        Schema a = builder.build().field("a").schema();
+        assertThat(a.field("_0").schema().type()).isEqualTo(Schema.Type.STRUCT);
+        assertThat(a.field("_1").schema().type()).isEqualTo(Schema.Type.STRING);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3220")
+    void shouldKeepPositionsWhenPlainValueComesFirst() {
+        val = BsonDocument.parse("{\"a\": [ \"hello\", {\"x\": 1} ]}");
+        converter = new MongoDataConverter(ArrayEncoding.DOCUMENT);
+
+        converter.buildSchema(converter.parseBsonDocument(val), builder);
+        final Schema schema = builder.build();
+        final Struct struct = new Struct(schema);
+        val.entrySet().forEach(e -> converter.buildStruct(e, schema, struct));
+
+        final Struct a = struct.getStruct("a");
+        assertThat(a.get("_0")).isEqualTo("hello");
+        assertThat(a.getStruct("_1").get("x")).isEqualTo(1);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3220")
+    void shouldKeepPositionsInArrayWithPlainValuesAroundObject() {
+        val = BsonDocument.parse("{\"a\": [ \"hello\", {\"x\": 1}, \"bye\" ]}");
+        converter = new MongoDataConverter(ArrayEncoding.DOCUMENT);
+
+        converter.buildSchema(converter.parseBsonDocument(val), builder);
+        final Schema schema = builder.build();
+        final Struct struct = new Struct(schema);
+        val.entrySet().forEach(e -> converter.buildStruct(e, schema, struct));
+
+        final Struct a = struct.getStruct("a");
+        assertThat(a.get("_0")).isEqualTo("hello");
+        assertThat(a.getStruct("_1").get("x")).isEqualTo(1);
+        assertThat(a.get("_2")).isEqualTo("bye");
     }
 }
