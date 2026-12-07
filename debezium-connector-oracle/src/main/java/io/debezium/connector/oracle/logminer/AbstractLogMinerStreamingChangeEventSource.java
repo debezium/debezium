@@ -509,7 +509,12 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
     private static boolean isMiningPassLogError(SQLException e) {
         // The vendor code of the first error, which the message follows with any errors it caused
-        return MINING_PASS_LOG_ERRORS.contains(e.getErrorCode());
+        if (MINING_PASS_LOG_ERRORS.contains(e.getErrorCode())) {
+            return true;
+        }
+        // The message starts with the same error, should the vendor code not have been passed on
+        final String message = e.getMessage();
+        return message != null && MINING_PASS_LOG_ERRORS.stream().anyMatch(code -> message.startsWith(String.format("ORA-%05d", code)));
     }
 
     /**
