@@ -222,6 +222,15 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
     }
 
     @Override
+    protected void discardMiningPass() {
+        // The rows after the last dispatched event are read again. With LOB support, the accumulator may hold the
+        // start of a statement whose remaining rows the pass did not reach; dispatching it when the rows arrive
+        // again would emit the statement twice, the first time incomplete.
+        accumulator.discard();
+        skipCurrentTransaction = false;
+    }
+
+    @Override
     protected boolean isDispatchAllowedForDataChangeEvent(LogMinerEventRow event) {
         return !event.isRollbackFlag();
     }

@@ -318,6 +318,34 @@ public class StatementGroupCommitConsumerTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#2504")
+    public void shouldNotDispatchDiscardedGroupWhenItsEventsAreAcceptedAgain() throws Exception {
+        try (StatementGroupCommitConsumer consumer = createConsumer()) {
+            accept(consumer, plainInsert());
+            // The mining pass fails after the first write of the statement
+            accept(consumer, insert());
+            accept(consumer, selectClobLocator());
+            accept(consumer, lobWrite("abc", 0));
+            assertThat(consumer.getTotalEvents()).isEqualTo(4);
+
+            consumer.discard();
+            assertThat(dispatched).hasSize(1);
+            assertThat(consumer.getTotalEvents()).isEqualTo(1);
+
+            // The statement is read again, this time to its end
+            accept(consumer, insert());
+            accept(consumer, selectClobLocator());
+            accept(consumer, lobWrite("abc", 0));
+            accept(consumer, lobWrite("def", 3));
+        }
+
+        assertThat(dispatched).hasSize(2);
+        final DmlEvent event = (DmlEvent) dispatched.get(1);
+        assertThat(event.getEventType()).isEqualTo(EventType.INSERT);
+        assertThat(event.getNewValues()[DOC_INDEX]).isEqualTo("abcdef");
+    }
+
+    @Test
     @FixFor("debezium/dbz#3100")
     public void shouldMergeLocatorWritesAndTrailingInlineLobUpdateIntoInsert() throws Exception {
         try (StatementGroupCommitConsumer consumer = createConsumer()) {
