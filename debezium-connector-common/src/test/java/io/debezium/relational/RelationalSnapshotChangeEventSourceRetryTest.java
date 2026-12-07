@@ -398,8 +398,10 @@ public class RelationalSnapshotChangeEventSourceRetryTest {
     @FixFor("debezium/dbz#2297")
     public void pinReapplicationFailurePropagatesInsteadOfSilentConsistencyLoss() throws Exception {
         // Scenario: a retriable connection error drops the connection; reconnect() succeeds but the
-        // connector's pin re-application (e.g. SET TRANSACTION SNAPSHOT on PostgreSQL) fails. The retry
-        // loop must propagate the pin failure instead of continuing on an unpinned connection, which
+        // connector's pin re-application (e.g. SET TRANSACTION SNAPSHOT on PostgreSQL) fails. Recovery
+        // now runs at the start of the next attempt, so the pin failure flows through the same retry
+        // budget check as any read failure. Since SQLState 0A000 is not in the retriable class the
+        // failure propagates on the first retry instead of continuing on an unpinned connection that
         // would silently read under a fresh MVCC snapshot.
         final SQLException pinFailure = new SQLException("SET TRANSACTION SNAPSHOT failed", "0A000");
 
@@ -418,7 +420,7 @@ public class RelationalSnapshotChangeEventSourceRetryTest {
             }
         };
 
-        // Wire up a source whose connectionPoolConnectionCreated always throws — simulating an
+        // Wire up a source whose connectionPoolConnectionCreated always throws, simulating an
         // expired exported snapshot that cannot be re-pinned after reconnect
         final RelationalDatabaseConnectorConfig cfg = config(3);
         @SuppressWarnings("unchecked")
@@ -459,9 +461,11 @@ public class RelationalSnapshotChangeEventSourceRetryTest {
     @FixFor("debezium/dbz#2297")
     public void rollbackOnlyPathReappliesPinAndPropagatesFailure() throws Exception {
         // Scenario: a retriable error occurs but the connection is still valid (e.g. a query timeout).
-        // recoverConnection rolls back (succeeding) and the connection remains valid, so no reconnect
-        // is performed. The pin must still be re-applied; if it fails, the retry loop must propagate.
-        final SQLException pinFailure = new SQLException("SET TRANSACTION SNAPSHOT failed — export expired", "0A000");
+        // Recovery at the start of the next attempt rolls back (succeeding), sees the connection is
+        // still valid so no reconnect is performed, and re-applies the pin. If the pin re-application
+        // fails with a non-retriable SQLState the failure propagates instead of a silent fresh-snapshot
+        // read; the original read failure is kept as a suppressed exception.
+        final SQLException pinFailure = new SQLException("SET TRANSACTION SNAPSHOT failed - export expired", "0A000");
 
         final RelationalDatabaseConnectorConfig cfg = config(3);
         @SuppressWarnings("unchecked")
@@ -497,7 +501,7 @@ public class RelationalSnapshotChangeEventSourceRetryTest {
         assertThatThrownBy(callable::call)
                 .isInstanceOf(ConnectException.class)
                 .hasCauseInstanceOf(SQLException.class)
-                .hasRootCauseMessage("SET TRANSACTION SNAPSHOT failed — export expired");
+                .hasRootCauseMessage("SET TRANSACTION SNAPSHOT failed - export expired");
     }
 
     @Test

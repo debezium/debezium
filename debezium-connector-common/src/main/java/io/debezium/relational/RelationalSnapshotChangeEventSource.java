@@ -960,9 +960,25 @@ public abstract class RelationalSnapshotChangeEventSource<P extends Partition, O
         retryStates.put(unitKey, new SnapshotUnitRetryState());
         try {
             final Metronome retryMetronome = Metronome.sleeper(connectorConfig.snapshotRetryDelay(), clock);
+            // The pending recovery to run before the next attempt; set when a retriable read failure (or a
+            // previous recovery attempt) leaves the connection unusable for the retry. Null on the first
+            // attempt, when recovery is not required. Making recovery a first-class step of the next attempt
+            // (rather than a tail step of the previous one) means a failed recovery counts as that attempt's
+            // outcome, so its own retriable failures are governed by the same per-unit and whole-snapshot
+            // budget as a failed read, and the read succeeds on the retry that establishes a live, pinned
+            // connection without ever running on a half-recovered one.
+            Throwable pendingRecoveryFailure = null;
             // retries is the number of retries already performed for this unit (0 on the first execution)
             for (int retries = 0;; retries++) {
+                final int attempt = retries + 1;
                 try {
+                    if (pendingRecoveryFailure != null) {
+                        // Prior attempt left the connection unusable: recover before the read. Any failure
+                        // here (reconnect, or pin re-application via connectionPoolConnectionCreated) is this
+                        // attempt's outcome and flows through the same retry-budget check below.
+                        recoverConnection(snapshotContext, connection);
+                        pendingRecoveryFailure = null;
+                    }
                     unit.execute();
                     return;
                 }
@@ -972,31 +988,25 @@ public abstract class RelationalSnapshotChangeEventSource<P extends Partition, O
                     // optional whole-snapshot ceiling has been reached. Short-circuiting keeps the overall
                     // counter from advancing once the per-unit budget alone would already stop the retry.
                     if (failure == null || retries >= maxRetries || !withinTotalRetryBudget()) {
+                        if (pendingRecoveryFailure != null) {
+                            e.addSuppressed(pendingRecoveryFailure);
+                        }
                         throw e;
                     }
-                    final int attempt = retries + 1;
+                    if (pendingRecoveryFailure != null) {
+                        e.addSuppressed(pendingRecoveryFailure);
+                    }
                     LOGGER.warn("Snapshot of {} failed with a retriable error, retrying ({} of {} per-unit retries)",
                             unitDescription, attempt, maxRetries, failure);
                     notificationService.initialSnapshotNotificationService().notifyTableSnapshotRetry(
                             snapshotContext.partition, snapshotContext.offset, tableIdentifier, attempt, maxRetries);
                     retryMetronome.pause();
-                    try {
-                        recoverConnection(snapshotContext, connection);
-                    }
-                    catch (SQLException recoveryFailure) {
-                        // Only swallow the failure when the connection could not be re-established at all
-                        // (the database is still unreachable). If reconnect() succeeded but the subsequent
-                        // pin re-application failed (e.g. SET TRANSACTION SNAPSHOT on an expired export),
-                        // the connection is live but unpinned — continuing would silently read under a
-                        // fresh MVCC snapshot, so propagate to end the retry loop.
-                        if (connection.isValid()) {
-                            recoveryFailure.addSuppressed(e);
-                            throw recoveryFailure;
-                        }
-                        recoveryFailure.addSuppressed(e);
-                        LOGGER.warn("Connection recovery before retrying snapshot of {} failed; will retry if budget remains",
-                                unitDescription, recoveryFailure);
-                    }
+                    // Mark recovery as pending: the next iteration runs it before the read. We do not try to
+                    // recover here, because a recovery-only attempt that fails would otherwise have to either
+                    // restart the loop (bypassing the budget check for an unbounded number of recovery
+                    // failures) or escape the loop (losing the remaining per-unit budget). Hoisting recovery
+                    // to the next attempt keeps the budget accounting uniform.
+                    pendingRecoveryFailure = e;
                 }
             }
         }
