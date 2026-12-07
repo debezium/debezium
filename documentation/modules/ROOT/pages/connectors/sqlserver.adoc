@@ -2178,6 +2178,7 @@ For details about setting up SQL Server for use with the {prodname} connector, s
 * xref:enabling-cdc-on-the-sql-server-database[]
 * xref:enabling-cdc-on-a-sql-server-table[]
 * xref:verifying-debezium-connector-access-to-the-cdc-table[]
+* xref:sqlserver-skip-unchanged-tables[]
 //* xref:debezium-sql-server-connector-on-azure[]
 * xref:effect-of-sql-server-capture-job-agent-configuration-on-server-load-and-latency[]
 * xref:sql-server-capture-job-agent-configuration-parameters[]
@@ -2337,6 +2338,56 @@ GO
 +
 The query returns configuration information for each table in the database that is enabled for CDC and that contains change data that the caller is authorized to access.
 If the result is empty, verify that the user has privileges to access both the capture instance and the CDC tables.
+
+[[sqlserver-skip-unchanged-tables]]
+=== Skip tables with no changes
+
+If the connector monitors many tables and only a few change in each poll, it can save time by skipping CDC tables with no new changes.
+
+The connector passes the first and last log sequence numbers (LSNs) for the poll to a stored procedure.
+The procedure checks that range, including both endpoints, and returns one row for each capture instance with changes.
+The `capture_instance` column holds the name.
+
+.Procedure
+
+. Run the following SQL in each database that the connector captures.
++
+[source,sql]
+----
+CREATE OR ALTER PROCEDURE dbo.debezium_get_changed_capture_instances
+    @from_lsn binary(10),
+    @to_lsn binary(10)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DECLARE @sql nvarchar(max);
+
+    SELECT @sql = STRING_AGG(
+        CAST(N'SELECT N' + QUOTENAME(capture_instance, '''') +
+             N' AS capture_instance WHERE EXISTS (
+                 SELECT 1 FROM [cdc].' + QUOTENAME(capture_instance + N'_CT') + N'
+                 WHERE [__$start_lsn] BETWEEN @from_lsn AND @to_lsn
+             )' AS nvarchar(max)),
+        N' UNION ALL '
+    ) WITHIN GROUP (ORDER BY capture_instance)
+    FROM cdc.change_tables;
+
+    IF @sql IS NULL
+    BEGIN
+        SELECT CAST(NULL AS sysname) AS capture_instance WHERE 1 = 0;
+        RETURN;
+    END;
+
+    EXEC sys.sp_executesql @sql,
+        N'@from_lsn binary(10), @to_lsn binary(10)', @from_lsn, @to_lsn;
+END;
+----
+
+. Grant the connector user `EXECUTE` on the procedure and `SELECT` on `cdc.change_tables` and the CDC change tables that the procedure checks.
+. Set `streaming.skip.unchanged.tables` to `true` in the connector configuration.
+
+If the procedure call fails, the connector logs a warning and queries all monitored CDC tables in that database until the task restarts.
 
 ifdef::community[]
 //   Type: concept
@@ -3618,47 +3669,10 @@ Set the value to `0` (zero) to remove the timeout limit.
 |Specifies the maximum number of rows that should be read in one go from each table while streaming.
 The connector will read the table contents in multiple batches of this size. Defaults to `0` which means no limit.
 
-|[[sqlserver-property-streaming-capture-instance-prefilter-enabled]]<<sqlserver-property-streaming-capture-instance-prefilter-enabled, `streaming.capture.instance.prefilter.enabled`>>
+|[[sqlserver-property-streaming-skip-unchanged-tables]]<<sqlserver-property-streaming-skip-unchanged-tables, `streaming.skip.unchanged.tables`>>
 |`false`
-a|Set to `true` to skip capture instances that have no changes in the current streaming LSN range.
-This option is useful when the connector monitors many tables and only a few change in each poll.
-
-Create the following stored procedure in each captured database before you enable the option.
-Grant the connector user `EXECUTE` on the procedure and `SELECT` on `cdc.change_tables` and the CDC change tables that the procedure reads.
-The procedure must return every capture instance with changes in the inclusive LSN range as a result set with the column `capture_instance`.
-If the procedure call fails, the connector logs a warning and queries all monitored capture instances for that database until the task restarts.
-
-[source,sql]
-----
-CREATE OR ALTER PROCEDURE dbo.debezium_get_changed_capture_instances
-    @from_lsn binary(10),
-    @to_lsn binary(10)
-AS
-BEGIN
-    SET NOCOUNT ON;
-
-    DECLARE @sql nvarchar(max);
-
-    SELECT @sql = STRING_AGG(
-        CAST(N'SELECT N' + QUOTENAME(capture_instance, '''') +
-             N' AS capture_instance WHERE EXISTS (
-                 SELECT 1 FROM [cdc].' + QUOTENAME(capture_instance + N'_CT') + N'
-                 WHERE [__$start_lsn] BETWEEN @from_lsn AND @to_lsn
-             )' AS nvarchar(max)),
-        N' UNION ALL '
-    ) WITHIN GROUP (ORDER BY capture_instance)
-    FROM cdc.change_tables;
-
-    IF @sql IS NULL
-    BEGIN
-        SELECT CAST(NULL AS sysname) AS capture_instance WHERE 1 = 0;
-        RETURN;
-    END;
-
-    EXEC sys.sp_executesql @sql,
-        N'@from_lsn binary(10), @to_lsn binary(10)', @from_lsn, @to_lsn;
-END;
-----
+|Set to `true` to skip querying CDC tables with no changes in the current poll.
+See xref:sqlserver-skip-unchanged-tables[] for setup.
 
 |[[sqlserver-property-guardrail-collections-max]]<<sqlserver-property-guardrail-collections-max, `+guardrail.collections.max+`>>
 |`0`

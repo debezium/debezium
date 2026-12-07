@@ -208,7 +208,7 @@ public class SqlServerDataQueryModeIT extends AbstractAsyncEngineConnectorTest {
         }
 
         final var config = config(DataQueryMode.DIRECT, "dbo.orders,dbo.shipments", 0).edit()
-                .with(SqlServerConnectorConfig.STREAMING_CAPTURE_INSTANCE_PREFILTER, true)
+                .with(SqlServerConnectorConfig.STREAMING_SKIP_UNCHANGED_TABLES, true)
                 .build();
         start(SqlServerConnector.class, config);
         assertConnectorIsRunning();

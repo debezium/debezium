@@ -413,7 +413,7 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
     }
 
     private SqlServerChangeTable[] getTablesWithChanges(String databaseName, Lsn fromLsn, Lsn toLsn, SqlServerChangeTable[] tables) throws SQLException {
-        if (!connectorConfig.isStreamingCaptureInstancePrefilterEnabled() || !fromLsn.isAvailable() || tables.length == 0
+        if (!connectorConfig.shouldSkipUnchangedTables() || !fromLsn.isAvailable() || tables.length == 0
                 || databasesWithFailedCaptureInstancePrefilter.contains(databaseName)) {
             return tables;
         }
