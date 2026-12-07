@@ -23,7 +23,9 @@ public class EhcachePartialRollbackFilterTest extends AbstractPartialRollbackFil
     private static Configuration getConfiguration() {
         final Configuration.Builder configBuilder = Configuration.create()
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, LogMiningBufferType.EHCACHE.getValue())
-                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DROP_ON_STOP, Boolean.TRUE);
-        return TestHelper.withDefaultEhcacheConfigurations(configBuilder, 1024 * 66).build();
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DROP_ON_STOP, Boolean.TRUE)
+                // Small chunks, so that transactions seal chunks into the cache and read them back from it
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_CHUNK_SIZE, 256);
+        return TestHelper.withDefaultEhcacheConfigurations(configBuilder, 1024 * 1024).build();
     }
 }

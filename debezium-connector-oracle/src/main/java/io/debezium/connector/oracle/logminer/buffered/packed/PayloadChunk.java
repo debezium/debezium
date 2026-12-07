@@ -8,6 +8,8 @@ package io.debezium.connector.oracle.logminer.buffered.packed;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
+import io.debezium.DebeziumException;
+
 /**
  * An append-only byte buffer that holds the encoded payloads of consecutive events of one transaction.
  * <p>
@@ -88,7 +90,12 @@ final class PayloadChunk {
         if (!sealed) {
             return data;
         }
-        return compressor.decompress(store.get(key), length);
+        final byte[] stored = store.get(key);
+        if (stored == null) {
+            throw new DebeziumException("The transaction buffer no longer has the payload chunk '" + key + "'. " +
+                    "Its events cannot be read, so make sure that the cache that stores the buffer does not evict or expire entries.");
+        }
+        return compressor.decompress(stored, length);
     }
 
     /**
