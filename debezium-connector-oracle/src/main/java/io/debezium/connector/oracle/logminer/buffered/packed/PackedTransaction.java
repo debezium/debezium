@@ -50,7 +50,7 @@ public final class PackedTransaction<E, F extends EventFormat<E>> {
      * @param store the store that keeps the sealed chunks, shared by the cache
      * @param chunkSize the capacity of a payload chunk in bytes
      * @param growthMax the most positions the per-event arrays grow by at a time
-     * @param compressor the compressor applied when a chunk is sealed, or {@code null} to store chunks raw
+     * @param compressor the compressor applied when a chunk is sealed
      */
     PackedTransaction(String transactionId, F format, ChunkStore store, int chunkSize, int growthMax, ChunkCompressor compressor) {
         this.transactionId = transactionId;

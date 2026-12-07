@@ -38,13 +38,13 @@ public final class PackedTransactionCache<E, F extends EventFormat<E>> {
      * @param store the store that keeps the sealed payload chunks
      * @param chunkSize the capacity of a payload chunk in bytes
      * @param growthMax the most positions a transaction's per-event arrays grow by at a time
-     * @param compression whether a payload chunk is compressed when it is sealed
+     * @param compressor the compressor applied when a payload chunk is sealed
      */
-    public PackedTransactionCache(ChunkStore store, int chunkSize, int growthMax, boolean compression) {
+    public PackedTransactionCache(ChunkStore store, int chunkSize, int growthMax, ChunkCompressor compressor) {
         this.store = store;
         this.chunkSize = chunkSize;
         this.growthMax = growthMax;
-        this.compressor = compression ? ChunkCompressor.lz4() : null;
+        this.compressor = compressor;
     }
 
     /**
