@@ -37,18 +37,18 @@ import io.debezium.relational.RelationalDatabaseConnectorConfig;
  * Integration tests for the snapshot retry feature (DDD-59 / DBZ-2297).
  * <p>
  * Each test inserts rows into a table, starts a connector with {@code snapshot.retry.max > 0},
- * and terminates the snapshot backend mid-read via {@code pg_terminate_backend}. The connector
- * must recover and complete the snapshot with every row captured exactly once, the correct
- * FIRST / LAST snapshot markers exactly once each, and the original row values (not the
- * concurrent updates applied between the first attempt and the kill) under the pinned
- * MVCC snapshot. The latter assertion verifies that {@code connectionPoolConnectionCreated}
- * is actually invoked on retry: without pin re-application the retried attempt reads under
- * a fresh snapshot and would see the mutated values.
+ * and, once a snapshot read is in progress, mutates every row and terminates the snapshot
+ * backend via {@code pg_terminate_backend} (in that order). The connector must recover and
+ * complete the snapshot with every row captured exactly once, the correct FIRST / LAST snapshot
+ * markers exactly once each, and the original pre-mutation row values. The data-value
+ * assertion verifies that {@code connectionPoolConnectionCreated} is invoked on retry:
+ * without pin re-application the retried attempt reads under a fresh MVCC snapshot and
+ * sees the mutated values.
  * <p>
  * The replication slot is created by the connector (not preempted in the test fixture) so
  * that {@code slotCreatedInfo} is populated and the exported-snapshot pin branch of
- * {@link PostgresSnapshotChangeEventSource#connectionPoolConnectionCreated} is actually
- * exercised when the connection is re-pinned after the retry.
+ * {@link PostgresSnapshotChangeEventSource#connectionPoolConnectionCreated} is exercised
+ * when the connection is re-pinned after the retry.
  */
 public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
 
@@ -121,17 +121,26 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
         final CountDownLatch killed = new CountDownLatch(1);
         final AtomicBoolean stopKiller = new AtomicBoolean(false);
 
-        // Start a background thread that watches pg_stat_activity for the snapshot SELECT
-        // and terminates the backend once found.
+        // Start a background thread that watches pg_stat_activity for the snapshot SELECT, mutates
+        // every row and commits, and only then terminates the backend. Committing the UPDATE before
+        // the kill makes the ordering strict: the retried read starts after the mutation has been
+        // committed, so a retry that imports the same exported snapshot still sees ORIGINAL_PREFIX,
+        // while a retry that runs under a fresh MVCC snapshot sees MUTATED_PREFIX.
         final Thread killer = new Thread(() -> {
-            try (PostgresConnection monitor = TestHelper.create()) {
+            try (PostgresConnection monitor = TestHelper.create();
+                    PostgresConnection mutator = TestHelper.create()) {
                 while (!stopKiller.get()) {
                     try {
-                        int terminated = terminateSnapshotBackend(monitor);
-                        if (terminated > 0) {
-                            LOGGER.info("Terminated {} snapshot backend(s)", terminated);
-                            killed.countDown();
-                            return;
+                        int snapshotBackend = findSnapshotBackend(monitor);
+                        if (snapshotBackend > 0) {
+                            mutator.execute("UPDATE " + QUALIFIED_TABLE_NAME
+                                    + " SET data = '" + MUTATED_PREFIX + "' || id");
+                            int terminated = terminateSnapshotBackend(monitor);
+                            if (terminated > 0) {
+                                LOGGER.info("Mutated rows and terminated {} snapshot backend(s)", terminated);
+                                killed.countDown();
+                                return;
+                            }
                         }
                     }
                     catch (SQLException e) {
@@ -152,21 +161,10 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
             assertConnectorIsRunning();
 
             // The snapshot cannot finish before the records are consumed, so the read is still in progress
-            // when the backend is terminated.
+            // when the killer thread mutates the rows and terminates the backend.
             assertThat(killed.await(KILL_TIMEOUT_SECONDS, TimeUnit.SECONDS))
-                    .as("backend was terminated during snapshot")
+                    .as("rows were mutated and backend was terminated during snapshot")
                     .isTrue();
-
-            // After the kill, before the retried attempt reads from the (new) snapshot, mutate every row
-            // and commit. A correctly pinned retry imports the same exported snapshot as the first attempt
-            // and still sees ORIGINAL_PREFIX; a broken retry runs under a fresh MVCC snapshot and sees
-            // MUTATED_PREFIX. The connector-side replication slot is drained after the snapshot completes,
-            // so these updates do not appear as change events within this test's consumption budget.
-            try (PostgresConnection mutator = TestHelper.create()) {
-                mutator.execute("UPDATE " + QUALIFIED_TABLE_NAME
-                        + " SET data = '" + MUTATED_PREFIX + "' || id");
-                mutator.commit();
-            }
 
             final SourceRecords allRecords = consumeRecordsByTopic(ROW_COUNT);
             final List<SourceRecord> tableRecords = allRecords.recordsForTopic(
@@ -222,14 +220,30 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
     }
 
     /**
-     * Finds snapshot backends reading our test table and terminates one of them.
-     * Returns the number of backends terminated.
+     * Returns the number of snapshot backends currently reading our test table. The read is cursor
+     * based, so between two fetches the backend is reported as 'idle in transaction' with the
+     * SELECT still being its current statement. Only the data SELECT projects the "data" column,
+     * which tells it apart from the chunk boundary queries that run on the main connection.
+     */
+    private int findSnapshotBackend(PostgresConnection monitor) throws SQLException {
+        String sql = "SELECT COUNT(*) FROM pg_stat_activity "
+                + "WHERE pid <> pg_backend_pid() "
+                + "AND state IN ('active', 'idle in transaction') "
+                + "AND query LIKE 'SELECT %\"data\"%" + TABLE_NAME + "%' "
+                + "AND query NOT LIKE '%pg_stat_activity%'";
+        try (java.sql.Statement stmt = monitor.connection().createStatement();
+                ResultSet rs = stmt.executeQuery(sql)) {
+            if (rs.next()) {
+                return rs.getInt(1);
+            }
+            return 0;
+        }
+    }
+
+    /**
+     * Terminates one snapshot backend reading our test table. Returns the number terminated.
      */
     private int terminateSnapshotBackend(PostgresConnection monitor) throws SQLException {
-        // Look for backends whose current statement is the snapshot SELECT on our test table and are NOT us.
-        // The read is cursor based, so between two fetches the backend is reported as 'idle in transaction'
-        // with the SELECT still being its current statement. Only the data SELECT projects the "data" column,
-        // which tells it apart from the chunk boundary queries that run on the main connection.
         String sql = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
                 + "WHERE pid <> pg_backend_pid() "
                 + "AND state IN ('active', 'idle in transaction') "
