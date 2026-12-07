@@ -367,6 +367,25 @@ jobs:
           -DskipTests=true
           -DskipITs=true
 
+      # The maven-assembly-plugin is only declared in the connectors' assembly profile, which
+      # the build above does not activate, so the plugin and its dependencies would otherwise
+      # be missing from the cache and fetched from Maven Central by every job that builds with
+      # -Passembly.  The profile cannot be enabled on the build above because the Oracle
+      # connector's assembly profile depends on the XStream jar, which is not available here.
+      # Packaging a single connector with the profile is enough to resolve the plugin.
+      - name: Download dependencies (Assembly)
+        if: steps.maven-cache-check.outputs.cache-hit != 'true'
+        run: >
+          ./core/mvnw -B -ntp package -f core/pom.xml
+          -pl debezium-connector-postgres
+          -Passembly
+          -Dformat.skip=true
+          -Dcheckstyle.skip=true
+          -Dorg.slf4j.simpleLogger.showDateTime=true
+          -Dorg.slf4j.simpleLogger.dateTimeFormat="YYYY-MM-dd HH:mm:ss,SSS"
+          -DskipTests=true
+          -DskipITs=true
+
       - name: Download dependencies (Debezium Quarkus)
         continue-on-error: true
         run: >
