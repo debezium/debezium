@@ -707,6 +707,27 @@ public class SqlServerConnection extends JdbcConnection {
                 });
     }
 
+    Set<String> getChangedCaptureInstances(String databaseName, Lsn fromLsn, Lsn toLsn) throws SQLException {
+        final String query = replaceDatabaseNamePlaceholder("EXEC #db.dbo.debezium_get_changed_capture_instances ?, ?", databaseName);
+        try (var statement = connection().prepareStatement(query)) {
+            statement.setQueryTimeout((int) config().getQueryTimeout().toSeconds());
+            statement.setBytes(1, fromLsn.getBinary());
+            statement.setBytes(2, toLsn.getBinary());
+            try (var rs = statement.executeQuery()) {
+                final int captureInstanceColumn = rs.findColumn("capture_instance");
+                final Set<String> captureInstances = new HashSet<>();
+                while (rs.next()) {
+                    final String captureInstance = rs.getString(captureInstanceColumn);
+                    if (captureInstance == null) {
+                        throw new SQLException("Capture instance prefilter returned a null capture_instance");
+                    }
+                    captureInstances.add(captureInstance);
+                }
+                return captureInstances;
+            }
+        }
+    }
+
     public Table getTableSchemaFromTable(String databaseName, SqlServerChangeTable changeTable) throws SQLException {
         final DatabaseMetaData metadata = connection().getMetaData();
 

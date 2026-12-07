@@ -3618,6 +3618,48 @@ Set the value to `0` (zero) to remove the timeout limit.
 |Specifies the maximum number of rows that should be read in one go from each table while streaming.
 The connector will read the table contents in multiple batches of this size. Defaults to `0` which means no limit.
 
+|[[sqlserver-property-streaming-capture-instance-prefilter-enabled]]<<sqlserver-property-streaming-capture-instance-prefilter-enabled, `streaming.capture.instance.prefilter.enabled`>>
+|`false`
+a|Set to `true` to skip capture instances that have no changes in the current streaming LSN range.
+This option is useful when the connector monitors many tables and only a few change in each poll.
+
+Create the following stored procedure in each captured database before you enable the option.
+Grant the connector user `EXECUTE` on the procedure and `SELECT` on `cdc.change_tables` and the CDC change tables that the procedure reads.
+The procedure must return every capture instance with changes in the inclusive LSN range as a result set with the column `capture_instance`.
+If the procedure call fails, the connector logs a warning and queries all monitored capture instances for that database until the task restarts.
+
+[source,sql]
+----
+CREATE OR ALTER PROCEDURE dbo.debezium_get_changed_capture_instances
+    @from_lsn binary(10),
+    @to_lsn binary(10)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DECLARE @sql nvarchar(max);
+
+    SELECT @sql = STRING_AGG(
+        CAST(N'SELECT N' + QUOTENAME(capture_instance, '''') +
+             N' AS capture_instance WHERE EXISTS (
+                 SELECT 1 FROM [cdc].' + QUOTENAME(capture_instance + N'_CT') + N'
+                 WHERE [__$start_lsn] BETWEEN @from_lsn AND @to_lsn
+             )' AS nvarchar(max)),
+        N' UNION ALL '
+    ) WITHIN GROUP (ORDER BY capture_instance)
+    FROM cdc.change_tables;
+
+    IF @sql IS NULL
+    BEGIN
+        SELECT CAST(NULL AS sysname) AS capture_instance WHERE 1 = 0;
+        RETURN;
+    END;
+
+    EXEC sys.sp_executesql @sql,
+        N'@from_lsn binary(10), @to_lsn binary(10)', @from_lsn, @to_lsn;
+END;
+----
+
 |[[sqlserver-property-guardrail-collections-max]]<<sqlserver-property-guardrail-collections-max, `+guardrail.collections.max+`>>
 |`0`
 |Specifies the maximum number of tables that the connector can capture.

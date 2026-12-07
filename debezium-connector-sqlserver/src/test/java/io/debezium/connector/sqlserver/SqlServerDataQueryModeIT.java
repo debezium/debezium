@@ -188,6 +188,50 @@ public class SqlServerDataQueryModeIT extends AbstractAsyncEngineConnectorTest {
         assertDeferredUpdate(groupByOperation(consumed.recordsForTopic(topicName(SHIPMENTS))), "TRK-", "tracking_ref");
     }
 
+    @ParameterizedTest(name = "prefilter procedure installed = {0}")
+    @ValueSource(booleans = { true, false })
+    @FixFor("dbz#1157")
+    void shouldStreamChangesFromBothTablesAcrossPolls(boolean procedureInstalled) throws Exception {
+        createAndEnableCdc(SHIPMENTS_DDL, SHIPMENTS_SEED, SHIPMENTS);
+        if (procedureInstalled) {
+            connection.execute("""
+                    CREATE PROCEDURE dbo.debezium_get_changed_capture_instances @from_lsn binary(10), @to_lsn binary(10) AS
+                    BEGIN
+                        SET NOCOUNT ON;
+                        SELECT N'dbo_orders' AS capture_instance WHERE EXISTS (
+                            SELECT 1 FROM cdc.dbo_orders_CT WHERE [__$start_lsn] BETWEEN @from_lsn AND @to_lsn)
+                        UNION ALL
+                        SELECT N'dbo_shipments' AS capture_instance WHERE EXISTS (
+                            SELECT 1 FROM cdc.dbo_shipments_CT WHERE [__$start_lsn] BETWEEN @from_lsn AND @to_lsn);
+                    END
+                    """);
+        }
+
+        final var config = config(DataQueryMode.DIRECT, "dbo.orders,dbo.shipments", 0).edit()
+                .with(SqlServerConnectorConfig.STREAMING_CAPTURE_INSTANCE_PREFILTER, true)
+                .build();
+        start(SqlServerConnector.class, config);
+        assertConnectorIsRunning();
+        consumeRecordsByTopic(ORDERS_SEED_ROWS + SHIPMENTS_SEED_ROWS);
+
+        connection.execute(PLAIN_UPDATE);
+        assertThat(consumeOrders(PLAIN_COUNT)).hasSize(PLAIN_COUNT);
+
+        connection.execute(SHIPMENTS_DEFERRED_UPDATE);
+        assertThat(consumeRecordsByTopic(DEFERRED_RECORDS).recordsForTopic(topicName(SHIPMENTS))).hasSize(DEFERRED_RECORDS);
+
+        if (procedureInstalled) {
+            final long executions = connection.queryAndMap("""
+                    SELECT COALESCE(SUM(execution_count), 0) FROM sys.dm_exec_procedure_stats
+                    WHERE database_id = DB_ID() AND object_id = OBJECT_ID(N'dbo.debezium_get_changed_capture_instances')
+                    """, rs -> {
+                rs.next();
+                return rs.getLong(1);
+            });
+            assertThat(executions).isGreaterThanOrEqualTo(2);
+        }
+    }
+
     @ParameterizedTest(name = "{0} -> {1}")
     @MethodSource("modeSwitches")
     @FixFor({ "dbz#2012", "dbz#1327" })

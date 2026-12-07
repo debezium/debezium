@@ -104,6 +104,7 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
     private final ElapsedTimeStrategy pauseBetweenCommits;
     private final Map<SqlServerPartition, SqlServerStreamingExecutionContext> streamingExecutionContexts;
     private final Map<SqlServerPartition, Set<SqlServerChangeTable>> changeTablesWithKnownStopLsn = new HashMap<>();
+    private final Set<String> databasesWithFailedCaptureInstancePrefilter = new HashSet<>();
 
     private ElapsedTimeStrategy endTransactionTimer;
     private boolean checkAgent;
@@ -273,7 +274,7 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
                 SqlServerChangeTablePointer[] changeTables = new SqlServerChangeTablePointer[]{};
                 try {
                     long eventSerialNoInInitialTx = 1;
-                    final SqlServerChangeTable[] tables = tablesSlot.get();
+                    final SqlServerChangeTable[] tables = getTablesWithChanges(databaseName, fromLsn, toLsn, tablesSlot.get());
                     changeTables = new SqlServerChangeTablePointer[tables.length];
 
                     for (int i = 0; i < tables.length; i++) {
@@ -409,6 +410,27 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
         }
 
         return true;
+    }
+
+    private SqlServerChangeTable[] getTablesWithChanges(String databaseName, Lsn fromLsn, Lsn toLsn, SqlServerChangeTable[] tables) throws SQLException {
+        if (!connectorConfig.isStreamingCaptureInstancePrefilterEnabled() || !fromLsn.isAvailable() || tables.length == 0
+                || databasesWithFailedCaptureInstancePrefilter.contains(databaseName)) {
+            return tables;
+        }
+
+        try {
+            final Set<String> changedInstances = dataConnection.getChangedCaptureInstances(databaseName, fromLsn, toLsn);
+            return Arrays.stream(tables)
+                    .filter(table -> changedInstances.contains(table.getCaptureInstance()))
+                    .toArray(SqlServerChangeTable[]::new);
+        }
+        catch (SQLException e) {
+            databasesWithFailedCaptureInstancePrefilter.add(databaseName);
+            LOGGER.warn("Capture instance prefilter failed for database {}. Querying all monitored capture instances until the streaming source restarts.",
+                    databaseName, e);
+            dataConnection.rollback();
+            return tables;
+        }
     }
 
     @Override

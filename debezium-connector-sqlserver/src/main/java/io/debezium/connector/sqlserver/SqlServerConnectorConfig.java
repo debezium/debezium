@@ -501,6 +501,14 @@ public class SqlServerConnectorConfig extends HistorizedRelationalDatabaseConnec
             .withDescription("Specifies the maximum number of rows that should be read in one go from each table while streaming. "
                     + "The connector will read the table contents in multiple batches of this size. Defaults to 0 which means no limit.");
 
+    public static final Field STREAMING_CAPTURE_INSTANCE_PREFILTER = Field.create("streaming.capture.instance.prefilter.enabled")
+            .withDisplayName("Streaming capture instance prefilter")
+            .withType(Type.BOOLEAN)
+            .withDefault(false)
+            .withImportance(Importance.LOW)
+            .withValidation(Field::isBoolean)
+            .withDescription("Use the dbo.debezium_get_changed_capture_instances stored procedure to skip capture instances without changes in a streaming poll.");
+
     public static final Field CAPTURE_INSTANCE_INCLUDE_LIST = Field.createInternal("capture.instance.include.list")
             .withDisplayName("Include capture instances")
             .withType(Type.LIST)
@@ -531,7 +539,7 @@ public class SqlServerConnectorConfig extends HistorizedRelationalDatabaseConnec
             .group(Field.Group.CONNECTION, DATABASE_NAMES, HOSTNAME, PORT, USER, PASSWORD, QUERY_TIMEOUT_MS, INSTANCE)
             .group(Field.Group.CONNECTOR, BINARY_HANDLING_MODE, SCHEMA_NAME_ADJUSTMENT_MODE, DATA_QUERY_MODE, SOURCE_INFO_STRUCT_MAKER)
             .group(Field.Group.CONNECTOR_ADVANCED, MAX_TRANSACTIONS_PER_ITERATION, QUERY_FETCH_SIZE, STREAMING_FETCH_SIZE,
-                    CAPTURE_INSTANCE_INCLUDE_LIST, CAPTURE_INSTANCE_EXCLUDE_LIST)
+                    STREAMING_CAPTURE_INSTANCE_PREFILTER, CAPTURE_INSTANCE_INCLUDE_LIST, CAPTURE_INSTANCE_EXCLUDE_LIST)
             .group(Field.Group.CONNECTOR_SNAPSHOT, SNAPSHOT_MODE, SNAPSHOT_ISOLATION_MODE, INCREMENTAL_SNAPSHOT_OPTION_RECOMPILE, INCREMENTAL_SNAPSHOT_CHUNK_SIZE,
                     INCREMENTAL_SNAPSHOT_ALLOW_SCHEMA_CHANGES)
             .create();
@@ -800,5 +808,9 @@ public class SqlServerConnectorConfig extends HistorizedRelationalDatabaseConnec
 
     public int getStreamingFetchSize() {
         return streamingFetchSize;
+    }
+
+    public boolean isStreamingCaptureInstancePrefilterEnabled() {
+        return getConfig().getBoolean(STREAMING_CAPTURE_INSTANCE_PREFILTER);
     }
 }
