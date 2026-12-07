@@ -10,6 +10,7 @@ import static io.debezium.config.CommonConnectorConfig.DEFAULT_MAX_QUEUE_SIZE;
 import static io.debezium.config.CommonConnectorConfig.DEFAULT_POLL_DISPATCH_INTERVAL_MILLIS;
 import static java.util.Collections.emptyList;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -94,6 +95,7 @@ public class UnbufferedStreamingChangeEventSourceTest extends AbstractAsyncEngin
     private static final String TRANSACTION_ID_1 = "1234567890";
     private static final String ROW_ID = "AAAAAAAAAAAAAAAAAB";
     private static final int THREAD_ID = 1;
+    private static final String ORA_01368 = "ORA-01368: redo log file header mismatch";
 
     protected ChangeEventSourceContext context;
     protected EventDispatcher<OraclePartition, TableId> dispatcher;
@@ -162,6 +164,36 @@ public class UnbufferedStreamingChangeEventSourceTest extends AbstractAsyncEngin
             assertThat(getAccumulator(source).getTotalEvents()).isZero();
             Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(any(), any(), any());
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2813")
+    public void testMiningPassWhoseQueryFailsWithAChangedLogIsDiscardedAndReadAgain() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            final UnbufferedStreamingChangeEventSource spy = Mockito.spy(source);
+
+            spy.executeAndProcessQuery(failingStatement(new SQLException(ORA_01368, null, 1368)));
+
+            // The streaming loop ends the mining session and starts a new one for a pass that is incomplete
+            assertThat(spy.isMiningPassIncomplete()).isTrue();
+            Mockito.verify(spy, Mockito.times(1)).discardMiningPass();
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2813")
+    public void testMiningPassThatFailsWithAnotherErrorIsNotReadAgain() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            final SQLException error = new SQLException("ORA-01013: user requested cancel of current operation", null, 1013);
+            assertThatThrownBy(() -> source.executeAndProcessQuery(failingStatement(error))).isSameAs(error);
+        }
+    }
+
+    private static PreparedStatement failingStatement(SQLException error) throws SQLException {
+        final PreparedStatement statement = Mockito.mock(PreparedStatement.class);
+        Mockito.when(statement.executeQuery()).thenThrow(error);
+        return statement;
     }
 
     private LogMinerEventRow getUpdateLogMinerEventRow(long scn, long commitScn, String transactionId, boolean rollbackFlag) {
@@ -352,6 +384,24 @@ public class UnbufferedStreamingChangeEventSourceTest extends AbstractAsyncEngin
         public void processEvent(LogMinerEventRow event) throws SQLException, InterruptedException {
             // Necessary for mock purposes only
             super.processEvent(event);
+        }
+
+        @Override
+        public void executeAndProcessQuery(PreparedStatement statement) throws SQLException, InterruptedException {
+            // Necessary for mock purposes only
+            super.executeAndProcessQuery(statement);
+        }
+
+        @Override
+        public boolean isMiningPassIncomplete() {
+            // Necessary for assertions only
+            return super.isMiningPassIncomplete();
+        }
+
+        @Override
+        public void discardMiningPass() {
+            // Necessary for assertions only
+            super.discardMiningPass();
         }
     }
 }
