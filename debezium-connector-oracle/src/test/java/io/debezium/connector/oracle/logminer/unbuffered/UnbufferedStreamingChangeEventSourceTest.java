@@ -183,6 +183,16 @@ public class UnbufferedStreamingChangeEventSourceTest extends AbstractAsyncEngin
 
     @Test
     @FixFor("debezium/dbz#2813")
+    public void testMiningPassIsReadAgainWhenTheErrorIsOnlyInTheMessage() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            // No vendor code, as when the driver's exception was wrapped
+            source.executeAndProcessQuery(failingStatement(new SQLException(ORA_01368)));
+            assertThat(source.isMiningPassIncomplete()).isTrue();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2813")
     public void testMiningPassThatFailsWithAnotherErrorIsNotReadAgain() throws Exception {
         try (var source = getChangeEventSource(getConfig().build())) {
             final SQLException error = new SQLException("ORA-01013: user requested cancel of current operation", null, 1013);
