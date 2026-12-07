@@ -490,7 +490,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     /**
      * Called when advancing the result set fails, before the failure is handled: the mining pass is incomplete.
      * An adapter that stores what a pass reads drops it here, so that the same range can be read again without
-     * storing a row twice. The default does nothing, which is right for an adapter that dispatches as it reads.
+     * storing a row twice. An adapter that dispatches as it reads drops what it holds back for the events that follow.
+     * The default does nothing.
      */
     protected void discardMiningPass() {
     }
