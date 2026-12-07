@@ -148,7 +148,9 @@ public abstract class AbstractLogMinerTransactionCache implements LogMinerTransa
             removeTransaction(transaction);
         }
 
-        // The others were in progress when the pass started; a transaction the pass committed is gone already
+        // The others were in progress when the pass started; a transaction the pass committed is gone already.
+        // A transaction keeps its place in transactionsWithRollbacks even when its only rollback rows came from
+        // this pass: at worst its commit runs an undo pass that finds nothing, and the rows are usually read again
         transactions(stream -> stream.forEach(transaction -> {
             transactionEvents -= truncateTransactionEvents(transaction, transaction.getEventCountAtBatchStart());
             // The pass may have advanced the event keys without adding an event, so they rewind on their own
