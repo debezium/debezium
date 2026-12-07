@@ -715,6 +715,22 @@ public class OracleConnectorConfigTest {
         assertThat(config.validateAndRecord(fields, LOGGER::error)).isFalse();
     }
 
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void shouldFailValidationWhenLogMiningBufferGrowthMaxIsBelowTheMinimum() {
+        final List<Field> fields = List.of(OracleConnectorConfig.LOG_MINING_BUFFER_GROWTH_MAX);
+
+        Configuration config = logMinerConfig("logminer")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_GROWTH_MAX, OracleConnectorConfig.MIN_LOG_MINING_BUFFER_GROWTH_MAX - 1)
+                .build();
+        assertThat(config.validateAndRecord(fields, LOGGER::error)).isFalse();
+
+        config = logMinerConfig("logminer")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_GROWTH_MAX, OracleConnectorConfig.MIN_LOG_MINING_BUFFER_GROWTH_MAX)
+                .build();
+        assertThat(config.validateAndRecord(fields, LOGGER::error)).isTrue();
+    }
+
     private static Configuration.Builder logMinerConfig(String adapter) {
         return Configuration.create()
                 .with(CommonConnectorConfig.TOPIC_PREFIX, "myserver")
