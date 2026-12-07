@@ -74,6 +74,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
 
     public static final int DEFAULT_LOG_MINING_BUFFER_CHUNK_SIZE = 64 * 1024;
     public static final int DEFAULT_LOG_MINING_BUFFER_GROWTH_MAX = 64 * 1024;
+    public static final int MIN_LOG_MINING_BUFFER_GROWTH_MAX = 1024;
     public static final int DEFAULT_LOG_MINING_BUFFER_PROCESSED_TRANSACTIONS_MAX = 1_000_000;
 
     public static final Field PORT = RelationalDatabaseConnectorConfig.PORT
@@ -830,10 +831,12 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
             .withDefault(DEFAULT_LOG_MINING_BUFFER_GROWTH_MAX)
-            .withValidation(Field::isPositiveInteger)
+            .withValidation(Field.RangeValidator.atLeast(MIN_LOG_MINING_BUFFER_GROWTH_MAX))
             .withDescription("The most event slots by which the transaction buffer grows the per-event arrays of a " +
                     "transaction at a time. The arrays double until a step reaches this value and grow by this value from then " +
-                    "on, which bounds the unused slots of a large transaction. Every buffer type keeps these arrays on the heap.");
+                    "on, which bounds the unused slots of a large transaction. Every buffer type keeps these arrays on the heap. " +
+                    "The arrays are copied each time they grow, so a lower value copies the events of a large transaction more " +
+                    "often. The value must be at least " + MIN_LOG_MINING_BUFFER_GROWTH_MAX + ".");
 
     public static final Field LOG_MINING_BUFFER_REREAD_TRANSACTIONS = Field.create("log.mining.buffer.reread.transactions")
             .withDisplayName("Re-read buffered transactions")
