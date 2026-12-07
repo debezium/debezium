@@ -78,7 +78,7 @@ endif::product[]
 
 Java code::
 The Kafka Connect connector that reads the changes produced by the logical decoding output plug-in.
-The connector uses the PostgreSQL link:https://www.postgresql.org/docs/current/static/logicaldecoding-walsender.html[_streaming replication protocol_], by means of the PostgreSQL link:https://github.com/pgjdbc/pgjdbc[_JDBC driver_]
+The connector uses the PostgreSQL link:https://www.postgresql.org/docs/current/static/logicaldecoding-walsender.html[_streaming replication protocol_], by means of the PostgreSQL link:https://github.com/pgjdbc/pgjdbc[_JDBC driver_].
 The connector interprets the decoded replication event stream directly into change events.
 
 The connector produces a _change event_ for every row-level insert, update, and delete operation that was captured and sends change event records for each table in a separate Kafka topic.
@@ -2485,18 +2485,18 @@ Before running the {prodname} PostgreSQL connector, configure PostgreSQL to supp
 ifdef::product[]
 The {prodname} PostgreSQL connector requires the `pgoutput` logical replication plug-in.
 endif::product[]
-When the connector starts, it automatically creates the configured replication slot if the slot does not already exist.
 
 ifdef::community[]
 Decide which logical decoding plug-in you intend to use.
 If you plan *not* to use the native `pgoutput` logical replication stream support, then you must install the logical decoding plug-in into the PostgreSQL server.
 Afterward, configure a user with sufficient privileges to perform replication.
-When the connector starts, it automatically creates the configured replication slot if the slot does not already exist.
 
 If your database is hosted by a service such as link:https://www.heroku.com/postgres[Heroku Postgres] you might be unable to install the plug-in.
 If so, and if you are using PostgreSQL 10+, you can use the `pgoutput` decoder support to capture changes in your database.
 If that is not an option, you are unable to use {prodname} with your database.
 endif::community[]
+
+When the connector starts, it automatically creates the configured replication slot if the slot does not already exist.
 
 ifdef::product[]
 Details are in the following topics:
