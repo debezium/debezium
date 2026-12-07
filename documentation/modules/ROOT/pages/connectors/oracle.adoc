@@ -5217,6 +5217,8 @@ Use this value where space is plentiful or the stored data does not compress wel
 |The most event slots by which the transaction buffer grows the per-event arrays of a transaction at a time.
 The arrays double until a growth step reaches this value, and grow by this value from then on, which bounds the unused slots of a large transaction.
 Every buffer type keeps these arrays on the heap.
+The connector copies the arrays each time they grow, so a lower value copies the events of a large transaction more often.
+The value must be at least `1024`.
 
 ifdef::community[]
 |[[oracle-property-log-mining-buffer-infinispan-cache-global]]<<oracle-property-log-mining-buffer-infinispan-cache-global, `+log.mining.buffer.infinispan.cache.global+`>>
