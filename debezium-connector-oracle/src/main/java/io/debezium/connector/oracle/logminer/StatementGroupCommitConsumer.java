@@ -112,6 +112,26 @@ public class StatementGroupCommitConsumer implements AutoCloseable {
         dispatchEventIndex = 0;
     }
 
+    /**
+     * Drops the events that are cached and were not dispatched yet, without dispatching them. This is for when the
+     * rows they came from are read again, as after a mining pass that failed part-way: the events are then
+     * accepted a second time, and must not be completed from what the failed pass left behind.
+     * <p>
+     * The events that were dispatched stay counted. What is known about the row's LOB values is discarded, so a
+     * value written through an application's locator directly afterwards may be emitted as unavailable.
+     */
+    public void discard() {
+        if (pendingLocator != null) {
+            pendingLocator = null;
+            totalEvents--;
+        }
+        if (group != null) {
+            totalEvents -= group.events.size();
+            group = null;
+        }
+        rowLobLengths.clear();
+    }
+
     public void accept(LogMinerEvent event, String transactionId) throws InterruptedException {
         totalEvents++;
 
