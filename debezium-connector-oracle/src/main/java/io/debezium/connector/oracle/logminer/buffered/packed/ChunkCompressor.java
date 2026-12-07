@@ -5,6 +5,8 @@
  */
 package io.debezium.connector.oracle.logminer.buffered.packed;
 
+import java.nio.ByteBuffer;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -13,26 +15,42 @@ import org.slf4j.LoggerFactory;
  *
  * @author Chris Cranford
  */
-interface ChunkCompressor {
+public interface ChunkCompressor {
 
     Logger LOGGER = LoggerFactory.getLogger(ChunkCompressor.class);
 
     /**
-     * @param data the chunk's buffer
-     * @param length the number of bytes in use at the start of the buffer
-     * @return the compressed bytes, sized exactly
+     * The compressor that leaves a chunk as it is, without copying it.
      */
-    byte[] compress(byte[] data, int length);
+    ChunkCompressor NONE = new ChunkCompressor() {
+        @Override
+        public ByteBuffer compress(byte[] data, int length) {
+            return ByteBuffer.wrap(data, 0, length);
+        }
+
+        @Override
+        public byte[] decompress(byte[] compressed, int length) {
+            return compressed;
+        }
+    };
 
     /**
-     * @param compressed the bytes {@link #compress} returned
+     * @param data the chunk's buffer
+     * @param length the number of bytes in use at the start of the buffer
+     * @return a buffer over the array to store, which may be {@code data} itself, whose remaining bytes from
+     *         the start of the array are the ones to store
+     */
+    ByteBuffer compress(byte[] data, int length);
+
+    /**
+     * @param compressed an array that starts with the bytes {@link #compress} returned
      * @param length the number of bytes before compression
-     * @return the restored bytes, sized exactly {@code length}
+     * @return an array that starts with the {@code length} restored bytes
      */
     byte[] decompress(byte[] compressed, int length);
 
     /**
-     * The LZ4 compressor, which Kafka clients bring along, or {@code null} with a warning when it cannot be
+     * The LZ4 compressor, which Kafka clients bring along, or {@link #NONE} with a warning when it cannot be
      * loaded, for example when its classes are not on the classpath, in which case chunks stay uncompressed.
      */
     static ChunkCompressor lz4() {
@@ -41,7 +59,7 @@ interface ChunkCompressor {
         }
         catch (LinkageError | RuntimeException e) {
             LOGGER.warn("LZ4 cannot be loaded; the transaction buffer stores its payload chunks uncompressed.", e);
-            return null;
+            return NONE;
         }
     }
 }

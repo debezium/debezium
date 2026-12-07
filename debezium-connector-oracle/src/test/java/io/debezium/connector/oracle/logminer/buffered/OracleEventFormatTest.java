@@ -14,6 +14,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import io.debezium.connector.oracle.Scn;
+import io.debezium.connector.oracle.logminer.buffered.packed.ChunkCompressor;
 import io.debezium.connector.oracle.logminer.buffered.packed.HeapChunkStore;
 import io.debezium.connector.oracle.logminer.buffered.packed.PackedTransactionCache;
 import io.debezium.connector.oracle.logminer.buffered.packed.TableDictionary;
@@ -42,7 +43,7 @@ public class OracleEventFormatTest {
     private final TableDictionary tables = new TableDictionary();
     private final OraclePayloadCodec codec = new OraclePayloadCodec();
     private final PackedTransactionCache<LogMinerRedoEvent, OracleEventFormat> cache = new PackedTransactionCache<>(new HeapChunkStore(), SMALL_CHUNK,
-            GROWTH_MAX, true);
+            GROWTH_MAX, ChunkCompressor.lz4());
 
     @Test
     @FixFor("debezium/dbz#2935")

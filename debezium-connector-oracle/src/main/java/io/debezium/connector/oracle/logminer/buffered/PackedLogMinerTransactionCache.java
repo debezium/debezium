@@ -13,6 +13,7 @@ import java.util.function.Function;
 import java.util.function.IntPredicate;
 import java.util.stream.Stream;
 
+import io.debezium.connector.oracle.OracleConnectorConfig.LogMiningBufferCompression;
 import io.debezium.connector.oracle.logminer.buffered.packed.ChunkStore;
 import io.debezium.connector.oracle.logminer.buffered.packed.PackedTransactionCache;
 import io.debezium.connector.oracle.logminer.buffered.packed.TableDictionary;
@@ -44,12 +45,12 @@ public class PackedLogMinerTransactionCache extends AbstractLogMinerTransactionC
      * @param store the store that keeps the sealed payload chunks
      * @param chunkSize the capacity of a payload chunk in bytes
      * @param growthMax the most positions a transaction's per-event arrays grow by at a time
-     * @param compression whether a payload chunk is compressed when it is sealed
+     * @param compression how a payload chunk is compressed when it is sealed
      * @param processedTransactionsMax the most recently processed transactions to remember, {@code 0} for no cap
      */
-    public PackedLogMinerTransactionCache(ChunkStore store, int chunkSize, int growthMax, boolean compression, int processedTransactionsMax) {
+    public PackedLogMinerTransactionCache(ChunkStore store, int chunkSize, int growthMax, LogMiningBufferCompression compression, int processedTransactionsMax) {
         super(processedTransactionsMax);
-        this.events = new PackedTransactionCache<>(store, chunkSize, growthMax, compression);
+        this.events = new PackedTransactionCache<>(store, chunkSize, growthMax, compression.compressor());
     }
 
     @Override

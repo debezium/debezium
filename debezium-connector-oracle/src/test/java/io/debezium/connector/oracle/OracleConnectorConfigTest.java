@@ -685,6 +685,36 @@ public class OracleConnectorConfigTest {
         assertThat(logInterceptor.containsWarnMessage("schema changes cache has been removed")).isFalse();
     }
 
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void shouldCompressTheLogMiningBufferWithLz4ByDefault() {
+        final OracleConnectorConfig connectorConfig = new OracleConnectorConfig(logMinerConfig("logminer").build());
+        assertThat(connectorConfig.getLogMiningBufferCompression()).isEqualTo(OracleConnectorConfig.LogMiningBufferCompression.LZ4);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void shouldUseConfiguredLogMiningBufferCompression() {
+        final Configuration config = logMinerConfig("logminer")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_COMPRESSION, "none")
+                .build();
+
+        final List<Field> fields = List.of(OracleConnectorConfig.LOG_MINING_BUFFER_COMPRESSION);
+        assertThat(config.validateAndRecord(fields, LOGGER::error)).isTrue();
+        assertThat(new OracleConnectorConfig(config).getLogMiningBufferCompression()).isEqualTo(OracleConnectorConfig.LogMiningBufferCompression.NONE);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2935")
+    public void shouldFailValidationWhenLogMiningBufferCompressionIsNotKnown() {
+        final Configuration config = logMinerConfig("logminer")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_COMPRESSION, "true")
+                .build();
+
+        final List<Field> fields = List.of(OracleConnectorConfig.LOG_MINING_BUFFER_COMPRESSION);
+        assertThat(config.validateAndRecord(fields, LOGGER::error)).isFalse();
+    }
+
     private static Configuration.Builder logMinerConfig(String adapter) {
         return Configuration.create()
                 .with(CommonConnectorConfig.TOPIC_PREFIX, "myserver")
