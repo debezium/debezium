@@ -38,8 +38,17 @@ import io.debezium.relational.RelationalDatabaseConnectorConfig;
  * <p>
  * Each test inserts rows into a table, starts a connector with {@code snapshot.retry.max > 0},
  * and terminates the snapshot backend mid-read via {@code pg_terminate_backend}. The connector
- * must recover and complete the snapshot with every row captured exactly once and the correct
- * FIRST / LAST snapshot markers.
+ * must recover and complete the snapshot with every row captured exactly once, the correct
+ * FIRST / LAST snapshot markers exactly once each, and the original row values (not the
+ * concurrent updates applied between the first attempt and the kill) under the pinned
+ * MVCC snapshot. The latter assertion verifies that {@code connectionPoolConnectionCreated}
+ * is actually invoked on retry: without pin re-application the retried attempt reads under
+ * a fresh snapshot and would see the mutated values.
+ * <p>
+ * The replication slot is created by the connector (not preempted in the test fixture) so
+ * that {@code slotCreatedInfo} is populated and the exported-snapshot pin branch of
+ * {@link PostgresSnapshotChangeEventSource#connectionPoolConnectionCreated} is actually
+ * exercised when the connection is re-pinned after the retry.
  */
 public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
 
@@ -52,6 +61,8 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
     private static final int QUEUE_SIZE = 100;
     private static final int FETCH_SIZE = 50;
     private static final long KILL_TIMEOUT_SECONDS = 60;
+    private static final String ORIGINAL_PREFIX = "row-";
+    private static final String MUTATED_PREFIX = "mutated-";
 
     private PostgresConnection connection;
 
@@ -61,7 +72,10 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
         TestHelper.dropDefaultReplicationSlot();
         TestHelper.dropPublication();
 
-        TestHelper.createDefaultReplicationSlot();
+        // The replication slot is intentionally NOT created in the fixture: when a pre-existing
+        // slot is found, PostgresConnectorTask#tryToCreateSlot leaves slotCreatedInfo null and
+        // connectionPoolConnectionCreated returns early without SET TRANSACTION SNAPSHOT, so the
+        // pin re-application path would not be exercised by the retry.
         TestHelper.createPublicationForAllTables();
         initializeConnectorTestFramework();
 
@@ -143,6 +157,17 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
                     .as("backend was terminated during snapshot")
                     .isTrue();
 
+            // After the kill, before the retried attempt reads from the (new) snapshot, mutate every row
+            // and commit. A correctly pinned retry imports the same exported snapshot as the first attempt
+            // and still sees ORIGINAL_PREFIX; a broken retry runs under a fresh MVCC snapshot and sees
+            // MUTATED_PREFIX. The connector-side replication slot is drained after the snapshot completes,
+            // so these updates do not appear as change events within this test's consumption budget.
+            try (PostgresConnection mutator = TestHelper.create()) {
+                mutator.execute("UPDATE " + QUALIFIED_TABLE_NAME
+                        + " SET data = '" + MUTATED_PREFIX + "' || id");
+                mutator.commit();
+            }
+
             final SourceRecords allRecords = consumeRecordsByTopic(ROW_COUNT);
             final List<SourceRecord> tableRecords = allRecords.recordsForTopic(
                     TestHelper.topicName(QUALIFIED_TABLE_NAME));
@@ -162,8 +187,13 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
                         .isTrue();
             }
 
-            // FIRST and LAST snapshot markers
-            assertFirstAndLastMarkers(tableRecords);
+            // Exactly one FIRST and exactly one LAST marker across all records
+            assertExactlyOneFirstAndLastMarker(tableRecords);
+
+            // Every row's data value is the original value, not the concurrent update. This asserts that
+            // the retry imported the same exported snapshot as the first attempt (consistent read view)
+            // rather than running under a fresh MVCC snapshot that would have seen the mutated rows.
+            assertAllDataValuesAreOriginal(tableRecords);
         }
         finally {
             stopKiller.set(true);
@@ -180,7 +210,7 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
                 .prepareStatement("INSERT INTO " + QUALIFIED_TABLE_NAME + " VALUES (?, ?)")) {
             for (int i = 1; i <= ROW_COUNT; i++) {
                 ps.setInt(1, i);
-                ps.setString(2, "row-" + i);
+                ps.setString(2, ORIGINAL_PREFIX + i);
                 ps.addBatch();
                 if (i % 500 == 0) {
                     ps.executeBatch();
@@ -218,23 +248,48 @@ public class SnapshotRetryIT extends AbstractAsyncEngineConnectorTest {
         }
     }
 
-    private void assertFirstAndLastMarkers(List<SourceRecord> records) {
+    /**
+     * Asserts that exactly one record is tagged FIRST (or FIRST_IN_DATA_COLLECTION) and exactly
+     * one is tagged LAST (or LAST_IN_DATA_COLLECTION). Counting both across the full stream
+     * detects a retry that re-emits a FIRST/LAST pair, which a two-endpoint check would miss.
+     */
+    private void assertExactlyOneFirstAndLastMarker(List<SourceRecord> records) {
         assertThat(records).isNotEmpty();
 
-        // The first record should carry a FIRST or FIRST_IN_DATA_COLLECTION marker.
-        SourceRecord first = records.get(0);
-        Struct firstSource = ((Struct) first.value()).getStruct(Envelope.FieldName.SOURCE);
-        String firstSnapshot = firstSource.getString("snapshot");
-        assertThat(firstSnapshot)
-                .as("first record snapshot marker")
-                .isIn("first", "first_in_data_collection");
+        int firstCount = 0;
+        int lastCount = 0;
+        for (SourceRecord record : records) {
+            Struct source = ((Struct) record.value()).getStruct(Envelope.FieldName.SOURCE);
+            String marker = source.getString("snapshot");
+            if ("first".equals(marker) || "first_in_data_collection".equals(marker)) {
+                firstCount++;
+            }
+            if ("last".equals(marker) || "last_in_data_collection".equals(marker)) {
+                lastCount++;
+            }
+        }
 
-        // The last record should carry a LAST or LAST_IN_DATA_COLLECTION marker.
-        SourceRecord last = records.get(records.size() - 1);
-        Struct lastSource = ((Struct) last.value()).getStruct(Envelope.FieldName.SOURCE);
-        String lastSnapshot = lastSource.getString("snapshot");
-        assertThat(lastSnapshot)
-                .as("last record snapshot marker")
-                .isIn("last", "last_in_data_collection");
+        assertThat(firstCount).as("exactly one FIRST snapshot marker").isEqualTo(1);
+        assertThat(lastCount).as("exactly one LAST snapshot marker").isEqualTo(1);
+    }
+
+    /**
+     * Asserts that every record's {@code data} column carries the original pre-mutation value.
+     * A retry that did not re-apply the exported-snapshot pin runs under a fresh MVCC snapshot
+     * and would see the concurrent UPDATE applied between the kill and the consumption; a
+     * correctly pinned retry imports the same snapshot as the first attempt and sees the
+     * original values.
+     */
+    private void assertAllDataValuesAreOriginal(List<SourceRecord> records) {
+        for (SourceRecord record : records) {
+            Struct value = (Struct) record.value();
+            Struct after = value.getStruct(Envelope.FieldName.AFTER);
+            Struct key = (Struct) record.key();
+            int id = key.getInt32("id");
+            String data = after.getString("data");
+            assertThat(data)
+                    .as("data for id=%d should be the pinned snapshot value, not the concurrent update", id)
+                    .isEqualTo(ORIGINAL_PREFIX + id);
+        }
     }
 }
