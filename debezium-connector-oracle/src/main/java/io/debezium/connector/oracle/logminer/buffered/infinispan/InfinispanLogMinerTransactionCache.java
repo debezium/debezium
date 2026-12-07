@@ -6,8 +6,10 @@
 package io.debezium.connector.oracle.logminer.buffered.infinispan;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -15,9 +17,11 @@ import java.util.stream.Stream;
 
 import org.infinispan.commons.api.BasicCache;
 
+import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.buffered.AbstractLogMinerTransactionCache;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
 import io.debezium.connector.oracle.logminer.events.RollbackToSavepointEvent;
+import io.debezium.connector.oracle.logminer.events.TruncateEvent;
 
 /**
  * A concrete implementation of {@link AbstractLogMinerTransactionCache} for Infinispan.
@@ -139,7 +143,7 @@ public class InfinispanLogMinerTransactionCache extends AbstractLogMinerTransact
     public void removeTransactionEvents(InfinispanTransaction transaction) {
         final var events = eventIdsByTransactionId.remove(transaction.getTransactionId());
         if (events != null) {
-            events.descendingSet().stream().map(transaction::getEventId).forEach(eventCache::remove);
+            events.descendingSet().stream().map(eventId -> getEventKey(transaction, eventId)).forEach(eventCache::remove);
             transactionEvents -= events.size();
         }
     }
@@ -173,6 +177,47 @@ public class InfinispanLogMinerTransactionCache extends AbstractLogMinerTransact
     public void resetTransactionToStart(InfinispanTransaction transaction) {
         super.resetTransactionToStart(transaction);
         syncTransaction(transaction);
+    }
+
+    @Override
+    public void resetTransactionEventsFromScn(InfinispanTransaction transaction, Scn fromScn) {
+        removeLastEnqueuedEvent(transaction.getTransactionId());
+        final TreeSet<Integer> eventIds = eventIdsByTransactionId.get(transaction.getTransactionId());
+        if (eventIds == null || eventIds.isEmpty()) {
+            if (transaction.getStartScn().compareTo(fromScn) >= 0) {
+                resetTransactionToStart(transaction);
+            }
+            return;
+        }
+
+        boolean hasRetainedEvents = false;
+        final Set<String> keysToRemove = new HashSet<>();
+        final Iterator<Integer> iterator = eventIds.iterator();
+        while (iterator.hasNext()) {
+            final int eventId = iterator.next();
+            final String eventKey = getEventKey(transaction, eventId);
+            final LogMinerEvent event = eventCache.get(eventKey);
+            if (event != null && !(event instanceof TruncateEvent) && event.getScn().compareTo(fromScn) >= 0) {
+                keysToRemove.add(eventKey);
+                iterator.remove();
+                transactionEvents--;
+            }
+            else {
+                hasRetainedEvents = true;
+            }
+        }
+
+        for (String key : keysToRemove) {
+            eventCache.remove(key);
+        }
+
+        if (!hasRetainedEvents && transaction.getStartScn().compareTo(fromScn) >= 0) {
+            resetTransactionToStart(transaction);
+        }
+    }
+
+    private static String getEventKey(InfinispanTransaction transaction, int eventId) {
+        return transaction.getTransactionId() + "-" + eventId;
     }
 
     @Override

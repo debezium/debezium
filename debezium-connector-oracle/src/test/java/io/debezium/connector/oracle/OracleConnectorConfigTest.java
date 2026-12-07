@@ -657,4 +657,52 @@ public class OracleConnectorConfigTest {
                 .with(CommonConnectorConfig.TOPIC_PREFIX, "myserver")
                 .with(OracleConnectorConfig.CONNECTOR_ADAPTER, adapter);
     }
+
+    @Test
+    public void shouldDefaultDeferredTransactionCachePinToFalse() {
+        final Configuration config = Configuration.create()
+                .with(CommonConnectorConfig.TOPIC_PREFIX, "myserver")
+                .build();
+        final OracleConnectorConfig connectorConfig = new OracleConnectorConfig(config);
+        assertThat(connectorConfig.isDeferredLogMinerTransactionCachePinEnabled()).isFalse();
+    }
+
+    @Test
+    public void shouldEnableDeferredTransactionCachePinWithDeferredStart() {
+        final Configuration config = Configuration.create()
+                .with(CommonConnectorConfig.TOPIC_PREFIX, "myserver")
+                .with(OracleConnectorConfig.CONNECTOR_ADAPTER, "logminer")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, OracleConnectorConfig.LogMiningBufferType.MEMORY)
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, true)
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_CACHE_PIN, true)
+                .build();
+        final OracleConnectorConfig connectorConfig = new OracleConnectorConfig(config);
+        assertThat(connectorConfig.isDeferredLogMinerTransactionCachePinEnabled()).isTrue();
+    }
+
+    @Test
+    public void shouldDisableDeferredTransactionCachePinWithUnbufferedAdapter() {
+        final Configuration config = Configuration.create()
+                .with(CommonConnectorConfig.TOPIC_PREFIX, "myserver")
+                .with(OracleConnectorConfig.CONNECTOR_ADAPTER, "logminer_unbuffered")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, true)
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_CACHE_PIN, true)
+                .build();
+        final OracleConnectorConfig connectorConfig = new OracleConnectorConfig(config);
+        assertThat(connectorConfig.isDeferredLogMinerTransactionCachePinEnabled()).isFalse();
+    }
+
+    @Test
+    public void shouldDisableDeferredTransactionCachePinWhenDeferredStartDisabled() {
+        final List<Field> fields = List.of(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_CACHE_PIN);
+        final Configuration config = Configuration.create()
+                .with(CommonConnectorConfig.TOPIC_PREFIX, "myserver")
+                .with(OracleConnectorConfig.CONNECTOR_ADAPTER, "logminer")
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, false)
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_CACHE_PIN, true)
+                .build();
+        assertThat(config.validateAndRecord(fields, LOGGER::error)).isTrue();
+        final OracleConnectorConfig connectorConfig = new OracleConnectorConfig(config);
+        assertThat(connectorConfig.isDeferredLogMinerTransactionCachePinEnabled()).isFalse();
+    }
 }

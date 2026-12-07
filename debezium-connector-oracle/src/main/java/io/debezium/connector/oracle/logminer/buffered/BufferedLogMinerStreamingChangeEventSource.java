@@ -91,6 +91,12 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     private Scn lastLoggedWindowAdvanceScn = Scn.NULL;
 
     private final Map<String, DeferredTransaction> deferredTransactions = new HashMap<>();
+    private final Map<String, Scn> deferredProcessedTransactions = new HashMap<>();
+    private final Map<String, Scn> unhealedTransactions = new HashMap<>();
+
+    private boolean abortCurrentBatch = false;
+    private boolean healingPassInProgress = false;
+    private Scn maxReadScn = Scn.NULL;
 
     /**
      * Lightweight metadata record for a deferred transaction that has not yet emitted any DML events.
@@ -296,6 +302,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     @VisibleForTesting
     protected ProcessResult process(Scn startScn, Scn endScn) throws SQLException, InterruptedException {
         getBatchMetrics().reset();
+        abortCurrentBatch = false;
 
         try (PreparedStatement statement = createQueryStatement()) {
             LOGGER.debug("Fetching results for SCN [{}, {}]", startScn, endScn);
@@ -307,7 +314,12 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
             getMetrics().setLastMiningFetchRange(startScn, endScn);
 
-            executeAndProcessQuery(statement);
+            try {
+                executeAndProcessQuery(statement);
+            }
+            finally {
+                healingPassInProgress = false;
+            }
 
             logPendingTransactions();
 
@@ -338,6 +350,116 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         return getProcessedTransactionsCache().containsKey(transactionId);
     }
 
+    private boolean isDeferredTransactionRecentlyProcessed(String transactionId) {
+        return getConfig().isDeferredLogMinerTransactionCachePinEnabled()
+                && !Strings.isNullOrEmpty(transactionId)
+                && deferredProcessedTransactions.containsKey(transactionId);
+    }
+
+    private void recordDeferredProcessedTransaction(String transactionId, Scn eventScn) {
+        if (getConfig().isDeferredLogMinerTransactionCachePinEnabled()
+                && !Strings.isNullOrEmpty(transactionId)
+                && !transactionId.endsWith(NO_SEQUENCE_TRX_ID_SUFFIX)
+                && eventScn != null
+                && !eventScn.isNull()) {
+            deferredProcessedTransactions.put(transactionId, eventScn);
+        }
+    }
+
+    private void pruneDeferredProcessedTransactions(Scn minCacheScn, Scn oldestDeferredScn, Scn readStartScn) {
+        if (!getConfig().isDeferredLogMinerTransactionCachePinEnabled()) {
+            deferredProcessedTransactions.clear();
+            return;
+        }
+
+        final Scn replayFloorScn = getDeferredReplayFloorScn(minCacheScn, oldestDeferredScn, readStartScn);
+        if (replayFloorScn.isNull()) {
+            deferredProcessedTransactions.clear();
+            return;
+        }
+
+        deferredProcessedTransactions.entrySet().removeIf(entry -> entry.getValue().compareTo(replayFloorScn) < 0);
+    }
+
+    private Scn getDeferredReplayFloorScn(Scn minCacheScn, Scn oldestDeferredScn, Scn readStartScn) {
+        Scn replayFloorScn = Scn.NULL;
+
+        if (!oldestDeferredScn.isNull()) {
+            replayFloorScn = oldestDeferredScn;
+            if (!minCacheScn.isNull() && minCacheScn.compareTo(replayFloorScn) < 0) {
+                replayFloorScn = minCacheScn;
+            }
+        }
+
+        if (!readStartScn.isNull() && !maxReadScn.isNull() && readStartScn.compareTo(maxReadScn) < 0) {
+            final Scn activeReplayScn = readStartScn.add(Scn.ONE);
+            if (replayFloorScn.isNull() || activeReplayScn.compareTo(replayFloorScn) < 0) {
+                replayFloorScn = activeReplayScn;
+            }
+        }
+
+        final Scn pendingHealingStartScn = getPendingHealingStartScn();
+        if (!pendingHealingStartScn.isNull() && (replayFloorScn.isNull() || pendingHealingStartScn.compareTo(replayFloorScn) < 0)) {
+            replayFloorScn = pendingHealingStartScn;
+        }
+
+        return replayFloorScn;
+    }
+
+    private Scn getPendingHealingStartScn() {
+        return unhealedTransactions.values().stream()
+                .min(Scn::compareTo)
+                .orElse(Scn.NULL);
+    }
+
+    private void scheduleHealingIfRequired(DeferredTransaction deferred) {
+        if (!getConfig().isDeferredLogMinerTransactionCachePinEnabled()) {
+            return;
+        }
+        final Scn currentSessionStartScn = getLogMinerContext().getCurrentSessionStartScn();
+        if (!currentSessionStartScn.isNull() && deferred.startScn().compareTo(currentSessionStartScn) <= 0) {
+            LOGGER.debug("Scheduling healing pass for transaction {} (startScn={} <= sessionStartScn={})",
+                    deferred.transactionId(), deferred.startScn(), currentSessionStartScn);
+            unhealedTransactions.put(deferred.transactionId(), deferred.startScn());
+            abortCurrentBatch = true;
+        }
+    }
+
+    private boolean promoteDeferredTransactionForHealingIfNeeded(LogMinerEventRow event) {
+        if (!getConfig().isDeferredLogMinerTransactionCachePinEnabled()) {
+            return false;
+        }
+        final String transactionId = event.getTransactionId();
+        if (Strings.isNullOrEmpty(transactionId) || event.getTableId() == null) {
+            return false;
+        }
+        final DeferredTransaction deferred = deferredTransactions.get(transactionId);
+        if (deferred == null) {
+            return false;
+        }
+        final Scn currentSessionStartScn = getLogMinerContext().getCurrentSessionStartScn();
+        if (currentSessionStartScn.isNull() || deferred.startScn().compareTo(currentSessionStartScn) > 0) {
+            return false;
+        }
+        deferredTransactions.remove(transactionId);
+        LOGGER.trace("Promoting deferred transaction {} to the transaction cache for healing on {} event.",
+                transactionId, event.getEventType());
+        final Transaction transaction = createTransaction(deferred);
+        getTransactionCache().addTransaction(transaction);
+        getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());
+        scheduleHealingIfRequired(deferred);
+        return true;
+    }
+
+    private void resetCachedTransactionsForHealing(Scn fromScn) {
+        final List<Transaction> cachedTransactions = getTransactionCache()
+                .streamTransactionsAndReturn(stream -> stream.toList());
+        for (Transaction cachedTransaction : cachedTransactions) {
+            getTransactionCache().resetTransactionEventsFromScn(cachedTransaction, fromScn);
+        }
+        getMetrics().setBufferedEventCount(getTransactionCache().getTransactionEvents());
+    }
+
     private boolean hasSchemaChangeBeenSeen(LogMinerEventRow event) {
         return getSchemaChangesCache().containsKey(event.getScn().toString());
     }
@@ -355,6 +477,42 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                         ResultSet.HOLD_CURSORS_OVER_COMMIT);
         statement.setQueryTimeout((int) getStreamingConnection().config().getQueryTimeout().toSeconds());
         return statement;
+    }
+
+    @Override
+    protected boolean shouldAbortCurrentBatch() {
+        return abortCurrentBatch;
+    }
+
+    @Override
+    protected boolean shouldSkipDataChangeEvent(LogMinerEventRow event) {
+        if (isDeferredTransactionRecentlyProcessed(event.getTransactionId())) {
+            LOGGER.debug("Transaction {} was already terminal in deferred replay guard, data event skipped.",
+                    event.getTransactionId());
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    protected void notifyEventProcessingFailure(LogMinerEventRow event, RuntimeException cause) {
+        if (promoteDeferredTransactionForHealingIfNeeded(event)) {
+            return;
+        }
+        super.notifyEventProcessingFailure(event, cause);
+    }
+
+    @Override
+    protected void handleUnsupportedEvent(LogMinerEventRow event) {
+        if (isDeferredTransactionRecentlyProcessed(event.getTransactionId())) {
+            LOGGER.debug("Transaction {} was already terminal in deferred replay guard, unsupported event skipped.",
+                    event.getTransactionId());
+            return;
+        }
+        if (!Strings.isNullOrEmpty(event.getTableName()) && promoteDeferredTransactionForHealingIfNeeded(event)) {
+            return;
+        }
+        super.handleUnsupportedEvent(event);
     }
 
     @Override
@@ -399,6 +557,9 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
     @Override
     protected void handleInternalEvent(LogMinerEventRow event) throws InterruptedException {
+        if (isDeferredTransactionRecentlyProcessed(event.getTransactionId())) {
+            return;
+        }
         final LogMinerEvent lastEvent = getTransactionCache().removeLastEnqueuedEvent(event.getTransactionId());
         if (lastEvent == null) {
             return;
@@ -428,13 +589,29 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     @Override
     protected void handleStartEvent(LogMinerEventRow event) {
         final String transactionId = event.getTransactionId();
+        if (isDeferredTransactionRecentlyProcessed(transactionId)) {
+            LOGGER.debug("Transaction {} was already terminal in deferred replay guard, START skipped.", transactionId);
+            return;
+        }
+
         if (!isRecentlyProcessed(transactionId)) {
             if (getConfig().isDeferredLogMinerTransactionStartBehaviorEnabled() && !Strings.isNullOrEmpty(transactionId)) {
                 final Transaction transaction = getTransactionCache().getTransaction(transactionId);
                 if (transaction != null) {
-                    // The transaction was promoted and its rows are being re-read
-                    LOGGER.trace("Transaction {} is not yet committed and START event detected.", transactionId);
-                    getTransactionCache().resetTransactionToStart(transaction);
+                    if (getConfig().isDeferredLogMinerTransactionCachePinEnabled()
+                            && (healingPassInProgress || !unhealedTransactions.isEmpty())) {
+                        // If the transaction is already in the cache during a healing pass, reset its events
+                        // so re-fetched DML replaces the unhealed events cleanly.
+                        LOGGER.debug("Transaction {} already in cache, START re-mined, resetting events.", transactionId);
+                        getTransactionCache().resetTransactionEventsToStart(transaction);
+                        getMetrics().setBufferedEventCount(getTransactionCache().getTransactionEvents());
+                        unhealedTransactions.remove(transactionId);
+                    }
+                    else {
+                        // The transaction was promoted and its rows are being re-read
+                        LOGGER.trace("Transaction {} is not yet committed and START event detected.", transactionId);
+                        getTransactionCache().resetTransactionToStart(transaction);
+                    }
                     return;
                 }
                 deferredTransactions.computeIfAbsent(transactionId, id -> {
@@ -460,6 +637,17 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     @Override
     protected void handleCommitEvent(LogMinerEventRow row) throws InterruptedException {
         final String transactionId = row.getTransactionId();
+        if (isDeferredTransactionRecentlyProcessed(transactionId)) {
+            LOGGER.debug("\tTransaction is already terminal in deferred replay guard, commit skipped.");
+            return;
+        }
+
+        if (unhealedTransactions.containsKey(transactionId)) {
+            LOGGER.debug("\tDeferring commit for unhealed transaction {} at SCN {} until healing pass completes.",
+                    transactionId, row.getScn());
+            return;
+        }
+
         if (isRecentlyProcessed(transactionId)) {
             LOGGER.debug("\tTransaction is already committed, skipped.");
             return;
@@ -483,7 +671,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                 // expires. Removal is safe because deferred entries hold no events. Cached
                 // transactions are intentionally not resolved by prefix here, since committing a
                 // guessed transaction would emit its events.
-                removedDeferredTransaction = removeDeferredTransactionsByPrefix(transactionId, "commit");
+                removedDeferredTransaction = removeDeferredTransactionsByPrefix(transactionId, "commit", row.getScn());
             }
 
             if (!getOffsetContext().getCommitScn().hasEventScnBeenHandled(row)) {
@@ -661,6 +849,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             getMetrics().setBufferedEventCount(getTransactionCache().getTransactionEvents());
         }
         else if (removedDeferredTransaction) {
+            recordDeferredProcessedTransaction(transactionId, commitScn);
             getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());
             getMetrics().setBufferedEventCount(getTransactionCache().getTransactionEvents());
         }
@@ -671,6 +860,11 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     @Override
     protected void handleRollbackEvent(LogMinerEventRow event) {
         final String transactionId = event.getTransactionId();
+        if (isDeferredTransactionRecentlyProcessed(transactionId)) {
+            LOGGER.debug("Transaction {} was already terminal in deferred replay guard, rollback skipped.", transactionId);
+            return;
+        }
+
         if (getTransactionCache().containsTransaction(transactionId)) {
             LOGGER.debug("Transaction {} was rolled back.", transactionId);
             finalizeTransaction(transactionId, event.getScn(), true);
@@ -679,6 +873,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         }
         else if (removeDeferredTransaction(transactionId)) {
             LOGGER.debug("Transaction {} was in deferred state, removed on rollback.", transactionId);
+            recordDeferredProcessedTransaction(transactionId, event.getScn());
         }
         else {
             LOGGER.debug("Transaction {} not found in cache, no events to rollback.", transactionId);
@@ -717,6 +912,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
                     if (matched.deferred()) {
                         removeDeferredTransaction(matched.transactionId());
+                        recordDeferredProcessedTransaction(matched.transactionId(), event.getScn());
                     }
                     else {
                         finalizeTransaction(matched.transactionId(), event.getScn(), true);
@@ -732,6 +928,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                     // candidates are intentionally left untouched because they may carry events.
                     for (MatchedTransaction candidate : matchingTransactions) {
                         if (candidate != matched && candidate.deferred() && removeDeferredTransaction(candidate.transactionId())) {
+                            recordDeferredProcessedTransaction(candidate.transactionId(), event.getScn());
                             LOGGER.warn("Removed stale deferred transaction '{}' (startScn={}, changeTime={}) whose undo " +
                                     "slot was reused; its terminal event was never matched.",
                                     candidate.transactionId(),
@@ -772,13 +969,14 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         return !Strings.isNullOrEmpty(transactionId) && deferredTransactions.remove(transactionId) != null;
     }
 
-    private boolean removeDeferredTransactionsByPrefix(String partialTransactionId, String terminalEventName) {
+    private boolean removeDeferredTransactionsByPrefix(String partialTransactionId, String terminalEventName, Scn eventScn) {
         final String prefix = partialTransactionId.substring(0, ORACLE_TRANSACTION_ID_PREFIX_LENGTH);
         final List<DeferredTransaction> matches = deferredTransactions.values().stream()
                 .filter(t -> t.transactionId().startsWith(prefix))
                 .toList();
         for (DeferredTransaction match : matches) {
             deferredTransactions.remove(match.transactionId());
+            recordDeferredProcessedTransaction(match.transactionId(), eventScn);
             LOGGER.warn("Matched partial transaction '{}' {} to deferred transaction '{}' (startScn={}, changeTime={}); " +
                     "removed the deferred entry.",
                     partialTransactionId,
@@ -834,7 +1032,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             LOGGER.debug("Schema change advanced offset commit SCN to {} for thread {}", event.getScn(), event.getThread());
             getOffsetContext().getCommitScn().recordCheckpoint(event);
 
-            if (getConfig().isLobEnabled()) {
+            if (getConfig().isLobEnabled() || getConfig().isDeferredLogMinerTransactionCachePinEnabled()) {
                 getSchemaChangesCache().put(event.getScn().toString(), event.getTableId().identifier());
             }
 
@@ -864,13 +1062,22 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         // done by Oracle, we should automatically discard the transaction from the buffer to avoid the low
         // watermark from advancing safely.
         final String transactionId = event.getTransactionId();
+        if (isDeferredTransactionRecentlyProcessed(transactionId)) {
+            return;
+        }
         final Transaction transaction = getTransactionCache().getTransaction(transactionId);
         if (transaction != null) {
             LOGGER.debug("Skipping GoldenGate replication marker for transaction {} with SCN {}", transactionId, event.getScn());
             getTransactionCache().removeLastEnqueuedEvent(transaction.getTransactionId());
             getTransactionCache().removeTransactionEvents(transaction);
             getTransactionCache().removeTransaction(transaction);
+            recordDeferredProcessedTransaction(transactionId, event.getScn());
         }
+        else if (removeDeferredTransaction(transactionId)) {
+            LOGGER.debug("Skipping GoldenGate replication marker for deferred transaction {} with SCN {}", transactionId, event.getScn());
+            recordDeferredProcessedTransaction(transactionId, event.getScn());
+        }
+        unhealedTransactions.remove(transactionId);
         // It should not exist in this cache, but in case.
         getTransactionCache().removeAbandonedTransaction(transactionId);
     }
@@ -895,8 +1102,10 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
      * @throws InterruptedException if the thread is interrupted
      */
     private ProcessResult calculateNewStartScn(Scn startScn, Scn endScn, Scn maxCheckpointScn) throws InterruptedException {
+        final boolean batchWasAborted = abortCurrentBatch;
+        abortCurrentBatch = false;
 
-        if (!getBatchMetrics().hasJdbcRows()) {
+        if (!getBatchMetrics().hasJdbcRows() && unhealedTransactions.isEmpty()) {
             // When no rows are processed, don't advance the SCN
             return new ProcessResult(getLogMinerContext().getCurrentSessionStartScn(), startScn);
         }
@@ -905,6 +1114,10 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         if (getConfig().isDeferredLogMinerTransactionStartBehaviorEnabled()) {
             cleanupDeferredTransactions(getConfig().getLogMiningDeferredTransactionRetention());
+        }
+
+        if (!unhealedTransactions.isEmpty()) {
+            unhealedTransactions.keySet().removeIf(txId -> !getTransactionCache().containsTransaction(txId));
         }
 
         // Cleanup caches based on current state of the transaction cache
@@ -922,11 +1135,11 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         if (!minCacheScn.isNull()) {
             getProcessedTransactionsCache().removeIf(entry -> Scn.valueOf(entry.getValue()).compareTo(minCacheScn) < 0);
-            getSchemaChangesCache().removeIf(entry -> Scn.valueOf(entry.getKey()).compareTo(minCacheScn) < 0);
         }
-        else {
-            getSchemaChangesCache().removeIf(e -> true);
-        }
+
+        // Compute the oldest deferred SCN once for both pruning and offset calculation.
+        // The deferred map is not modified between these two uses within this method.
+        final Scn oldestDeferredScn = getOldestDeferredTransactionStartScn();
 
         if (!lastProcessedScn.isNull() && lastProcessedScn.compareTo(endScn) < 0) {
             // The last processed SCN is before the end SCN for this mining step, so the next read position
@@ -934,11 +1147,124 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             endScn = lastProcessedScn;
         }
 
+        if (batchWasAborted && unhealedTransactions.isEmpty() && !endScn.isNull() && endScn.compareTo(startScn) > 0) {
+            // The batch stopped early on a promoted transaction that was subsequently abandoned.
+            // Step back one SCN (clamped to startScn) so any unread rows sharing that SCN are not skipped.
+            final Scn steppedBackScn = endScn.subtract(Scn.ONE);
+            endScn = steppedBackScn.compareTo(startScn) >= 0 ? steppedBackScn : startScn;
+        }
+
+        if (getConfig().isDeferredLogMinerTransactionCachePinEnabled()) {
+            if (maxReadScn.isNull() || endScn.compareTo(maxReadScn) > 0) {
+                maxReadScn = endScn;
+            }
+        }
+
         getMetrics().setOldestScnDetails(minCacheScn, minCacheScnChangeTime);
 
         if (getConfig().isDeferredLogMinerTransactionStartBehaviorEnabled()) {
-            // When using deferred transaction start behavior, the mining window slides block-by-block,
-            // unless in-flight transactions are re-read below.
+            if (getConfig().isDeferredLogMinerTransactionCachePinEnabled()) {
+                // When cache pin is enabled, unpromoted deferred transactions never pin or re-read
+                // the mining window; only promoted (DML-bearing) transactions in the cache pin the
+                // window and participate in transaction re-reads.
+                final Scn miningSessionStartScn;
+                final Scn readStartScn;
+                if (!unhealedTransactions.isEmpty()) {
+                    // A healing pass is needed because a deferred transaction was promoted with a START
+                    // SCN at or below the mining session start. Widen both the mining session and the fetch
+                    // query to re-mine from the oldest affected transaction's START so LogMiner can
+                    // reconstruct the full transaction in a complete session.
+                    final Scn pendingHealingStartScn = getPendingHealingStartScn();
+                    final Scn healingLowerBound;
+                    if (!minCacheScn.isNull() && minCacheScn.compareTo(pendingHealingStartScn) < 0) {
+                        healingLowerBound = minCacheScn;
+                    }
+                    else {
+                        healingLowerBound = pendingHealingStartScn;
+                    }
+                    final Scn adjustedStartScn = applyWindowMaxAdjustment(
+                            healingLowerBound.subtract(Scn.ONE),
+                            endScn,
+                            minCacheScn.isNull() ? healingLowerBound : minCacheScn,
+                            minCacheScnChangeTime);
+                    LOGGER.debug("Performing healing pass: widening mining session and fetch to SCN {}", adjustedStartScn);
+                    resetCachedTransactionsForHealing(adjustedStartScn.add(Scn.ONE));
+                    miningSessionStartScn = adjustedStartScn;
+                    readStartScn = adjustedStartScn;
+                    healingPassInProgress = true;
+                    unhealedTransactions.clear();
+                }
+                else if (!minCacheScn.isNull()) {
+                    miningSessionStartScn = applyWindowMaxAdjustment(
+                            minCacheScn.subtract(Scn.ONE),
+                            endScn,
+                            minCacheScn,
+                            minCacheScnChangeTime);
+                    final boolean rereadTransactions = getConfig().isLogMiningBufferRereadTransactions()
+                            && miningSessionStartScn.compareTo(minCacheScn) < 0;
+                    if (rereadTransactions) {
+                        resetTransactionsForReread(miningSessionStartScn);
+                        readStartScn = miningSessionStartScn;
+                    }
+                    else {
+                        readStartScn = endScn;
+                    }
+                }
+                else {
+                    miningSessionStartScn = endScn.subtract(Scn.ONE);
+                    readStartScn = endScn;
+                }
+
+                pruneDeferredProcessedTransactions(minCacheScn, oldestDeferredScn, readStartScn);
+                pruneSchemaChangesCache(minCacheScn, oldestDeferredScn, readStartScn);
+
+                final Scn effectiveCacheScn;
+                if (!minCacheScn.isNull() && getOffsetContext().isWindowAdvanceEnabled()) {
+                    effectiveCacheScn = miningSessionStartScn.add(Scn.ONE);
+                }
+                else {
+                    effectiveCacheScn = minCacheScn;
+                }
+
+                final Scn oldestScn;
+                if (oldestDeferredScn.isNull()) {
+                    oldestScn = effectiveCacheScn;
+                }
+                else if (effectiveCacheScn.isNull()) {
+                    oldestScn = oldestDeferredScn;
+                }
+                else {
+                    oldestScn = oldestDeferredScn.compareTo(effectiveCacheScn) <= 0 ? oldestDeferredScn : effectiveCacheScn;
+                }
+
+                final Scn offsetScn;
+                if (!oldestScn.isNull() && !maxCheckpointScn.isNull() && oldestScn.compareTo(maxCheckpointScn) < 0) {
+                    offsetScn = oldestScn.subtract(Scn.ONE);
+                }
+                else if (!maxCheckpointScn.isNull()) {
+                    offsetScn = maxCheckpointScn;
+                }
+                else {
+                    offsetScn = Scn.NULL;
+                }
+
+                if (!offsetScn.isNull()) {
+                    getOffsetContext().setScn(offsetScn);
+                }
+
+                getMetrics().setOffsetScn(getOffsetContext().getScn());
+                return new ProcessResult(miningSessionStartScn, readStartScn);
+            }
+
+            if (!minCacheScn.isNull()) {
+                getSchemaChangesCache().removeIf(entry -> Scn.valueOf(entry.getKey()).compareTo(minCacheScn) < 0);
+            }
+            else {
+                getSchemaChangesCache().removeIf(e -> true);
+            }
+
+            // When using deferred transaction start behavior without cache pin, the mining window slides
+            // block-by-block unless in-flight transactions are re-read below.
             final Scn miningSessionStartScn = endScn.subtract(Scn.ONE);
 
             // The offset SCN must not advance past the oldest in-flight transaction's start SCN,
@@ -946,7 +1272,6 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             // cache. This ensures that on restart the connector goes back far enough to re-mine
             // the START events of deferred transactions and to reconstruct any non-persisted
             // transactions that were already promoted into the cache.
-            final Scn oldestDeferredScn = getOldestDeferredTransactionStartScn();
             final Scn oldestScn;
             if (oldestDeferredScn.isNull()) {
                 oldestScn = minCacheScn;
@@ -984,6 +1309,13 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             }
 
             return new ProcessResult(miningSessionStartScn, endScn);
+        }
+
+        if (!minCacheScn.isNull()) {
+            getSchemaChangesCache().removeIf(entry -> Scn.valueOf(entry.getKey()).compareTo(minCacheScn) < 0);
+        }
+        else {
+            getSchemaChangesCache().removeIf(e -> true);
         }
 
         if (!minCacheScn.isNull()) {
@@ -1133,7 +1465,28 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
      * @param transaction the transaction that was removed, should not be {@code null}
      * @param isAbandoned true if the transaction was removed because it was abandoned, false otherwise
      */
+    private void pruneSchemaChangesCache(Scn minCacheScn, Scn oldestDeferredScn, Scn readStartScn) {
+        Scn floorScn = minCacheScn;
+        if (getConfig().isDeferredLogMinerTransactionCachePinEnabled()) {
+            final Scn replayFloorScn = getDeferredReplayFloorScn(minCacheScn, oldestDeferredScn, readStartScn);
+            if (floorScn.isNull()) {
+                floorScn = replayFloorScn;
+            }
+            else if (!replayFloorScn.isNull() && replayFloorScn.compareTo(floorScn) < 0) {
+                floorScn = replayFloorScn;
+            }
+        }
+        if (!floorScn.isNull()) {
+            final Scn effectiveFloor = floorScn;
+            getSchemaChangesCache().removeIf(entry -> Scn.valueOf(entry.getKey()).compareTo(effectiveFloor) < 0);
+        }
+        else {
+            getSchemaChangesCache().removeIf(e -> true);
+        }
+    }
+
     private void cleanupAfterTransactionRemovedFromCache(Transaction transaction, boolean isAbandoned) {
+        unhealedTransactions.remove(transaction.getTransactionId());
         if (isAbandoned) {
             getTransactionCache().abandon(transaction);
         }
@@ -1189,7 +1542,9 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             }
         }
 
+        unhealedTransactions.remove(transactionId);
         getTransactionCache().removeAbandonedTransaction(transactionId);
+        recordDeferredProcessedTransaction(transactionId, eventScn);
 
         if (getConfig().isLobEnabled()) {
             getProcessedTransactionsCache().put(transactionId, eventScn.toString());
@@ -1203,6 +1558,12 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
      * @return true if the offset scn can be advanced, false otherwise
      */
     private boolean canAdvanceLowerScnBoundaryOnSchemaChange(LogMinerEventRow row) {
+        if (getConfig().isDeferredLogMinerTransactionCachePinEnabled() && !deferredTransactions.isEmpty()) {
+            final int cacheSize = getTransactionCache().getTransactionCount();
+            return cacheSize == 0
+                    && deferredTransactions.size() == 1
+                    && deferredTransactions.containsKey(row.getTransactionId());
+        }
         final int cacheSize = getTransactionCache().getTransactionCount();
         if (cacheSize == 0) {
             // The DDL isn't wrapped in a transaction, fast-forward the lower boundary
@@ -1220,6 +1581,11 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     protected void enqueueEvent(LogMinerEventRow event, LogMinerEvent dispatchedEvent) throws InterruptedException {
         final String transactionId = event.getTransactionId();
 
+        if (isDeferredTransactionRecentlyProcessed(transactionId)) {
+            LOGGER.debug("Transaction {} was already terminal in deferred replay guard, event skipped.", transactionId);
+            return;
+        }
+
         Transaction transaction = getTransactionCache().getTransaction(transactionId);
         if (transaction == null) {
             // Check if this transaction is in the deferred state and promote it
@@ -1230,6 +1596,10 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                     transaction = createTransaction(deferred);
                     getTransactionCache().addTransaction(transaction);
                     getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());
+
+                    if (!(dispatchedEvent instanceof TruncateEvent)) {
+                        scheduleHealingIfRequired(deferred);
+                    }
                 }
                 else if (event.isRollbackFlag() && transactionId.endsWith(NO_SEQUENCE_TRX_ID_SUFFIX)) {
                     // This means that Oracle LogMiner found an event that should be undone but its corresponding
