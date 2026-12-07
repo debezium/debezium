@@ -114,7 +114,7 @@ public class RemoteInfinispanCacheProvider extends AbstractCacheProvider {
                 new InfinispanChunkStore(events),
                 connectorConfig.getLogMiningBufferChunkSize(),
                 connectorConfig.getLogMiningBufferGrowthMax(),
-                connectorConfig.isLogMiningBufferCompression(),
+                connectorConfig.getLogMiningBufferCompression(),
                 connectorConfig.getLogMiningBufferProcessedTransactionsMax());
     }
 

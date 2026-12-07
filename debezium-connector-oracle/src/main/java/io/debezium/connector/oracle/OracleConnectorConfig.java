@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -39,6 +40,7 @@ import io.debezium.connector.SourceInfoStructMaker;
 import io.debezium.connector.oracle.jdbc.CaptureMode;
 import io.debezium.connector.oracle.jdbc.OracleJdbcConfiguration;
 import io.debezium.connector.oracle.logminer.buffered.infinispan.RemoteInfinispanCacheProvider;
+import io.debezium.connector.oracle.logminer.buffered.packed.ChunkCompressor;
 import io.debezium.connector.oracle.logminer.logwriter.LogWriterFlushStrategy;
 import io.debezium.connector.oracle.relational.OracleRelationalMetadataFactory;
 import io.debezium.connector.oracle.util.OracleUtils;
@@ -807,20 +809,20 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withDefault(DEFAULT_LOG_MINING_BUFFER_CHUNK_SIZE)
             .withValidation(Field::isPositiveInteger)
             .withDescription("The size in bytes of the chunks in which the transaction buffer stores the redo SQL and other " +
-                    "values of the consecutive events of a transaction. A full chunk is compressed when " +
-                    "log.mining.buffer.compression is enabled, and stored on the heap for the memory buffer type, or in the " +
+                    "values of the consecutive events of a transaction. A full chunk is compressed as " +
+                    "log.mining.buffer.compression specifies, and stored on the heap for the memory buffer type, or in the " +
                     "events cache for the Ehcache and Infinispan buffer types.");
 
     public static final Field LOG_MINING_BUFFER_COMPRESSION = Field.create("log.mining.buffer.compression")
             .withDisplayName("Transaction buffer chunk compression")
-            .withType(Type.BOOLEAN)
+            .withEnum(LogMiningBufferCompression.class, LogMiningBufferCompression.LZ4)
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
-            .withDefault(true)
-            .withDescription("Whether the transaction buffer compresses a payload chunk with LZ4 once it is full. " +
+            .withDescription("Specifies how the transaction buffer compresses a payload chunk once it is full. " +
                     "Compression reduces the space that a transaction's redo SQL occupies, on the heap or in the events cache, " +
-                    "at the cost of compressing each chunk while mining and decompressing it when the transaction commits. " +
-                    "Disable it where space is plentiful or the stored data does not compress well.");
+                    "at the cost of compressing each chunk while mining and decompressing it when the transaction commits. " + System.lineSeparator() +
+                    "lz4 - Chunks are compressed with LZ4." + System.lineSeparator() +
+                    "none - Chunks are not compressed, for use where space is plentiful or the stored data does not compress well." + System.lineSeparator());
 
     public static final Field LOG_MINING_BUFFER_GROWTH_MAX = Field.create("log.mining.buffer.growth.max")
             .withDisplayName("Transaction buffer growth cap")
@@ -991,7 +993,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     private final long logMiningBufferTransactionEventsThreshold;
     private final boolean logMiningBufferDropOnStop;
     private final int logMiningBufferChunkSize;
-    private final boolean logMiningBufferCompression;
+    private final LogMiningBufferCompression logMiningBufferCompression;
     private final int logMiningBufferGrowthMax;
     private final int logMiningBufferProcessedTransactionsMax;
     private final int logMiningLogFileQueryMaxRetries;
@@ -1079,7 +1081,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
         this.logMiningBufferTransactionEventsThreshold = config.getLong(LOG_MINING_BUFFER_TRANSACTION_EVENTS_THRESHOLD);
         this.logMiningBufferDropOnStop = config.getBoolean(LOG_MINING_BUFFER_DROP_ON_STOP);
         this.logMiningBufferChunkSize = config.getInteger(LOG_MINING_BUFFER_CHUNK_SIZE);
-        this.logMiningBufferCompression = config.getBoolean(LOG_MINING_BUFFER_COMPRESSION);
+        this.logMiningBufferCompression = LogMiningBufferCompression.parse(config.getString(LOG_MINING_BUFFER_COMPRESSION));
         this.logMiningBufferGrowthMax = config.getInteger(LOG_MINING_BUFFER_GROWTH_MAX);
         this.logMiningBufferProcessedTransactionsMax = config.getInteger(LOG_MINING_BUFFER_PROCESSED_TRANSACTIONS_MAX);
         this.archiveLogOnlyScnPollTime = Duration.ofMillis(config.getInteger(LOG_MINING_ARCHIVE_LOG_ONLY_SCN_POLL_INTERVAL_MS));
@@ -1754,6 +1756,57 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
 
     }
 
+    public enum LogMiningBufferCompression implements EnumeratedValue {
+        /**
+         * A full payload chunk is compressed with LZ4. This is the default.
+         */
+        LZ4("lz4", ChunkCompressor::lz4),
+
+        /**
+         * Payload chunks are not compressed.
+         */
+        NONE("none", () -> ChunkCompressor.NONE);
+
+        private final String value;
+        private final Supplier<ChunkCompressor> compressorSupplier;
+
+        LogMiningBufferCompression(String value, Supplier<ChunkCompressor> compressorSupplier) {
+            this.value = value;
+            this.compressorSupplier = compressorSupplier;
+        }
+
+        @Override
+        public String getValue() {
+            return value;
+        }
+
+        /**
+         * @return the compressor that the transaction buffer applies to a full payload chunk
+         */
+        public ChunkCompressor compressor() {
+            return compressorSupplier.get();
+        }
+
+        /**
+         * Determine if the supplied value is one of the predefined options.
+         *
+         * @param value the configuration property value; may not be null
+         * @return the matching option, or null if no match is found
+         */
+        public static LogMiningBufferCompression parse(String value) {
+            if (value == null) {
+                return null;
+            }
+            value = value.trim();
+            for (LogMiningBufferCompression compression : LogMiningBufferCompression.values()) {
+                if (compression.getValue().equalsIgnoreCase(value)) {
+                    return compression;
+                }
+            }
+            return null;
+        }
+    }
+
     public enum LogMiningQueryFilterMode implements EnumeratedValue {
         /**
          * This filter mode does not add any predicates to the LogMiner query, all filtering of
@@ -2055,9 +2108,9 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     }
 
     /**
-     * @return whether the transaction buffer compresses a payload chunk once it is full
+     * @return how the transaction buffer compresses a payload chunk once it is full
      */
-    public boolean isLogMiningBufferCompression() {
+    public LogMiningBufferCompression getLogMiningBufferCompression() {
         return logMiningBufferCompression;
     }
 

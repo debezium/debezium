@@ -195,7 +195,7 @@ public class EhcacheCacheProvider extends AbstractCacheProvider {
                 new EhcacheChunkStore(events, evictionListener),
                 connectorConfig.getLogMiningBufferChunkSize(),
                 connectorConfig.getLogMiningBufferGrowthMax(),
-                connectorConfig.isLogMiningBufferCompression(),
+                connectorConfig.getLogMiningBufferCompression(),
                 connectorConfig.getLogMiningBufferProcessedTransactionsMax());
     }
 

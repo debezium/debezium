@@ -32,7 +32,7 @@ public class PackedTransactionTest {
     @FixFor("debezium/dbz#2935")
     public void shouldLoadLz4() {
         // Otherwise the tests that pass the LZ4 compressor would silently run without compression
-        assertThat(ChunkCompressor.lz4()).isNotNull();
+        assertThat(ChunkCompressor.lz4()).isNotSameAs(ChunkCompressor.NONE);
     }
 
     @Test
@@ -66,7 +66,7 @@ public class PackedTransactionTest {
     @Test
     @FixFor("debezium/dbz#2935")
     public void shouldStoreSealedChunksRawWithoutCompressor() throws Exception {
-        final PackedTransaction<String, StringFormat> transaction = transaction(null);
+        final PackedTransaction<String, StringFormat> transaction = transaction(ChunkCompressor.NONE);
         appendUpTo(transaction, 12);
 
         assertThat(transaction.chunkCount()).isGreaterThan(1);
@@ -129,7 +129,7 @@ public class PackedTransactionTest {
     @Test
     @FixFor("debezium/dbz#2935")
     public void shouldStopWhenThePredicateReturnsFalse() throws Exception {
-        final PackedTransaction<String, StringFormat> transaction = transaction(null);
+        final PackedTransaction<String, StringFormat> transaction = transaction(ChunkCompressor.NONE);
         appendUpTo(transaction, 5);
 
         final List<String> events = new ArrayList<>();

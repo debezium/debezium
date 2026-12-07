@@ -5,6 +5,7 @@
  */
 package io.debezium.connector.oracle.logminer.buffered.packed;
 
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 /**
@@ -12,7 +13,7 @@ import java.util.Arrays;
  * <p>
  * A chunk is open while events are appended to it and grows up to its capacity; once an event no longer
  * fits, the transaction seals it and starts another. Sealing hands the bytes in use to the {@link ChunkStore},
- * compressed first when a compressor is given, and drops the chunk's own buffer, so a sealed chunk costs only
+ * as the {@link ChunkCompressor} returns them, and drops the chunk's own buffer, so a sealed chunk costs only
  * what the store keeps until it is read at commit.
  *
  * @author Chris Cranford
@@ -33,7 +34,7 @@ final class PayloadChunk {
      * @param capacity the most bytes the chunk accepts
      * @param initialSize the size of the first buffer, grown as needed up to the capacity
      * @param store the store that keeps the chunk once it is sealed
-     * @param compressor the compressor applied when the chunk is sealed, or {@code null} to store it raw
+     * @param compressor the compressor applied when the chunk is sealed
      */
     PayloadChunk(String key, int capacity, int initialSize, ChunkStore store, ChunkCompressor compressor) {
         this.key = key;
@@ -67,18 +68,13 @@ final class PayloadChunk {
     }
 
     /**
-     * Hands the bytes in use to the store, compressed when a compressor is given, and releases the buffer;
+     * Hands the bytes in use to the store, as the compressor returns them, and releases the buffer;
      * a no-op when already sealed.
      */
     void seal() {
         if (!sealed) {
-            if (compressor != null) {
-                final byte[] compressed = compressor.compress(data, length);
-                store.put(key, compressed, compressed.length);
-            }
-            else {
-                store.put(key, data, length);
-            }
+            final ByteBuffer bytes = compressor.compress(data, length);
+            store.put(key, bytes.array(), bytes.remaining());
             data = null;
             sealed = true;
         }
@@ -92,8 +88,7 @@ final class PayloadChunk {
         if (!sealed) {
             return data;
         }
-        final byte[] stored = store.get(key);
-        return compressor != null ? compressor.decompress(stored, length) : stored;
+        return compressor.decompress(store.get(key), length);
     }
 
     /**

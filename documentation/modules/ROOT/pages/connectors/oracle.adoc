@@ -1341,7 +1341,7 @@ Every buffer type keeps the events of a transaction in a compact form rather tha
 The transactions themselves, and the fields that the connector reads to resolve a `ROLLBACK TO SAVEPOINT`, together with the SCN and the change time of each event, are held on the heap, in primitive arrays that are indexed by the event's position in the transaction.
 These arrays grow by doubling until a growth step reaches xref:oracle-property-log-mining-buffer-growth-max[`log.mining.buffer.growth.max`] events, and by that many events at a time from then on, so that a very large transaction holds few unused slots.
 The redo SQL and the remaining values of consecutive events are written into shared chunks of xref:oracle-property-log-mining-buffer-chunk-size[`log.mining.buffer.chunk.size`] bytes.
-When xref:oracle-property-log-mining-buffer-compression[`log.mining.buffer.compression`] is enabled, the connector compresses a chunk with LZ4 as soon as it is full, and decompresses it when the transaction commits.
+When xref:oracle-property-log-mining-buffer-compression[`log.mining.buffer.compression`] is `lz4`, the connector compresses a chunk with LZ4 as soon as it is full, and decompresses it when the transaction commits.
 The LZ4 library is provided by the Kafka clients; if it cannot be loaded, the connector logs a warning and stores the chunks uncompressed.
 The most recent chunk of each transaction stays on the heap, and the buffer type determines where the full chunks are stored.
 
@@ -5200,13 +5200,17 @@ The default behavior is there is no transaction event threshold.
 |[[oracle-property-log-mining-buffer-chunk-size]]<<oracle-property-log-mining-buffer-chunk-size, `+log.mining.buffer.chunk.size+`>>
 |`65536`
 |The size in bytes of the chunks in which the transaction buffer stores the redo SQL and other values of the consecutive events of a transaction.
-A full chunk is compressed when xref:oracle-property-log-mining-buffer-compression[`log.mining.buffer.compression`] is enabled, and stored on the heap for the `memory` buffer type, or in the `events` cache for the Ehcache and Infinispan buffer types.
+A full chunk is compressed as xref:oracle-property-log-mining-buffer-compression[`log.mining.buffer.compression`] specifies, and stored on the heap for the `memory` buffer type, or in the `events` cache for the Ehcache and Infinispan buffer types.
 
 |[[oracle-property-log-mining-buffer-compression]]<<oracle-property-log-mining-buffer-compression, `+log.mining.buffer.compression+`>>
-|`true`
-|Specifies whether the transaction buffer compresses a payload chunk with LZ4 once it is full.
+|`lz4`
+|Specifies how the transaction buffer compresses a payload chunk once it is full.
 Compression reduces the space that the redo SQL of a transaction occupies, on the heap or in the `events` cache, at the cost of compressing each chunk while mining and decompressing it when the transaction commits.
-Disable it where space is plentiful or the stored data does not compress well.
+Specify one of the following values:
+
+`lz4`:: The connector compresses each full chunk with LZ4.
+`none`:: The connector does not compress chunks.
+Use this value where space is plentiful or the stored data does not compress well.
 
 |[[oracle-property-log-mining-buffer-growth-max]]<<oracle-property-log-mining-buffer-growth-max, `+log.mining.buffer.growth.max+`>>
 |`65536`

@@ -5,6 +5,8 @@
  */
 package io.debezium.connector.oracle.logminer.buffered.packed;
 
+import java.nio.ByteBuffer;
+
 import net.jpountz.lz4.LZ4Compressor;
 import net.jpountz.lz4.LZ4Factory;
 import net.jpountz.lz4.LZ4FastDecompressor;
@@ -23,8 +25,8 @@ final class Lz4ChunkCompressor implements ChunkCompressor {
     private final LZ4FastDecompressor decompressor = FACTORY.fastDecompressor();
 
     @Override
-    public byte[] compress(byte[] data, int length) {
-        return compressor.compress(data, 0, length);
+    public ByteBuffer compress(byte[] data, int length) {
+        return ByteBuffer.wrap(compressor.compress(data, 0, length));
     }
 
     @Override
