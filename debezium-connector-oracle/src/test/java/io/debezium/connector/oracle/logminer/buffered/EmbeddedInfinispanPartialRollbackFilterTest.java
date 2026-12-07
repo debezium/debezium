@@ -24,7 +24,9 @@ public class EmbeddedInfinispanPartialRollbackFilterTest extends AbstractPartial
         final LogMiningBufferType bufferType = LogMiningBufferType.INFINISPAN_EMBEDDED;
         final Configuration.Builder configBuilder = Configuration.create()
                 .with(OracleConnectorConfig.LOG_MINING_BUFFER_TYPE, bufferType.getValue())
-                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DROP_ON_STOP, Boolean.TRUE);
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DROP_ON_STOP, Boolean.TRUE)
+                // Small chunks, so that transactions seal chunks into the cache and read them back from it
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_CHUNK_SIZE, 256);
 
         return TestHelper.withDefaultInfinispanCacheConfigurations(bufferType, configBuilder).build();
     }
