@@ -507,8 +507,7 @@ public class SqlServerConnectorConfig extends HistorizedRelationalDatabaseConnec
             .withDefault(false)
             .withImportance(Importance.LOW)
             .withValidation(Field::isBoolean)
-            .withDescription(
-                    "Skip CDC tables that have no changes in the current streaming poll. Requires the dbo.debezium_get_changed_capture_instances stored procedure.");
+            .withDescription("Skip CDC tables that have no changes in the current streaming poll.");
 
     public static final Field CAPTURE_INSTANCE_INCLUDE_LIST = Field.createInternal("capture.instance.include.list")
             .withDisplayName("Include capture instances")

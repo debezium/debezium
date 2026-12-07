@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
@@ -707,23 +709,24 @@ public class SqlServerConnection extends JdbcConnection {
                 });
     }
 
-    Set<String> getChangedCaptureInstances(String databaseName, Lsn fromLsn, Lsn toLsn) throws SQLException {
-        final String query = replaceDatabaseNamePlaceholder("EXEC #db.dbo.debezium_get_changed_capture_instances ?, ?", databaseName);
-        try (var statement = connection().prepareStatement(query)) {
+    SqlServerChangeTable[] getChangeTablesWithChanges(SqlServerChangeTable[] tables, Lsn fromLsn, Lsn toLsn) throws SQLException {
+        final var query = new StringJoiner(" UNION ALL ",
+                "WITH poll_window AS (SELECT CAST(? AS binary(10)) AS from_lsn, CAST(? AS binary(10)) AS to_lsn) ", "");
+        for (int i = 0; i < tables.length; i++) {
+            query.add("SELECT " + i + " FROM poll_window WHERE EXISTS (SELECT 1 FROM " + quotedTableIdString(tables[i].getChangeTableId())
+                    + " WHERE [__$start_lsn] BETWEEN poll_window.from_lsn AND poll_window.to_lsn)");
+        }
+
+        try (var statement = connection().prepareStatement(query.toString())) {
             statement.setQueryTimeout((int) config().getQueryTimeout().toSeconds());
             statement.setBytes(1, fromLsn.getBinary());
             statement.setBytes(2, toLsn.getBinary());
             try (var rs = statement.executeQuery()) {
-                final int captureInstanceColumn = rs.findColumn("capture_instance");
-                final Set<String> captureInstances = new HashSet<>();
+                final var changedTableIndexes = new BitSet(tables.length);
                 while (rs.next()) {
-                    final String captureInstance = rs.getString(captureInstanceColumn);
-                    if (captureInstance == null) {
-                        throw new SQLException("Capture instance prefilter returned a null capture_instance");
-                    }
-                    captureInstances.add(captureInstance);
+                    changedTableIndexes.set(rs.getInt(1));
                 }
-                return captureInstances;
+                return changedTableIndexes.stream().mapToObj(index -> tables[index]).toArray(SqlServerChangeTable[]::new);
             }
         }
     }

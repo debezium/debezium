@@ -419,10 +419,7 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
         }
 
         try {
-            final Set<String> changedInstances = dataConnection.getChangedCaptureInstances(databaseName, fromLsn, toLsn);
-            return Arrays.stream(tables)
-                    .filter(table -> changedInstances.contains(table.getCaptureInstance()))
-                    .toArray(SqlServerChangeTable[]::new);
+            return dataConnection.getChangeTablesWithChanges(tables, fromLsn, toLsn);
         }
         catch (SQLException e) {
             databasesWithFailedCaptureInstancePrefilter.add(databaseName);
