@@ -125,5 +125,9 @@ The required driver is not included in the {prodname} {connector-name} connector
 
 `xdb`:::
 Specifies the Maven Central location of the {connector-name} XDB library.
-The library is not included in the {prodname} {connector-name} connector archive.
+The library is not included in the {prodname} {connector-name} connector archive  and is required to enable the connector to capture XML column data..
+
+`xmlparserv2`:::
+Specifies the Maven Central location of the {connector-name} `xmlparserv2` library.
+The library is not included in the {prodname} {connector-name} connector archive and is required to enable the connector to capture XML column data.
 =====================================================================
