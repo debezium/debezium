@@ -122,6 +122,9 @@ For large transactions, this can easily exceed the database’s available PGA me
 This mode is recommended only if you can guarantee that all transactions fit within the database’s PGA memory space.
 Otherwise, use the uncommitted changes mode.
 +
+If a mining pass fails because a redo log changed after the connector collected it (`ORA-00308`, `ORA-00310` or `ORA-01368`), the connector reads the same range again in a new LogMiner session.
+For what the connector does when consecutive mining passes fail this way, see xref:oracle-event-buffering[Event buffering].
++
 Enable this mode by setting the xref:oracle-property-database-connection-adapter[`database.connection.adapter`] property to `logminer_unbuffered`.
 
 ifdef::community[]
