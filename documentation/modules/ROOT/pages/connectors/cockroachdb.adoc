@@ -876,16 +876,20 @@ The following data type mappings are applied for CockroachDB data:
 
 |`INT2`, `SMALLINT`
 |`INT16`
-|
+|If the default value of the column comes from a sequence, the connector emits the column as a `STRING` field.
+This applies to a column that is defined with `DEFAULT nextval(...)` and to an identity column, in the event value and in the event key.
 
 |`INT4`
 |`INT32`
-|
+|If the default value of the column comes from a sequence, the connector emits the column as an `INT64` field.
+This applies to a column that is defined with `DEFAULT nextval(...)` and to an identity column, in the event value and in the event key.
 
 |`INT8`, `INT`, `INTEGER`, `BIGINT`, `SERIAL`
 |`INT64`
 |By default, CockroachDB creates `INT` and `INTEGER` columns as `INT8` columns.
 If the `default_int_size` session variable is set to `4` when a table is created, CockroachDB creates them as `INT4` columns.
+If the default value of the column comes from a sequence, the connector emits the column as a `STRING` field.
+This applies to a column that is defined with `DEFAULT nextval(...)`, to an identity column, and to a `SERIAL` column that is created while the `serial_normalization` session variable is set to `sql_sequence`, in the event value and in the event key.
 
 |`FLOAT4`, `REAL`
 |`FLOAT32`
