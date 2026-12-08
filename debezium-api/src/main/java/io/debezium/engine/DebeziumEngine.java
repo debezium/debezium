@@ -128,15 +128,42 @@ public interface DebeziumEngine<R> extends Runnable, Closeable {
          * commit that {@link RecordCommitter#markBatchFinished()} or the stop of the engine performed succeeded. It is not called
          * when there was nothing to commit or the commit failed.
          * <p>
+         * The tasks of a connector share the offsets to commit: a commit stores the offsets that every task marked before it
+         * started, whichever task triggered it, and {@code committed} tells which ones. The offsets marked while it runs are
+         * stored by the next commit. A consumer that keeps state for the records it delivered can use it to drop the state of the
+         * records that the source no longer sends again after a restart: the source resumes after the stored offset of each
+         * partition.
+         * <p>
          * A commit in {@link RecordCommitter#markBatchFinished()} calls it on the thread that called that method, before the method
-         * returns, so it never runs while that thread processes a batch. A consumer that keeps state for the records it delivered
-         * can use it to drop the state of the records that the source no longer sends again after a restart.
+         * returns. The engine calls it while it holds the lock that serializes the commits, so the calls follow the order of the
+         * commits, and the next commit waits for the call to return: it should be short.
          * <p>
          * An exception thrown by this method is logged and does not fail the commit, whose offsets are already stored.
+         *
+         * @param committed the offsets the commit stored
          */
-        default void offsetsCommitted() {
+        default void offsetsCommitted(CommittedOffsets committed) {
             // nothing by default
         }
+    }
+
+    /**
+     * The offsets that a commit of the engine stored in the offset store, passed to
+     * {@link ConnectorCallback#offsetsCommitted(CommittedOffsets)}.
+     */
+    interface CommittedOffsets {
+
+        /**
+         * @return the number of the commit: the commits of an engine are numbered from 1 in the order the engine made them. The
+         *         numbering starts again when the engine starts.
+         */
+        long id();
+
+        /**
+         * @return the offsets the commit stored, by source partition: for each partition, the offset of the last record marked as
+         *         processed before the commit started. The map cannot be modified.
+         */
+        Map<Map<String, ?>, Map<String, ?>> offsets();
     }
 
     /**

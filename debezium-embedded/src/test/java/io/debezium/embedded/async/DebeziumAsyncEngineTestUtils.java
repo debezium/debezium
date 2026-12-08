@@ -6,6 +6,7 @@
 package io.debezium.embedded.async;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -69,6 +70,23 @@ public class DebeziumAsyncEngineTestUtils {
             List<Map<String, String>> configs = new ArrayList<>();
             for (int i = 0; i < maxTasks; i++) {
                 configs.add(config);
+            }
+            return configs;
+        }
+    }
+
+    /**
+     * Runs its tasks on partitions of their own, {@code task-1}, {@code task-2}, and so on.
+     */
+    public static class MultiPartitionSimpleSourceConnector extends MultiTaskSimpleSourceConnector {
+
+        @Override
+        public List<Map<String, String>> taskConfigs(int maxTasks) {
+            final List<Map<String, String>> configs = new ArrayList<>();
+            for (Map<String, String> config : super.taskConfigs(maxTasks)) {
+                final Map<String, String> taskConfig = new HashMap<>(config);
+                taskConfig.put(SimpleSourceConnector.PARTITION_NAME, "task-" + (configs.size() + 1));
+                configs.add(taskConfig);
             }
             return configs;
         }

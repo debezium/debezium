@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -27,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.LongStream;
 
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.connector.Task;
@@ -939,12 +941,15 @@ public class AsyncEmbeddedEngineTest {
         final AtomicInteger commits = new AtomicInteger();
         final List<Integer> commitsDuringBatchFinished = new CopyOnWriteArrayList<>();
         final List<Boolean> offsetsStoredWhenCalled = new CopyOnWriteArrayList<>();
+        final List<DebeziumEngine.CommittedOffsets> committed = new CopyOnWriteArrayList<>();
+        final AtomicReference<SourceRecord> lastMarked = new AtomicReference<>();
 
         engine = new AsyncEmbeddedEngine.AsyncEngineBuilder<SourceRecord>()
                 .using(offsetsCommittedProperties())
                 .notifying((records, committer) -> {
                     for (SourceRecord r : records) {
                         committer.markProcessed(r);
+                        lastMarked.set(r);
                         recordsLatch.countDown();
                     }
                     final int before = commits.get();
@@ -959,8 +964,9 @@ public class AsyncEmbeddedEngineTest {
                     }
 
                     @Override
-                    public void offsetsCommitted() {
+                    public void offsetsCommitted(DebeziumEngine.CommittedOffsets commit) {
                         offsetsStoredWhenCalled.add(Files.exists(OFFSET_STORE_PATH));
+                        committed.add(commit);
                         commits.incrementAndGet();
                     }
                 }).build();
@@ -976,6 +982,12 @@ public class AsyncEmbeddedEngineTest {
 
         assertThat(commitsDuringBatchFinished).isNotEmpty().containsOnly(1);
         assertThat(offsetsStoredWhenCalled).isNotEmpty().containsOnly(true);
+        // The commits are numbered in order, and each one tells the offset it stored for the partition of the file.
+        assertThat(committed).extracting(DebeziumEngine.CommittedOffsets::id)
+                .containsExactlyElementsOf(LongStream.rangeClosed(1, committed.size()).boxed().toList());
+        assertThat(committed).allSatisfy(commit -> assertThat(commit.offsets()).containsOnlyKeys(lastMarked.get().sourcePartition()));
+        assertThat(committed.get(committed.size() - 1).offsets()).containsEntry(lastMarked.get().sourcePartition(),
+                lastMarked.get().sourceOffset());
     }
 
     @Test
@@ -1008,7 +1020,7 @@ public class AsyncEmbeddedEngineTest {
                     }
 
                     @Override
-                    public void offsetsCommitted() {
+                    public void offsetsCommitted(DebeziumEngine.CommittedOffsets commit) {
                         callbackCalls.incrementAndGet();
                         throw new IllegalStateException("Failure of the offsetsCommitted() callback");
                     }
@@ -1027,6 +1039,62 @@ public class AsyncEmbeddedEngineTest {
         assertThat(callbackCalls.get()).isPositive();
         assertThat(completedSuccessfully.get()).isTrue();
         assertThat(OFFSET_STORE_PATH).exists();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testOffsetsCommittedCallbackTellsTheOffsetsOfAllTasksInTheOrderOfTheCommits() throws Exception {
+        final int numberOfTasks = 3;
+        final Properties props = new Properties();
+        props.put(EmbeddedEngineConfig.ENGINE_NAME.name(), "testing-connector");
+        props.setProperty(CommonConnectorConfig.TASKS_MAX.name(), String.valueOf(numberOfTasks));
+        props.put(EmbeddedEngineConfig.CONNECTOR_CLASS.name(), DebeziumAsyncEngineTestUtils.MultiPartitionSimpleSourceConnector.class.getName());
+        props.put(StandaloneConfig.OFFSET_STORAGE_FILE_FILENAME_CONFIG, OFFSET_STORE_PATH.toAbsolutePath().toString());
+        props.setProperty(WorkerConfig.OFFSET_COMMIT_INTERVAL_MS_CONFIG, "0");
+        props.setProperty(SimpleSourceConnector.BATCH_COUNT, "5");
+
+        final AtomicInteger recordsRead = new AtomicInteger();
+        final List<DebeziumEngine.CommittedOffsets> commits = new CopyOnWriteArrayList<>();
+        engine = new AsyncEmbeddedEngine.AsyncEngineBuilder<SourceRecord>()
+                .using(props)
+                .notifying((records, committer) -> {
+                    for (SourceRecord record : records) {
+                        committer.markProcessed(record);
+                        recordsRead.incrementAndGet();
+                    }
+                    committer.markBatchFinished();
+                })
+                .using(new DebeziumEngine.ConnectorCallback() {
+                    @Override
+                    public void offsetsCommitted(DebeziumEngine.CommittedOffsets commit) {
+                        commits.add(commit);
+                    }
+                })
+                .using(this.getClass().getClassLoader())
+                .build();
+
+        engineExecSrv.submit(() -> {
+            LoggingContext.forConnector(getClass().getSimpleName(), "", "engine");
+            engine.run();
+        });
+        Awaitility.await()
+                .alias("Haven't read all the records in time")
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .atMost(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS)
+                .until(() -> recordsRead.get() == numberOfTasks * 5 * SimpleSourceConnector.DEFAULT_RECORD_COUNT_PER_BATCH);
+        stopEngine();
+
+        // The tasks commit from their own threads, and the callback is called under the commit lock, so in the order of the commits.
+        assertThat(commits).isNotEmpty().extracting(DebeziumEngine.CommittedOffsets::id)
+                .containsExactlyElementsOf(LongStream.rangeClosed(1, commits.size()).boxed().toList());
+        // Whichever task committed, the commits told the offsets that every task stored, up to the last record of each.
+        final Map<Map<String, ?>, Map<String, ?>> lastStored = new HashMap<>();
+        commits.forEach(commit -> lastStored.putAll(commit.offsets()));
+        final Map<Map<String, ?>, Map<String, ?>> expected = new HashMap<>();
+        for (int task = 1; task <= numberOfTasks; task++) {
+            expected.put(Map.of("source", "task-" + task), Map.of("id", 5));
+        }
+        assertThat(lastStored).isEqualTo(expected);
     }
 
     private Properties offsetsCommittedProperties() {
