@@ -1044,8 +1044,6 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
      */
     private void dispatchSchemaChangeDetectedFromBinlogMetadata(P partition, O offsetContext, Table table) throws InterruptedException {
         final TableId tableId = table.id();
-        LOGGER.info("The structure of table '{}' changed without a DDL statement in the binlog; emitting a schema change event "
-                + "for the table reconstructed from the TABLE_MAP metadata", tableId);
         offsetContext.tableEvent(tableId.catalog(), Set.of(tableId), Conversions.toInstantFromMillis(eventTimestamp.toEpochMilli()));
         final SchemaChangeEvent schemaChangeEvent = SchemaChangeEvent.of(SchemaChangeEvent.SchemaChangeEventType.ALTER,
                 partition, offsetContext, tableId.catalog(), null, null, table, false);
@@ -1054,6 +1052,9 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
         }
         eventDispatcher.dispatchSchemaChangeEvent(partition, offsetContext, tableId, (receiver) -> {
             try {
+                if (connectorConfig.isSchemaChangesHistoryEnabled()) {
+                    LOGGER.info("Emitting a schema change event for table '{}' based on a structure change in TABLE_MAP metadata without logged DDL", tableId);
+                }
                 receiver.schemaChangeEvent(schemaChangeEvent);
             }
             catch (Exception e) {
