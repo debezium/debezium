@@ -76,6 +76,7 @@ import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.CommonConnectorConfig.BinaryHandlingMode;
 import io.debezium.config.Configuration;
 import io.debezium.connector.SnapshotRecord;
+import io.debezium.connector.postgresql.PostgresConnectorConfig.BitHandlingMode;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.IntervalHandlingMode;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.SchemaRefreshMode;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.SnapshotMode;
@@ -85,6 +86,8 @@ import io.debezium.connector.postgresql.connection.ReplicationConnection;
 import io.debezium.connector.postgresql.junit.SkipWhenDecoderPluginNameIs;
 import io.debezium.connector.postgresql.junit.SkipWhenDecoderPluginNameIsNot;
 import io.debezium.custom.heartbeat.TestHeartbeatFactory;
+import io.debezium.data.BitArray;
+import io.debezium.data.BitString;
 import io.debezium.data.Bits;
 import io.debezium.data.Enum;
 import io.debezium.data.Envelope;
@@ -254,6 +257,38 @@ public class RecordsStreamProducerIT extends AbstractRecordsProducerTest {
         consumer = testConsumer(1);
 
         assertDelete(DELETE_DATE_TIME_TYPES_STMT, 1, schemaAndValuesForDateTimeTypes());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3228")
+    public void shouldKeepBitLengthWithStringBitHandlingMode() throws Exception {
+        assertBitHandlingMode(BitHandlingMode.STRING, BitString::builder, value -> value);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3228")
+    public void shouldKeepBitLengthWithArrayBitHandlingMode() throws Exception {
+        assertBitHandlingMode(BitHandlingMode.ARRAY, BitArray::builder, value -> value.chars().mapToObj(c -> c == '1').collect(Collectors.toList()));
+    }
+
+    private void assertBitHandlingMode(BitHandlingMode mode, Function<Integer, SchemaBuilder> schema, Function<String, Object> expected) throws Exception {
+        TestHelper.execute("DROP TABLE IF EXISTS bit_table; CREATE TABLE bit_table (pk SERIAL PRIMARY KEY, b BIT(4) DEFAULT B'0101', vb VARBIT);",
+                "INSERT INTO bit_table (b, vb) VALUES (B'0001', B'0001');");
+        startConnector(config -> config
+                .with(PostgresConnectorConfig.BIT_HANDLING_MODE, mode)
+                .with(PostgresConnectorConfig.SNAPSHOT_MODE, SnapshotMode.INITIAL)
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "public.bit_table"), false);
+
+        consumer = testConsumer(2);
+        TestHelper.execute("INSERT INTO bit_table (b, vb) VALUES (B'0100', B'');");
+        consumer.await(TestHelper.waitTimeForRecords(), TimeUnit.SECONDS);
+
+        for (String[] values : List.of(new String[]{ "0001", "0001" }, new String[]{ "0100", "" })) {
+            assertRecordSchemaAndValues(Arrays.asList(
+                    new SchemaAndValueField("b", schema.apply(4).optional().defaultValue(expected.apply("0101")).build(), expected.apply(values[0])),
+                    new SchemaAndValueField("vb", schema.apply(Integer.MAX_VALUE).optional().build(), expected.apply(values[1]))),
+                    consumer.remove(), Envelope.FieldName.AFTER);
+        }
     }
 
     @Test

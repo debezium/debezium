@@ -113,6 +113,42 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
     }
 
     /**
+     * Defines modes of representation of {@code bit} and {@code bit varying} datatypes
+     */
+    public enum BitHandlingMode implements EnumeratedValue {
+
+        /**
+         * Represents bits as a little-endian byte array, which does not keep the leading zero bits of {@code bit varying} values
+         */
+        INTEGER("integer"),
+
+        /**
+         * Represents bits as an array of booleans, most significant bit first
+         */
+        ARRAY("array"),
+
+        /**
+         * Represents bits as a string of '0' and '1' characters
+         */
+        STRING("string");
+
+        private final String value;
+
+        BitHandlingMode(String value) {
+            this.value = value;
+        }
+
+        @Override
+        public String getValue() {
+            return value;
+        }
+
+        public static BitHandlingMode parse(String value) {
+            return EnumeratedValue.parse(BitHandlingMode.class, value);
+        }
+    }
+
+    /**
      * Defines modes of representation of {@code interval} datatype
      */
     public enum IntervalHandlingMode implements EnumeratedValue {
@@ -1007,6 +1043,17 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
                     + "'string' represents values as an exact ISO formatted string; "
                     + "'numeric' (default) represents values using the inexact conversion into microseconds");
 
+    public static final Field BIT_HANDLING_MODE = Field.create("bit.handling.mode")
+            .withDisplayName("Bit Handling")
+            .withGroup(Field.createGroupEntry(Field.Group.CONNECTOR))
+            .withEnum(BitHandlingMode.class, BitHandlingMode.INTEGER)
+            .withWidth(Width.MEDIUM)
+            .withImportance(Importance.LOW)
+            .withDescription("Specify how BIT(n > 1) and BIT VARYING columns should be represented in change events, including: "
+                    + "'integer' (default) represents values as a little-endian byte array, which does not keep the leading zero bits of BIT VARYING values; "
+                    + "'array' represents values as an array of booleans, most significant bit first; "
+                    + "'string' represents values as a string of '0' and '1' characters");
+
     public static final Field STATUS_UPDATE_INTERVAL_MS = Field.create("status.update.interval.ms")
             .withDisplayName("Status update interval (ms)")
             .withType(Type.INT) // Postgres doesn't accept long for this value
@@ -1387,6 +1434,7 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
     private final LogicalDecodingMessageFilter logicalDecodingMessageFilter;
     private final HStoreHandlingMode hStoreHandlingMode;
     private final IntervalHandlingMode intervalHandlingMode;
+    private final BitHandlingMode bitHandlingMode;
     private final SchemaRefreshMode schemaRefreshMode;
     private final LsnFlushMode lsnFlushMode;
     private final ReplicaIdentityMapper replicaIdentityMapper;
@@ -1413,6 +1461,7 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
         String hstoreHandlingModeStr = config.getString(PostgresConnectorConfig.HSTORE_HANDLING_MODE);
         this.hStoreHandlingMode = HStoreHandlingMode.parse(hstoreHandlingModeStr);
         this.intervalHandlingMode = IntervalHandlingMode.parse(config.getString(PostgresConnectorConfig.INTERVAL_HANDLING_MODE));
+        this.bitHandlingMode = BitHandlingMode.parse(config.getString(PostgresConnectorConfig.BIT_HANDLING_MODE));
         this.schemaRefreshMode = SchemaRefreshMode.parse(config.getString(SCHEMA_REFRESH_MODE));
         this.lsnFlushMode = resolveLsnFlushMode(config);
         final var replicaIdentityMapping = config.getString(REPLICA_IDENTITY_AUTOSET_VALUES);
@@ -1512,6 +1561,10 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
         return intervalHandlingMode;
     }
 
+    protected BitHandlingMode bitHandlingMode() {
+        return bitHandlingMode;
+    }
+
     protected boolean includeUnknownDatatypes() {
         return getConfig().getBoolean(INCLUDE_UNKNOWN_DATATYPES);
     }
@@ -1596,7 +1649,7 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
             .group(Field.Group.CONNECTION_ADVANCED_REPLICATION, PLUGIN_NAME, SLOT_NAME, PUBLICATION_NAME, PUBLICATION_AUTOCREATE_MODE, REPLICA_IDENTITY_AUTOSET_VALUES,
                     DROP_SLOT_ON_STOP, CREATE_FAIL_OVER_SLOT, STREAM_PARAMS, MAX_RETRIES, RETRY_DELAY_MS, STATUS_UPDATE_INTERVAL_MS, LSN_FLUSH_TIMEOUT_MS,
                     LSN_FLUSH_TIMEOUT_ACTION, XMIN_FETCH_INTERVAL)
-            .group(Field.Group.CONNECTOR, HSTORE_HANDLING_MODE, BINARY_HANDLING_MODE, SCHEMA_NAME_ADJUSTMENT_MODE, INTERVAL_HANDLING_MODE,
+            .group(Field.Group.CONNECTOR, HSTORE_HANDLING_MODE, BINARY_HANDLING_MODE, SCHEMA_NAME_ADJUSTMENT_MODE, INTERVAL_HANDLING_MODE, BIT_HANDLING_MODE,
                     LOGICAL_DECODING_MESSAGE_PREFIX_INCLUDE_LIST, LOGICAL_DECODING_MESSAGE_PREFIX_EXCLUDE_LIST, PUBLISH_VIA_PARTITION_ROOT, LSN_FLUSH_MODE,
                     SHOULD_FLUSH_LSN_IN_SOURCE_DB, UNAVAILABLE_VALUE_PLACEHOLDER, SKIPPED_OPERATIONS)
             .group(Field.Group.CONNECTOR_ADVANCED, SCHEMA_REFRESH_MODE, INCLUDE_UNKNOWN_DATATYPES, SOURCE_INFO_STRUCT_MAKER)

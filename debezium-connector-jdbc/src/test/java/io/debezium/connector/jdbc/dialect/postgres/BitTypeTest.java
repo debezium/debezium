@@ -15,6 +15,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.data.BitArray;
+import io.debezium.data.BitString;
 import io.debezium.data.Bits;
 import io.debezium.doc.FixFor;
 import io.debezium.sink.valuebinding.ValueBindDescriptor;
@@ -29,7 +31,7 @@ class BitTypeTest {
     @FixFor("debezium/dbz#2099")
     @DisplayName("Should register for Debezium Bits and PostgreSQL bit type names")
     void testRegistrationKeys() {
-        assertThat(BitType.INSTANCE.getRegistrationKeys()).containsExactly(Bits.LOGICAL_NAME, "BIT", "VARBIT");
+        assertThat(BitType.INSTANCE.getRegistrationKeys()).containsExactly(Bits.LOGICAL_NAME, BitString.LOGICAL_NAME, BitArray.LOGICAL_NAME, "BIT", "VARBIT");
     }
 
     @Test
@@ -70,6 +72,29 @@ class BitTypeTest {
     @DisplayName("Should bind unbounded varbit values using the payload bit length")
     void testBindUnboundedVarbitValue() {
         assertBindValue(Bits.schema(Integer.MAX_VALUE), new byte[]{ 0x05 }, "101");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3228")
+    @DisplayName("Should bind string and array bit values with their leading zeroes")
+    void testBindStringAndArrayBitValues() {
+        assertBindValue(BitString.builder(Integer.MAX_VALUE).build(), "0001", "0001");
+        assertBindValue(BitString.builder(Integer.MAX_VALUE).build(), "", "");
+        assertBindValue(BitArray.builder(Integer.MAX_VALUE).build(), List.of(false, false, false, true), "0001");
+        assertBindValue(BitArray.builder(Integer.MAX_VALUE).build(), List.of(), "");
+        assertBindValue(BitString.builder(8).build(), "101", "101");
+        assertBindValue(BitArray.builder(8).build(), List.of(true, false, true), "101");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3228")
+    @DisplayName("Should use bit varying for string and array bit values unless the source type is propagated")
+    void testTypeNameForStringAndArrayBitValues() {
+        assertThat(BitType.INSTANCE.getTypeName(Bits.schema(8), false)).isEqualTo("bit(8)");
+        assertThat(BitType.INSTANCE.getTypeName(BitString.builder(8).build(), false)).isEqualTo("bit varying(8)");
+        assertThat(BitType.INSTANCE.getTypeName(BitArray.builder(8).build(), false)).isEqualTo("bit varying(8)");
+        assertThat(BitType.INSTANCE.getTypeName(BitString.builder(Integer.MAX_VALUE).build(), false)).isEqualTo("bit varying");
+        assertThat(BitType.INSTANCE.getTypeName(BitString.builder(8).parameter("__debezium.source.column.type", "BIT").build(), false)).isEqualTo("bit(8)");
     }
 
     private void assertBindValue(Schema schema, Object value, String expected) {

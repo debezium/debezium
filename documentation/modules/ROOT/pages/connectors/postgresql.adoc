@@ -1532,6 +1532,7 @@ The following table describes how the connector maps basic types.
 |`BIT( > 1)`
 |`BYTES`
 |`io.debezium.data.Bits`
+(default)
 
 The `length` schema parameter contains an integer that represents the number of bits.
 The resulting `byte[]` contains the bits in little-endian form and is sized to contain the specified number of bits.
@@ -1540,10 +1541,29 @@ For example, `numBytes = n/8 + (n % 8 == 0 ? 0 : 1)` where `n` is the number of 
 |`BIT VARYING[(M)]`
 |`BYTES`
 |`io.debezium.data.Bits`
+(default)
 
 The `length` schema parameter contains an integer that represents the number of bits (2^31 - 1 in case no length is given for the column).
 The resulting `byte[]` contains the bits in little-endian form and is sized based on the content.
 The specified size `(M)` is stored in the length parameter of the `io.debezium.data.Bits` type.
+A value with leading zero bits cannot be told apart from the same value without them, for example `B'0001'` and `B'1'`.
+To keep the leading zero bits, set xref:postgresql-property-bit-handling-mode[`bit.handling.mode`] to `array` or `string`.
+
+|`BIT( > 1)`, `BIT VARYING[(M)]`
+|`ARRAY (BOOLEAN)`
+|`io.debezium.data.BitArray`
+(when `bit.handling.mode` is set to `array`)
+
+One boolean per bit, most significant bit first, for example `[false, false, false, true]` for `B'0001'`.
+The `length` schema parameter has the same meaning as for `io.debezium.data.Bits`.
+
+|`BIT( > 1)`, `BIT VARYING[(M)]`
+|`STRING`
+|`io.debezium.data.BitString`
+(when `bit.handling.mode` is set to `string`)
+
+The PostgreSQL text form of the value, for example `0001`.
+The `length` schema parameter has the same meaning as for `io.debezium.data.Bits`.
 
 |`SMALLINT`, `SMALLSERIAL`
 |`INT16`
@@ -3735,6 +3755,18 @@ For more information, see xref:postgresql-hstore-type[PostgreSQL `HSTORE` type].
 
 `string` represents intervals exactly by using the string pattern representation `P<years>Y<months>M<days>DT<hours>H<minutes>M<seconds>S`.
 For example: `P1Y2M3DT4H5M6.78S`.
+For more information, see xref:postgresql-basic-types[PostgreSQL basic types].
+
+|[[postgresql-property-bit-handling-mode]]<<postgresql-property-bit-handling-mode, `+bit.handling.mode+`>>
+|`integer`
+| Specifies how the connector should handle values for `bit(n > 1)` and `bit varying` columns.
+`bit(1)` columns are always represented as `BOOLEAN`.
+
+`integer` represents values as a little-endian byte array (`io.debezium.data.Bits`), which does not keep the leading zero bits of `bit varying` values.
+
+`array` represents values as an array of booleans (`io.debezium.data.BitArray`), most significant bit first.
+
+`string` represents values as a string of `0` and `1` characters (`io.debezium.data.BitString`).
 For more information, see xref:postgresql-basic-types[PostgreSQL basic types].
 
 |[[postgresql-property-database-sslmode]]<<postgresql-property-database-sslmode, `+database.sslmode+`>>

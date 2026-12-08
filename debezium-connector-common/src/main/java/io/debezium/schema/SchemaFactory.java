@@ -15,6 +15,8 @@ import org.apache.kafka.connect.data.SchemaBuilder;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.connector.AbstractSourceInfo;
 import io.debezium.connector.SnapshotRecord;
+import io.debezium.data.BitArray;
+import io.debezium.data.BitString;
 import io.debezium.data.Bits;
 import io.debezium.data.Enum;
 import io.debezium.data.EnumSet;
@@ -351,6 +353,20 @@ public class SchemaFactory {
         return SchemaBuilder.bytes()
                 .name(Bits.LOGICAL_NAME)
                 .version(Bits.SCHEMA_VERSION)
+                .parameter(Bits.LENGTH_FIELD, Integer.toString(length));
+    }
+
+    public SchemaBuilder datatypeBitArraySchema(int length) {
+        return SchemaBuilder.array(Schema.BOOLEAN_SCHEMA)
+                .name(BitArray.LOGICAL_NAME)
+                .version(BitArray.SCHEMA_VERSION)
+                .parameter(Bits.LENGTH_FIELD, Integer.toString(length));
+    }
+
+    public SchemaBuilder datatypeBitStringSchema(int length) {
+        return SchemaBuilder.string()
+                .name(BitString.LOGICAL_NAME)
+                .version(BitString.SCHEMA_VERSION)
                 .parameter(Bits.LENGTH_FIELD, Integer.toString(length));
     }
 
