@@ -54,6 +54,11 @@ public class NumberToZeroScaleConverter implements CustomConverter<SchemaBuilder
         else {
             decimalMode = RelationalDatabaseConnectorConfig.DecimalHandlingMode.PRECISE.asDecimalMode();
         }
+        if (decimalMode == JdbcValueConverters.DecimalMode.PRECISE_SPECIAL) {
+            // Oracle NUMBER cannot store NaN or infinity, and the zero-scale value is always finite,
+            // so the precise representation is used.
+            decimalMode = JdbcValueConverters.DecimalMode.PRECISE;
+        }
     }
 
     @Override

@@ -21,5 +21,6 @@ public class NumberToZeroScaleConverterConfig {
             .withWidth(ConfigDef.Width.MEDIUM)
             .withImportance(ConfigDef.Importance.MEDIUM)
             .withDescription("Specifies how DECIMAL and NUMERIC columns should be represented in change events. " +
-                    "Options are: PRECISE (default) - uses java.math.BigDecimal, DOUBLE - uses double, STRING - encodes values as formatted strings.");
+                    "Options are: PRECISE (default) - uses java.math.BigDecimal, PRECISE_SPECIAL - same as PRECISE, because Oracle NUMBER has no special values, "
+                    + "DOUBLE - uses double, STRING - encodes values as formatted strings.");
 }

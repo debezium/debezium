@@ -4232,6 +4232,38 @@ public class RecordsStreamProducerIT extends AbstractRecordsProducerTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3196")
+    public void testStreamMoneyInPreciseSpecialMode() throws Exception {
+        TestHelper.execute("CREATE TABLE salary (pk SERIAL, name VARCHAR(50), salary money, PRIMARY KEY(pk));");
+
+        startConnector(config -> config
+                .with(PostgresConnectorConfig.DECIMAL_HANDLING_MODE, DecimalHandlingMode.PRECISE_SPECIAL)
+                .with(PostgresConnectorConfig.SNAPSHOT_MODE, SnapshotMode.INITIAL)
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "public.salary"),
+                false);
+
+        waitForStreamingToStart();
+
+        // MONEY has no special values, so it keeps the representation of the precise mode
+        final String[][] inserts = {
+                { "'Joe'", "123.45", "123.45" },
+                { "'Jane'", "'-92233720368547758.08'::money", "-92233720368547758.08" },
+                { "'Jim'", "NULL", null } };
+        for (int i = 0; i < inserts.length; i++) {
+            consumer = testConsumer(1);
+            executeAndWait("INSERT INTO salary (name, salary) values (" + inserts[i][0] + ", " + inserts[i][1] + ");");
+
+            final SourceRecord rec = assertRecordInserted("public.salary", PK_FIELD, i + 1);
+            final List<SchemaAndValueField> expected = Arrays.asList(
+                    new SchemaAndValueField("salary", Decimal.builder(2).optional().build(),
+                            inserts[i][2] == null ? null : new BigDecimal(inserts[i][2])));
+
+            assertRecordSchemaAndValues(expected, rec, Envelope.FieldName.AFTER);
+            assertThat(consumer.isEmpty()).isTrue();
+        }
+    }
+
+    @Test
     @FixFor("DBZ-6648")
     public void shouldHandleNonNullIntervalFiledDelete() throws Exception {
         TestHelper.execute("CREATE TABLE test_interval (pk SERIAL, i interval NOT NULL, PRIMARY KEY(pk));");

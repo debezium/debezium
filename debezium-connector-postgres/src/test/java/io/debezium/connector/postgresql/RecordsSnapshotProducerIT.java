@@ -870,6 +870,42 @@ public class RecordsSnapshotProducerIT extends AbstractRecordsProducerTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3196")
+    public void shouldGenerateSnapshotForMoneyInPreciseSpecialMode() throws Exception {
+        TestHelper.dropAllSchemas();
+        TestHelper.executeDDL("postgres_create_tables.ddl");
+        TestHelper.execute(INSERT_CASH_TYPES_STMT);
+        TestHelper.execute(INSERT_NEGATIVE_CASH_TYPES_STMT);
+        TestHelper.execute("INSERT INTO cash_table (csh) VALUES ('-92233720368547758.08'::money)");
+        TestHelper.execute(INSERT_NULL_CASH_TYPES_STMT);
+
+        buildNoStreamProducer(TestHelper.defaultConfig()
+                .with(PostgresConnectorConfig.DECIMAL_HANDLING_MODE, DecimalHandlingMode.PRECISE_SPECIAL)
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "public.cash_table"));
+
+        final TestConsumer consumer = testConsumer(4, "public");
+        consumer.await(TestHelper.waitTimeForRecords() * 30, TimeUnit.SECONDS);
+
+        // MONEY has no special values, so it keeps the representation of the precise mode
+        final Map<Integer, BigDecimal> expectedValues = new HashMap<>();
+        expectedValues.put(1, new BigDecimal("1234.11"));
+        expectedValues.put(2, new BigDecimal("-1234.11"));
+        expectedValues.put(3, new BigDecimal("-92233720368547758.08"));
+        expectedValues.put(4, null);
+
+        consumer.process(record -> {
+            final Integer pk = ((Struct) record.key()).getInt32(PK_FIELD);
+            assertThat(expectedValues).containsKey(pk);
+            VerifyRecord.isValidRead(record, PK_FIELD, pk);
+            final List<SchemaAndValueField> expected = Collections.singletonList(
+                    new SchemaAndValueField("csh", Decimal.builder(2).optional().build(), expectedValues.remove(pk)));
+            assertRecordSchemaAndValues(expected, record, Envelope.FieldName.AFTER);
+        });
+
+        assertThat(expectedValues).isEmpty();
+    }
+
+    @Test
     @FixFor("DBZ-1413")
     public void shouldSnapshotDomainTypeWithPropagatedSourceTypeAttributes() throws Exception {
         TestHelper.dropAllSchemas();

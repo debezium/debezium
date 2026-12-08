@@ -2631,6 +2631,7 @@ zero_scale.decimal.mode=precise
 ----
 
 By default, the number is converted to `Decimal` type (`zero_scale.decimal.mode=precise`), but for completeness remaining two supported types (`double` and `string`) are supported as well.
+Because Oracle `NUMBER` values cannot be `NaN` or infinite, `zero_scale.decimal.mode=precise_special` produces the same `Decimal` type as `precise`.
 
 // Type: reference
 // ModuleID: oracle-boolean-data-type-mappings

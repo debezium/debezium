@@ -309,6 +309,30 @@ class PostgresValueConverterTest {
         assertThat(io.debezium.data.Decimal.toLogical(converted)).isEqualTo(SpecialValueDecimal.valueOf("1.25"));
     }
 
+    @FixFor("debezium/dbz#3196")
+    @Test
+    public void shouldUseDecimalForMoneyInPreciseSpecialMode() {
+        final PostgresValueConverter converter = preciseSpecialConverter();
+        final Column column = Column.editor()
+                .name("m")
+                .type("money")
+                .jdbcType(Types.DOUBLE)
+                .nativeType(PgOid.MONEY)
+                .optional(true)
+                .create();
+
+        // MONEY has no special values, so it keeps the representation of the precise mode
+        final Schema schema = converter.schemaBuilder(column).optional().build();
+        assertThat(schema.name()).isEqualTo(Decimal.LOGICAL_NAME);
+        assertThat(schema.parameters()).containsEntry(Decimal.SCALE_FIELD, "2");
+
+        final ValueConverter valueConverter = converter.converter(column, new Field("m", 0, schema));
+        assertThat(valueConverter.convert(new BigDecimal("-92233720368547758.08"))).isEqualTo(new BigDecimal("-92233720368547758.08"));
+        assertThat(valueConverter.convert(new BigDecimal("12.345"))).isEqualTo(new BigDecimal("12.35"));
+        assertThat(valueConverter.convert(1.5d)).isEqualTo(new BigDecimal("1.50"));
+        assertThat(valueConverter.convert(null)).isNull();
+    }
+
     private static PostgresValueConverter preciseSpecialConverter() {
         return PostgresValueConverter.of(
                 new PostgresConnectorConfig(Configuration.create()

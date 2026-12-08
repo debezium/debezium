@@ -117,6 +117,40 @@ class MongoMappingTypeTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3196")
+    void shouldConvertToDecimalWithSpecialValues() {
+        final var schema = MongoMappingType.schema("io.debezium.data.Decimal", null, null, null);
+        assertThat(schema.name()).isEqualTo(io.debezium.data.Decimal.LOGICAL_NAME);
+        assertThat(schema.isOptional()).isTrue();
+
+        final var finite = BsonDocument.parse("{\"price\":{\"$numberDecimal\":\"12345678901234567890123456789012.34\"}}").get("price");
+        final var converted = (Struct) MongoMappingType.convert(finite, schema);
+        converted.validate();
+        assertThat(io.debezium.data.Decimal.toLogical(converted).getDecimalValue()).contains(new BigDecimal("12345678901234567890123456789012.34"));
+
+        final var values = BsonDocument.parse("{"
+                + "\"decimalNaN\":{\"$numberDecimal\":\"NaN\"},"
+                + "\"decimalInf\":{\"$numberDecimal\":\"Infinity\"},"
+                + "\"decimalNegInf\":{\"$numberDecimal\":\"-Infinity\"},"
+                + "\"doubleNaN\":{\"$numberDouble\":\"NaN\"},"
+                + "\"doubleInf\":{\"$numberDouble\":\"Infinity\"},"
+                + "\"doubleNegInf\":{\"$numberDouble\":\"-Infinity\"}}");
+        final Map<String, String> expected = Map.of(
+                "decimalNaN", io.debezium.data.Decimal.NAN,
+                "decimalInf", io.debezium.data.Decimal.POSITIVE_INFINITY,
+                "decimalNegInf", io.debezium.data.Decimal.NEGATIVE_INFINITY,
+                "doubleNaN", io.debezium.data.Decimal.NAN,
+                "doubleInf", io.debezium.data.Decimal.POSITIVE_INFINITY,
+                "doubleNegInf", io.debezium.data.Decimal.NEGATIVE_INFINITY);
+        expected.forEach((field, special) -> {
+            final var struct = (Struct) MongoMappingType.convert(values.get(field), schema);
+            struct.validate();
+            assertThat(struct.getString(io.debezium.data.Decimal.SPECIAL_FIELD)).as(field).isEqualTo(special);
+            assertThat(struct.get(io.debezium.data.Decimal.VALUE_FIELD)).as(field).isNull();
+        });
+    }
+
+    @Test
     @FixFor("debezium/dbz#1715")
     void shouldSerializeSelectedBsonValuesAsExtendedJson() {
         final var schema = MongoMappingType.schema("io.debezium.data.Json", null, null, null);
