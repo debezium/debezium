@@ -659,7 +659,7 @@ In this example, the `after` field contains the values of the new row's `id`, `c
 |3
 |`source`
 |Mandatory field that describes the source metadata for the event.
-This field contains information that you can use to compare this event with other events, with regard to the origin of the events, the order in which the events occurred, and whether events were part of the same transaction.
+This field contains information that you can use to compare this event with other events, with regard to the origin of the events and the order in which the events occurred.
 The source metadata includes:
 
 * {prodname} version
@@ -1926,3 +1926,9 @@ If a captured table has more than one column family, or gets its second column f
 
 Before state in updates:: By default, CockroachDB changefeeds do not include the previous row state.
 To include the `before` field in update events, set `cockroachdb.changefeed.include.diff=true` to enable the `diff` changefeed option.
+
+Transaction metadata:: The connector cannot provide transaction metadata.
+A CockroachDB changefeed message contains the commit timestamp of a row, but it does not identify the transaction that changed the row.
+In addition, the rows that a transaction changes do not arrive together.
+As a result, the connector cannot emit transaction boundary events or add transaction information to change events.
+If you set the `provide.transaction.metadata` property to `true`, the connector reports a configuration error and does not start.
