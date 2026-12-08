@@ -3691,6 +3691,7 @@ For example, with the default offset flush interval of 60 seconds, the default o
 
 To keep a restart from replaying more records than the state keeps, whatever the rate, set <<debezium-source-offset-flush-interval-ms, `debezium.source.offset.flush.interval.ms`>> to `0`.
 {prodname} then commits the offsets after every batch, and a restart replays at most one batch, that is, at most `debezium.source.max.batch.size` records.
+Each connector describes `max.batch.size` in its configuration properties, for example, the PostgreSQL connector property xref:{link-postgresql-connector}#postgresql-property-max-batch-size[`max.batch.size`].
 Committing more often adds a write to the offset store for every batch.
 
 With the default of 100000 records, the state of a table that received at least that many records uses about 15 MB of memory and up to 16 MB of disk.
