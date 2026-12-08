@@ -3353,9 +3353,11 @@ For more information, see <<zerobus-kafka-route, Kafka route>>.
 Zerobus accepts only records that match the target table schema.
 On the `zerobus-rest` and `kafka` routes, and with the default `typed` <<zerobus-payload-mode, payload mode>> of the `zerobus` route, configure {prodname} to emit flat JSON by applying the {link-prefix}:{link-event-flattening}#new-record-state-extraction[`ExtractNewRecordState` SMT] with `schemas.enable=false`.
 With the `envelope` payload mode, the sink writes the whole change event instead, as described in <<zerobus-envelope-row-contract, Envelope row contract>>.
-Delivery uses an at-least-once guarantee.
+By default, delivery uses an at-least-once guarantee.
 As a result, the sink might deliver the same record more than once.
 Configure downstream consumers to deduplicate records, for example, by using the `idempotency_key` of an envelope row, or the source position that the record carries.
+The gRPC route can also deliver each record exactly once.
+For more information, see <<zerobus-exactly-once-delivery, Exactly-once delivery>>.
 To enable the service to write data to the target table, the following requirements apply:
 
 * The target table must be a Unity Catalog-managed Delta table or a streaming table.
@@ -3368,6 +3370,16 @@ To enable the service to write data to the target table, the following requireme
 
 [id="debezium-server-zerobus-grpc-route-configuration"]
 ===== gRPC route (`zerobus`)
+
+[NOTE]
+====
+The Zerobus Java SDK that the gRPC route uses includes native libraries for Linux and Windows only.
+To run the gRPC route on macOS, download the `libzerobus_jni-osx-aarch64.dylib` or `libzerobus_jni-osx-x86_64.dylib` file from the https://github.com/databricks/zerobus-sdk/releases[Zerobus SDK release] whose Java version matches the `zerobus-ingest-sdk` JAR file in the `lib` directory of {prodname} Server.
+Rename the file to `libzerobus_jni.dylib`, and add its directory to the Java library path, for example, by setting `JAVA_OPTS="-Djava.library.path=<directory>"` before you start {prodname} Server.
+Use the library from the same release as the JAR file, because the SDK verifies that the library matches its native interface.
+If a later SDK release includes the macOS libraries in the JAR file again, these steps are not needed.
+The REST route and the Kafka route do not use native libraries.
+====
 
 The following table describes the properties that control how Zerobus Ingest behaves when it uses gRPC streams to maintain connections between {prodname} and Zerobus endpoints.
 
@@ -3509,6 +3521,33 @@ Set the value to `0` to disable periodic logging.
 This setting does not affect availability of metrics over JMX.
 For more information, see <<zerobus-monitoring, Monitoring>>.
 
+|[[zerobus-delivery-guarantee]]<<zerobus-delivery-guarantee, `debezium.sink.zerobus.delivery.guarantee`>>
+|`at-least-once`
+|Specifies the delivery guarantee of the sink.
+Set one of the following values:
+
+`at-least-once`:: After a restart, the sink can write again the records that it wrote after the last offset commit.
+`exactly-once`:: The sink writes through Zerobus persistent streams, and skips the records that already landed in the target table.
+Requires <<zerobus-exactly-once-state-dir, `exactly.once.state.dir`>>.
+For more information, see <<zerobus-exactly-once-delivery, Exactly-once delivery>>.
+
+|[[zerobus-exactly-once-state-dir]]<<zerobus-exactly-once-state-dir, `debezium.sink.zerobus.exactly.once.state.dir`>>
+|No default value.
+|Specifies the directory in which the sink keeps its exactly-once state: for each target table, the ID of the persistent stream, and the Zerobus offset and a hash of the source position of each record that it sent.
+Required when <<zerobus-delivery-guarantee, `delivery.guarantee`>> is `exactly-once`.
+Use storage that persists across restarts, like the storage of the offsets, and do not share the directory between {prodname} Server instances.
+
+|[[zerobus-exactly-once-retained-records]]<<zerobus-exactly-once-retained-records, `debezium.sink.zerobus.exactly.once.retained.records`>>
+|`100000`
+|Specifies how many of the most recent records of each target table the exactly-once state keeps.
+The value must cover the records that the source can replay after a restart, that is, the records that the sink writes to a table between two offset commits.
+If the source replays a record whose entry the state no longer keeps, the sink writes the record again.
+For more information, see <<zerobus-exactly-once-sizing, Sizing the exactly-once state>>.
+
+|[[zerobus-exactly-once-resume-timeout-ms]]<<zerobus-exactly-once-resume-timeout-ms, `debezium.sink.zerobus.exactly.once.resume.timeout.ms`>>
+|`180000`
+|Specifies the time, in milliseconds, during which the sink keeps trying to resume a persistent stream that Zerobus still holds for an earlier session, for example, after the process stopped unexpectedly.
+
 |===
 
 In the preceding table, several Zerobus sink properties list the default value `The SDK default`.
@@ -3581,7 +3620,7 @@ To keep only the matching events instead, set <<debezium-transforms-name-negate,
 
 Events that the `Filter` transformation drops still commit their source offsets, so the source position keeps advancing even when a batch contains only dropped events.
 
-The sink provides an at-least-once delivery guarantee.
+Unless you enable <<zerobus-exactly-once-delivery, exactly-once delivery>>, the sink provides an at-least-once delivery guarantee.
 For each contiguous target-table group, the sink serializes and validates every record before ingestion, ingests the group, and waits for Zerobus to acknowledge the final record.
 The sink commits source offsets only after every target-table group in the batch succeeds.
 If a later group fails, an earlier acknowledged group can be replayed because the source batch remains uncommitted.
@@ -3603,6 +3642,78 @@ debezium.sink.zerobus.max.record.bytes=10000000
 debezium.sink.zerobus.json.flexible.fields.encoding=string
 debezium.sink.zerobus.idempotency.mode=source
 debezium.sink.zerobus.tombstone.handling.mode=event
+----
+
+// Type: concept
+// Title: Databricks Zerobus Ingest exactly-once delivery
+[[zerobus-exactly-once-delivery]]
+====== Exactly-once delivery
+
+{prodname} commits source offsets periodically, as specified by <<debezium-source-offset-flush-interval-ms, `debezium.source.offset.flush.interval.ms`>>.
+If {prodname} Server stops after Zerobus has acknowledged a batch, but before the offsets of the batch are committed, the source sends those events again after the restart.
+With the default at-least-once guarantee, the sink writes them again, and the target table receives duplicate rows.
+
+When you set <<zerobus-delivery-guarantee, `delivery.guarantee`>> to `exactly-once`, the gRPC route writes each record to the target table exactly once.
+The route supports this guarantee in both payload modes, and in both record formats of the envelope mode.
+The REST route and the Kafka route support only at-least-once delivery.
+
+Exactly-once delivery uses Zerobus persistent streams.
+The sink opens one persistent stream for each target table, and Zerobus assigns an offset to each record that the stream receives.
+In the directory that <<zerobus-exactly-once-state-dir, `exactly.once.state.dir`>> specifies, the sink keeps a state file for each table, with the ID of the stream and, for each record, its Zerobus offset and a hash of its source position.
+The sink writes the state file to disk before it sends the records that the file describes.
+
+After a restart, the sink resumes the persistent stream of each table, and Zerobus returns the offset of the last record that it committed.
+The records at or below that offset are already in the table.
+When the source sends one of those records again, the sink recognizes it by its source position, skips it, and commits its offset.
+The sink sends the other records again.
+
+Zerobus closes the connection of a stream periodically, and the Zerobus SDK reconnects to the same stream without help from the sink.
+If the SDK cannot recover a stream, the batch fails without committing its offsets, and the sink resumes the stream when {prodname} Server restarts.
+
+.Requirements and limitations
+* The Databricks workspace must have Zerobus exactly-once delivery enabled.
+* The state directory must persist across restarts, and only one {prodname} Server instance can use it.
+If you delete the state directory, the sink creates new streams, and it can write duplicates of the records that it wrote before the last offset commit.
+* The sink cannot match the records of a snapshot by their source position, so it delivers them at least once.
+The records of an initial snapshot share a source position, and an incremental snapshot sends each chunk with the position at which its window closed.
+If a snapshot restarts, the sink writes its records again.
+While an incremental snapshot runs, the streaming records that the sink writes are also delivered at least once.
+* Do not change transformations, filters, or routing while records written before the last offset commit can still be replayed.
+The sink matches replayed records by their source position, and a different configuration can map that position to other records.
+* If the sink cannot resume the stream of a table, for example, because Zerobus deleted it, the connector stops with an error.
+
+[[zerobus-exactly-once-sizing]]
+.Sizing the exactly-once state
+The sink recognizes a replayed record only while the state still keeps its entry.
+For each table, the state keeps the number of most recent records that <<zerobus-exactly-once-retained-records, `exactly.once.retained.records`>> specifies.
+After a restart, the source replays the records sent since the last offset commit, so the state must keep at least the records that a table receives between two offset commits.
+For example, with the default offset flush interval of 60 seconds, the default of 100000 records covers a table that receives up to about 1600 records per second.
+
+To keep a restart from replaying more records than the state keeps, whatever the rate, set <<debezium-source-offset-flush-interval-ms, `debezium.source.offset.flush.interval.ms`>> to `0`.
+{prodname} then commits the offsets after every batch, and a restart replays at most one batch, that is, at most `debezium.source.max.batch.size` records.
+Committing more often adds a write to the offset store for every batch.
+
+With the default of 100000 records, the state of a table that received at least that many records uses about 15 MB of memory and up to 16 MB of disk.
+
+The sink logs a warning in the following situations:
+
+* The state drops the entries of records whose offsets might not be committed yet.
+If {prodname} Server stops before the offsets are committed, the source replays those records, and the sink writes them again.
+* After a restart, the source replays records that are already in the table, but whose entries the state no longer keeps.
+The sink writes those records again, and the warning reports how many records the table now holds twice.
+
+The following example enables exactly-once delivery:
+
+[source,properties]
+----
+debezium.sink.type=zerobus
+debezium.sink.zerobus.endpoint=<workspace-id>.zerobus.<region>.cloud.databricks.com
+debezium.sink.zerobus.workspace.url=https://<workspace-host>
+debezium.sink.zerobus.client.id=<client-id>
+debezium.sink.zerobus.client.secret=<client-secret>
+
+debezium.sink.zerobus.delivery.guarantee=exactly-once
+debezium.sink.zerobus.exactly.once.state.dir=data/zerobus-state
 ----
 
 [id="debezium-server-zerobus-grpc-injection-points"]
