@@ -378,6 +378,41 @@ the following events are available:
 - `PollingStoppedEvent` is fired when {prodname} engine stops polling the connector for changes
 - `DebeziumCompletionEvent` is fired after the {prodname} engine completes it's shutdown. It includes all the information about whether the prior execution was successful or if it failed, the reason and error why
 
+== Offsets committed event
+
+The `OffsetsCommittedEvent` is fired after the {prodname} engine stores the offsets of the records that were processed, and tells which offsets it stored.
+An application that keeps its own state about the records it processed, for example to recognize the records that the connector sends again after a restart, can use the event to drop the state of the records whose offsets are stored:
+
+```java
+import io.debezium.runtime.events.OffsetsCommittedEvent;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+
+@ApplicationScoped
+public class OffsetsCommittedListener {
+
+    public void committed(@Observes OffsetsCommittedEvent event) {
+        event.getCommittedOffsets().offsets().forEach((partition, offset) -> {
+            // the connector does not send again the records of this source partition up to this offset
+        });
+    }
+}
+```
+
+The event is fired in the following situations:
+
+- After a batch of records is processed, when the engine stores the offsets.
+How often the engine stores them depends on the `offset.flush.interval.ms` property, which is described in xref:development/engine.adoc#engine-properties[Engine Properties].
+With `offset.flush.interval.ms=0`, the event is fired after every batch.
+- When the engine stops, after it stores the offsets for the last time.
+
+The event is not fired when there are no offsets to store, or when the engine fails to store them.
+It is fired synchronously, on the thread that stored the offsets, so an observer that takes a long time delays the processing of the next batch.
+If an observer throws an exception, the engine logs it, and the offsets remain stored.
+The tasks of a connector share the offsets to store, so when a connector runs more than one task, a commit can also store the offsets of the records that other tasks processed.
+`getCommittedOffsets().offsets()` tells, for each source partition, the offset that the commit stored, and `getCommittedOffsets().id()` numbers the commits, from 1, in the order in which they happen.
+The events are fired in that order, and the engine does not start the next commit until the observers return.
+
 == Heartbeat events
 
 it's possible to listen heartbeat events in your quarkus application:
