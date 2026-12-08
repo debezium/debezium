@@ -23,6 +23,8 @@ import org.apache.kafka.connect.data.Timestamp;
 import org.apache.kafka.connect.errors.DataException;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.doc.FixFor;
+
 /**
  * Tests of {@link StateBuilder}.
  *
@@ -87,6 +89,7 @@ public class StateBuilderTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3215")
     public void shouldOmitNullValueOfFieldWithDefault() {
         final var row = SchemaBuilder.struct().name("row")
                 .field("id", Schema.INT32_SCHEMA)
@@ -102,6 +105,7 @@ public class StateBuilderTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3215")
     public void shouldOmitNullValueOfNestedFieldWithDefault() {
         final var inner = SchemaBuilder.struct().field("a", Schema.STRING_SCHEMA).field("b", SchemaBuilder.string().optional().defaultValue("x").build()).build();
         final var schema = SchemaBuilder.struct().field("s", inner).build();
