@@ -740,7 +740,7 @@ alterSpecification
     indexName = uid? indexColumnNames referenceDefinition                    # alterByAddForeignKey
     | ADD (CONSTRAINT name = uid?)? CHECK '(' expression ')'                 # alterByAddCheckTableConstraint
     | ALGORITHM '='? algType = (DEFAULT | INSTANT | INPLACE | COPY | NOCOPY) # alterBySetAlgorithm
-    | ALTER COLUMN? uid (SET DEFAULT defaultValue | DROP DEFAULT)            # alterByChangeDefault
+    | ALTER COLUMN? ifExists? uid (SET DEFAULT defaultValue | DROP DEFAULT)  # alterByChangeDefault // here ifExists is MariaDB-specific only
     | CHANGE COLUMN? ifExists? oldColumn = uid // here ifExists is MariaDB-specific only
     newColumn = uid columnDefinition (FIRST | AFTER afterColumn = uid)? # alterByChangeColumn
     | RENAME COLUMN ifExists? oldColumn = uid TO newColumn = uid        # alterByRenameColumn
