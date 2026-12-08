@@ -64,11 +64,14 @@ import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonGenerator;
 
 import io.debezium.config.CommonConnectorConfig.BinaryHandlingMode;
+import io.debezium.connector.postgresql.PostgresConnectorConfig.BitHandlingMode;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.HStoreHandlingMode;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.IntervalHandlingMode;
 import io.debezium.connector.postgresql.connection.DateTimeFormat;
 import io.debezium.connector.postgresql.data.Ltree;
 import io.debezium.connector.postgresql.proto.PgProto;
+import io.debezium.data.BitArray;
+import io.debezium.data.BitString;
 import io.debezium.data.Bits;
 import io.debezium.data.Json;
 import io.debezium.data.SpecialValueDecimal;
@@ -175,6 +178,7 @@ public class PostgresValueConverter extends JdbcValueConverters {
     private final TypeRegistry typeRegistry;
     private final HStoreHandlingMode hStoreMode;
     private final IntervalHandlingMode intervalMode;
+    private final BitHandlingMode bitMode;
 
     /**
      * The current database's character encoding.
@@ -198,6 +202,7 @@ public class PostgresValueConverter extends JdbcValueConverters {
                 connectorConfig.hStoreHandlingMode(),
                 connectorConfig.binaryHandlingMode(),
                 connectorConfig.intervalHandlingMode(),
+                connectorConfig.bitHandlingMode(),
                 new UnchangedToastedPlaceholder(connectorConfig),
                 connectorConfig.moneyFractionDigits());
     }
@@ -205,7 +210,7 @@ public class PostgresValueConverter extends JdbcValueConverters {
     protected PostgresValueConverter(Charset databaseCharset, DecimalMode decimalMode,
                                      TemporalPrecisionMode temporalPrecisionMode, ZoneOffset defaultOffset,
                                      BigIntUnsignedMode bigIntUnsignedMode, boolean includeUnknownDatatypes, TypeRegistry typeRegistry,
-                                     HStoreHandlingMode hStoreMode, BinaryHandlingMode binaryMode, IntervalHandlingMode intervalMode,
+                                     HStoreHandlingMode hStoreMode, BinaryHandlingMode binaryMode, IntervalHandlingMode intervalMode, BitHandlingMode bitMode,
                                      UnchangedToastedPlaceholder unchangedToastedPlaceholder, int moneyFractionDigits) {
         super(decimalMode, temporalPrecisionMode, defaultOffset, null, bigIntUnsignedMode, binaryMode);
         this.databaseCharset = databaseCharset;
@@ -214,6 +219,7 @@ public class PostgresValueConverter extends JdbcValueConverters {
         this.typeRegistry = typeRegistry;
         this.hStoreMode = hStoreMode;
         this.intervalMode = intervalMode;
+        this.bitMode = bitMode;
         this.moneyFractionDigits = moneyFractionDigits;
         this.unchangedToastedPlaceholder = unchangedToastedPlaceholder;
     }
@@ -222,11 +228,12 @@ public class PostgresValueConverter extends JdbcValueConverters {
     public SchemaBuilder schemaBuilder(Column column) {
         int oidValue = column.nativeType();
         switch (oidValue) {
-            case PgOid.BIT:
             case PgOid.BIT_ARRAY:
                 return column.length() > 1 ? Bits.builder(column.length()) : SchemaBuilder.bool();
+            case PgOid.BIT:
+                return column.length() > 1 ? bitsSchemaBuilder(column.length()) : SchemaBuilder.bool();
             case PgOid.VARBIT:
-                return Bits.builder(column.length());
+                return bitsSchemaBuilder(column.length());
             case PgOid.INTERVAL:
                 if (temporalPrecisionMode == TemporalPrecisionMode.STRUCTURED) {
                     return StructuredDuration.builder();
@@ -901,8 +908,22 @@ public class PostgresValueConverter extends JdbcValueConverters {
         return super.convertBit(column, fieldDefn, data);
     }
 
+    private SchemaBuilder bitsSchemaBuilder(int length) {
+        switch (bitMode) {
+            case ARRAY:
+                return BitArray.builder(length);
+            case STRING:
+                return BitString.builder(length);
+            default:
+                return Bits.builder(length);
+        }
+    }
+
     @Override
     protected ValueConverter convertBits(Column column, Field fieldDefn) {
+        if (bitMode != BitHandlingMode.INTEGER && (column.nativeType() == PgOid.VARBIT || column.length() > 1)) {
+            return data -> convertBitString(column, fieldDefn, data);
+        }
         // VARBIT maps to BYTES, so always use the byte-array conversion path.
         // (The base class routes length-1 columns to convertBit/boolean, which would
         // conflict with the Bits schema and emit null.)
@@ -911,6 +932,25 @@ public class PostgresValueConverter extends JdbcValueConverters {
             return data -> convertBits(column, fieldDefn, data, numBytes);
         }
         return super.convertBits(column, fieldDefn);
+    }
+
+    private Object convertBitString(Column column, Field fieldDefn, Object data) {
+        final Object fallback = bitMode == BitHandlingMode.ARRAY ? Collections.emptyList() : "";
+        return convertValue(column, fieldDefn, data, fallback, (r) -> {
+            final Object value = data instanceof PGobject pgObject ? pgObject.getValue() : data;
+            if (value instanceof String str) {
+                if (bitMode == BitHandlingMode.STRING) {
+                    r.deliver(str);
+                }
+                else {
+                    final List<Boolean> bits = new ArrayList<>(str.length());
+                    for (int i = 0; i < str.length(); i++) {
+                        bits.add(str.charAt(i) == '1');
+                    }
+                    r.deliver(bits);
+                }
+            }
+        });
     }
 
     @Override
