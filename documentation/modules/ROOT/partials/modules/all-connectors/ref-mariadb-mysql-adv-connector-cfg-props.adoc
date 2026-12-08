@@ -573,6 +573,12 @@ The connector rejects an unsupported table before emitting snapshot data or stre
 Add a primary key, configure an explicit message key, or disable this mode to capture such a table.
 +
 Because the schema is read from the binlog itself, the connector correctly resumes streaming after a restart that occurs in the middle of a multi-row `INSERT` or `UPDATE` operation.
++
+This mode works with any `snapshot.mode`.
+For modes that do not snapshot data (for example `no_data`), a fresh connector records the current binlog position before it begins streaming, so it captures only changes that occur from that point forward, rather than replaying the earliest available binlog.
++
+The two modes are not fully equivalent: schema attributes that exist only in DDL statements (for example, column default values and the integer display width) are not part of the reconstructed schema.
+For the advantages and limitations of each mode, see xref:{context}-comparing-schema-history-and-binlog-metadata-modes[the comparison between the schema history and the binlog metadata mode].
 
 [id="{context}-property-binlog-metadata-based-schema-change-events"]
 xref:{context}-property-binlog-metadata-based-schema-change-events[`binlog.metadata.based.schema.change.events`]::
@@ -611,12 +617,6 @@ If the connector resumes from an offset before the change, for example after a r
 * A change is not reported for a table that the connector has not yet read a `TABLE_MAP` event for, such as a change between the snapshot and the first row change of the table.
 * Only changes to attributes that are present in `TABLE_MAP` metadata are detected: column names, types, lengths, character sets, nullability, `ENUM`/`SET` values, and the primary key.
 * A change is not reported when a DDL statement that the connector could not parse was skipped, because the connector then discards the structures that it compares against.
-+
-This mode works with any `snapshot.mode`.
-For modes that do not snapshot data (for example `no_data`), a fresh connector records the current binlog position before it begins streaming, so it captures only changes that occur from that point forward, rather than replaying the earliest available binlog.
-+
-The two modes are not fully equivalent: schema attributes that exist only in DDL statements (for example, column default values and the integer display width) are not part of the reconstructed schema.
-For the advantages and limitations of each mode, see xref:{context}-comparing-schema-history-and-binlog-metadata-modes[the comparison between the schema history and the binlog metadata mode].
 
 [id="{context}-property-signal-data-collection"]
 xref:{context}-property-signal-data-collection[`signal.data.collection`]::
