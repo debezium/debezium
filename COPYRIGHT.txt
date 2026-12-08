@@ -18,6 +18,7 @@ Ahmed Bayraktar
 Ahmed Eljami
 Ahmed Rachid Hazourli
 Aidas
+Aindriu Lavelle
 Aindriú Lavelle
 Akshansh Jain
 Akshat Sapra
@@ -205,6 +206,7 @@ Cyril Scetbon
 César Martínez
 Daan Gerits
 Daan Roosen
+Dan Grabski
 Dana Stott
 Daniel Eriksson
 Daniel Petisme
