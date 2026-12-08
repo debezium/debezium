@@ -540,7 +540,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                 final RecordProcessor<?> processor = createRecordProcessor(processorClassName, task);
                 processor.initialize(recordService, transformations);
                 synchronized (pollingFutures) {
-                    pollingFutures.add(taskCompletionService.submit(new PollRecords(task, processor, state, pollingThread)));
+                    pollingFutures.add(taskCompletionService.submit(new PollRecords(task, processor, state, pollingThread, connectorCallback)));
                 }
             }
         }
@@ -616,7 +616,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
     private RecordProcessor<?> createRecordProcessor(String processorClassName, EngineSourceTask task) {
 
         if (ParallelSmtBatchProcessor.class.getName().equals(processorClassName)) {
-            return ParallelSmtBatchProcessor.create(new SourceRecordCommitter(task),
+            return ParallelSmtBatchProcessor.create(new SourceRecordCommitter(task, connectorCallback),
                     handler,
                     watcher,
                     shutdown,
@@ -624,7 +624,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     config.asMap());
         }
         if (ParallelSmtAndConvertBatchProcessor.class.getName().equals(processorClassName)) {
-            final SourceRecordCommitter sourceCommitter = new SourceRecordCommitter(task);
+            final SourceRecordCommitter sourceCommitter = new SourceRecordCommitter(task, connectorCallback);
             return ParallelSmtAndConvertBatchProcessor.create(new ConvertingRecordCommitter(sourceCommitter),
                     sourceCommitter,
                     recordConverter,
@@ -635,7 +635,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     config.asMap());
         }
         if (ParallelSmtConsumerProcessor.class.getName().equals(processorClassName)) {
-            return ParallelSmtConsumerProcessor.create(new SourceRecordCommitter(task),
+            return ParallelSmtConsumerProcessor.create(new SourceRecordCommitter(task, connectorCallback),
                     consumer,
                     watcher,
                     shutdown,
@@ -643,7 +643,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     config.asMap());
         }
         if (ParallelSmtAndConvertConsumerProcessor.class.getName().equals(processorClassName)) {
-            return ParallelSmtAndConvertConsumerProcessor.create(new SourceRecordCommitter(task),
+            return ParallelSmtAndConvertConsumerProcessor.create(new SourceRecordCommitter(task, connectorCallback),
                     consumer,
                     recordConverter,
                     watcher,
@@ -652,7 +652,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     config.asMap());
         }
         if (ParallelSmtAsyncConsumerProcessor.class.getName().equals(processorClassName)) {
-            return ParallelSmtAsyncConsumerProcessor.create(new SourceRecordCommitter(task),
+            return ParallelSmtAsyncConsumerProcessor.create(new SourceRecordCommitter(task, connectorCallback),
                     (Consumer<SourceRecord>) consumer,
                     shutdown,
                     shutdownWorkflow(),
@@ -661,7 +661,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     config.asMap());
         }
         if (ParallelSmtAndConvertAsyncConsumerProcessor.class.getName().equals(processorClassName)) {
-            return ParallelSmtAndConvertAsyncConsumerProcessor.create(new SourceRecordCommitter(task),
+            return ParallelSmtAndConvertAsyncConsumerProcessor.create(new SourceRecordCommitter(task, connectorCallback),
                     consumer,
                     recordConverter,
                     watcher,
@@ -772,8 +772,10 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                         Thread.currentThread().setContextClassLoader(this.classLoader);
                         try {
                             LOGGER.debug("Committing task's offset.");
-                            commitOffsets(task.context().offsetStorageWriter(), task.context().offsetCommitLock(), task.context().clock(), commitTimeout,
-                                    task.connectTask(), true);
+                            if (commitOffsets(task.context().offsetStorageWriter(), task.context().offsetCommitLock(), task.context().clock(),
+                                    commitTimeout, task.connectTask(), true)) {
+                                notifyOffsetsCommitted(connectorCallback);
+                            }
                         }
                         catch (InterruptedException e) {
                             // Keep the interrupt status for the rest of the stop; the failure is still recorded below.
@@ -1067,6 +1069,20 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
         finally {
             offsetCommitLock.unlock();
         }
+    }
+
+    /**
+     * Tells the {@link ConnectorCallback} that a commit stored the offsets. Its failure is only logged: the offsets are stored.
+     */
+    private static void notifyOffsetsCommitted(final Optional<ConnectorCallback> connectorCallback) {
+        connectorCallback.ifPresent(callback -> {
+            try {
+                callback.offsetsCommitted();
+            }
+            catch (RuntimeException e) {
+                LOGGER.warn("The offsets were stored, but the connector callback failed after the commit.", e);
+            }
+        });
     }
 
     @Override
@@ -1432,13 +1448,13 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
         private final SourceRecordCommitter committer;
 
         PollRecords(final EngineSourceTask task, final RecordProcessor processor, final AtomicReference<State> engineState,
-                    final ThreadLocal<Boolean> pollingThread) {
+                    final ThreadLocal<Boolean> pollingThread, final Optional<ConnectorCallback> connectorCallback) {
             super(Configuration.from(task.context().config()).getInteger(EmbeddedEngineConfig.ERRORS_MAX_RETRIES));
             this.task = task;
             this.processor = processor;
             this.engineState = engineState;
             this.pollingThread = pollingThread;
-            this.committer = new SourceRecordCommitter(task);
+            this.committer = new SourceRecordCommitter(task, connectorCallback);
         }
 
         @Override
@@ -1501,12 +1517,14 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
         final OffsetCommitPolicy offsetCommitPolicy;
         final io.debezium.util.Clock clock;
         final long commitTimeout;
+        final Optional<ConnectorCallback> connectorCallback;
 
         private long recordsSinceLastCommit = 0;
         private long timeOfLastCommitMillis = 0;
 
-        SourceRecordCommitter(final EngineSourceTask task) {
+        SourceRecordCommitter(final EngineSourceTask task, final Optional<ConnectorCallback> connectorCallback) {
             this.task = task.connectTask();
+            this.connectorCallback = connectorCallback;
             this.offsetWriter = task.context().offsetStorageWriter();
             this.offsetCommitLock = task.context().offsetCommitLock();
             this.offsetCommitPolicy = task.context().offsetCommitPolicy();
@@ -1529,6 +1547,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     if (commitOffsets(offsetWriter, offsetCommitLock, clock, commitTimeout, task, false)) {
                         recordsSinceLastCommit = 0;
                         timeOfLastCommitMillis = clock.currentTimeInMillis();
+                        notifyOffsetsCommitted(connectorCallback);
                     }
                 }
                 catch (TimeoutException e) {
