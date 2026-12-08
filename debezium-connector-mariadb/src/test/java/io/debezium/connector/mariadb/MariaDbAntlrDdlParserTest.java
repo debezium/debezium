@@ -5,7 +5,11 @@
  */
 package io.debezium.connector.mariadb;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import java.util.List;
+
+import org.junit.jupiter.api.Test;
 
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.connector.binlog.BinlogAntlrDdlParserTest;
@@ -15,8 +19,10 @@ import io.debezium.connector.mariadb.charset.MariaDbCharsetRegistry;
 import io.debezium.connector.mariadb.jdbc.MariaDbDefaultValueConverter;
 import io.debezium.connector.mariadb.jdbc.MariaDbValueConverters;
 import io.debezium.connector.mariadb.util.MariaDbValueConvertersFactory;
+import io.debezium.doc.FixFor;
 import io.debezium.jdbc.TemporalPrecisionMode;
 import io.debezium.relational.RelationalDatabaseConnectorConfig;
+import io.debezium.relational.Table;
 import io.debezium.relational.Tables;
 import io.debezium.relational.ddl.DdlChanges;
 import io.debezium.relational.ddl.SimpleDdlParserListener;
@@ -68,6 +74,21 @@ public class MariaDbAntlrDdlParserTest extends BinlogAntlrDdlParserTest<MariaDbV
     @Override
     protected List<String> extractEnumAndSetOptions(List<String> enumValues) {
         return MariaDbAntlrDdlParser.extractEnumAndSetOptions(enumValues);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3275")
+    public void shouldParseAlterColumnIfExistsDefault() {
+        parser.parse("CREATE TABLE t1 (id INT PRIMARY KEY, c1 TINYINT(1) NOT NULL, c2 INT DEFAULT 5);", tables);
+        parser.parse("ALTER TABLE t1 ALTER COLUMN IF EXISTS c1 SET DEFAULT 0, ALTER COLUMN IF EXISTS c2 DROP DEFAULT;", tables);
+        parser.parse("ALTER TABLE t1 ALTER COLUMN IF EXISTS missing SET DEFAULT 1;", tables);
+        assertThat(parser.getParsingExceptionsFromWalker()).isEmpty();
+
+        Table table = tables.forTable(null, null, "t1");
+        assertThat(table.columns()).hasSize(3);
+        assertThat(table.columnWithName("c1").hasDefaultValue()).isTrue();
+        assertThat(table.columnWithName("c1").defaultValueExpression()).contains("0");
+        assertThat(table.columnWithName("c2").defaultValueExpression()).isEmpty();
     }
 
     public static class MariaDbDdlParserWithSimpleTestListener extends MariaDbAntlrDdlParser {
