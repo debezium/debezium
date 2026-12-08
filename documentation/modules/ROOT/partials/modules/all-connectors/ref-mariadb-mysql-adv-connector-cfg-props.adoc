@@ -344,7 +344,7 @@ For more information, see xref:configuration/eos.adoc#event-positions[Event posi
 +
 The position of an event is made of the GTID of its transaction, when the server uses GTIDs, the binlog file and the position of the event in it, and the number of the row in the event.
 After a failover to another server, the same event has another position, so a consumer that relies on the positions writes it again.
-Events that a snapshot reads get no position.
+Events that a snapshot reads get no position, and neither do the events of a binary log that does not report the position of its events, such as the InnoDB-based binary log of MariaDB.
 
 
 

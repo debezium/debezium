@@ -66,4 +66,20 @@ public class MySqlOffsetContextTest {
         restarted.markSnapshotRecord(SnapshotRecord.TRUE);
         assertThat(restarted.getEventPosition()).isEmpty();
     }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldTellNoEventPositionWhenTheBinlogReportsNoPositions() {
+        final MySqlConnectorConfig config = new MySqlConnectorConfig(Configuration.create()
+                .with(CommonConnectorConfig.TOPIC_PREFIX, "server")
+                .build());
+
+        // A binary log that reports the position of every event as 0, like the InnoDB-based one of MariaDB.
+        final MySqlOffsetContext offsetContext = MySqlOffsetContext.initial(config);
+        offsetContext.setBinlogStartPoint("binlog-000000.ibb", 0L);
+        offsetContext.startGtid("0-1-5", "0-1-5");
+        offsetContext.setEventPosition(0L, 0L);
+        offsetContext.setRowNumber(1, 4);
+        assertThat(offsetContext.getEventPosition()).isEmpty();
+    }
 }

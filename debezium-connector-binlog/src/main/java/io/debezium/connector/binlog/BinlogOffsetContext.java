@@ -89,10 +89,13 @@ public class BinlogOffsetContext<T extends BinlogSourceInfo> extends CommonOffse
      * <p>
      * After a failover to another server, the same event has another position, so the connector sends it again as another
      * event; the GTID keeps an event of the new server from having the position of another event of the former one.
+     * <p>
+     * The InnoDB-based binary log of MariaDB 12.3 and later reports the position of every event as 0, so the events of a
+     * transaction can't be told apart: there is no position then.
      */
     @Override
     public Optional<String> getEventPosition() {
-        if (sourceInfo.isSnapshot() || sourceInfo.binlogFilename() == null) {
+        if (sourceInfo.isSnapshot() || sourceInfo.binlogFilename() == null || sourceInfo.binlogPosition() <= 0) {
             return Optional.empty();
         }
         final String gtid = sourceInfo.getCurrentGtid();

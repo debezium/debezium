@@ -182,7 +182,11 @@ public abstract class BinlogRestartIT<C extends SourceConnector> extends Abstrac
         final Path offsets = Files.createTestingPath("file-connector-offsets-position.txt").toAbsolutePath();
         final Path history = Files.createTestingPath("file-schema-history-position.txt").toAbsolutePath();
         java.nio.file.Files.copy(OFFSET_STORE_PATH, offsets, StandardCopyOption.REPLACE_EXISTING);
-        java.nio.file.Files.copy(SCHEMA_HISTORY_PATH, history, StandardCopyOption.REPLACE_EXISTING);
+        // There is no schema history when the connector reads the table structure from the binlog metadata.
+        final boolean withHistory = java.nio.file.Files.exists(SCHEMA_HISTORY_PATH);
+        if (withHistory) {
+            java.nio.file.Files.copy(SCHEMA_HISTORY_PATH, history, StandardCopyOption.REPLACE_EXISTING);
+        }
 
         // One transaction: an event with the rows 2 to 5, then two events of one row. The first run stops at row 4.
         start(getConnectorClass(), config, record -> id(record) == 4);
@@ -200,11 +204,18 @@ public abstract class BinlogRestartIT<C extends SourceConnector> extends Abstrac
         assertThat(resumed.stream().map(BinlogRestartIT::id).toList()).containsExactly(2, 3, 4, 5, 6, 7);
 
         java.nio.file.Files.copy(offsets, OFFSET_STORE_PATH, StandardCopyOption.REPLACE_EXISTING);
-        java.nio.file.Files.copy(history, SCHEMA_HISTORY_PATH, StandardCopyOption.REPLACE_EXISTING);
+        if (withHistory) {
+            java.nio.file.Files.copy(history, SCHEMA_HISTORY_PATH, StandardCopyOption.REPLACE_EXISTING);
+        }
         start(getConnectorClass(), config);
         waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
         final List<SourceRecord> uninterrupted = consumeRecordsByTopic(6).allRecordsInOrder();
 
+        if (Boolean.getBoolean("database.innodb.binlog")) {
+            // The InnoDB-based binary log of MariaDB reports no position for the events, so there is no event position.
+            assertThat(resumed.stream().map(BinlogRestartIT::eventPosition).toList()).containsOnlyNulls();
+            return;
+        }
         assertThat(resumed.stream().map(BinlogRestartIT::eventPosition).toList()).doesNotContainNull().doesNotHaveDuplicates()
                 .containsExactlyElementsOf(uninterrupted.stream().map(BinlogRestartIT::eventPosition).toList());
     }
