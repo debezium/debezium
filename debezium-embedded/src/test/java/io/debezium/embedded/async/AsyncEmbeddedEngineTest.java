@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -927,6 +928,117 @@ public class AsyncEmbeddedEngineTest {
         completionCallbackLatch.await(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS);
         assertThat(completionCallbackLatch.getCount()).isEqualTo(0);
         assertThat(connectorCallbackCalled.get()).isTrue();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testOffsetsCommittedCallbackIsCalledAfterTheOffsetsAreStored() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+
+        final CountDownLatch recordsLatch = new CountDownLatch(NUMBER_OF_LINES);
+        final AtomicInteger commits = new AtomicInteger();
+        final List<Integer> commitsDuringBatchFinished = new CopyOnWriteArrayList<>();
+        final List<Boolean> offsetsStoredWhenCalled = new CopyOnWriteArrayList<>();
+
+        engine = new AsyncEmbeddedEngine.AsyncEngineBuilder<SourceRecord>()
+                .using(offsetsCommittedProperties())
+                .notifying((records, committer) -> {
+                    for (SourceRecord r : records) {
+                        committer.markProcessed(r);
+                        recordsLatch.countDown();
+                    }
+                    final int before = commits.get();
+                    committer.markBatchFinished();
+                    // With offset.flush.interval.ms=0 every batch commits, and the callback runs before markBatchFinished() returns.
+                    commitsDuringBatchFinished.add(commits.get() - before);
+                })
+                .using(new DebeziumEngine.ConnectorCallback() {
+                    @Override
+                    public void taskStarted() {
+                        runningTasks.incrementAndGet();
+                    }
+
+                    @Override
+                    public void offsetsCommitted() {
+                        offsetsStoredWhenCalled.add(Files.exists(OFFSET_STORE_PATH));
+                        commits.incrementAndGet();
+                    }
+                }).build();
+
+        engineExecSrv.submit(() -> {
+            LoggingContext.forConnector(getClass().getSimpleName(), "", "engine");
+            engine.run();
+        });
+        waitForTasksToStart(1);
+        recordsLatch.await(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS);
+        assertThat(recordsLatch.getCount()).isZero();
+        engine.close();
+
+        assertThat(commitsDuringBatchFinished).isNotEmpty().containsOnly(1);
+        assertThat(offsetsStoredWhenCalled).isNotEmpty().containsOnly(true);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testFailingOffsetsCommittedCallbackDoesNotFailTheCommit() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+
+        final CountDownLatch recordsLatch = new CountDownLatch(NUMBER_OF_LINES);
+        final CountDownLatch completionLatch = new CountDownLatch(1);
+        final AtomicInteger callbackCalls = new AtomicInteger();
+        final AtomicBoolean completedSuccessfully = new AtomicBoolean(false);
+
+        engine = new AsyncEmbeddedEngine.AsyncEngineBuilder<SourceRecord>()
+                .using(offsetsCommittedProperties())
+                .using((success, message, error) -> {
+                    completedSuccessfully.set(success && error == null);
+                    completionLatch.countDown();
+                })
+                .notifying((records, committer) -> {
+                    for (SourceRecord r : records) {
+                        committer.markProcessed(r);
+                        recordsLatch.countDown();
+                    }
+                    committer.markBatchFinished();
+                })
+                .using(new DebeziumEngine.ConnectorCallback() {
+                    @Override
+                    public void taskStarted() {
+                        runningTasks.incrementAndGet();
+                    }
+
+                    @Override
+                    public void offsetsCommitted() {
+                        callbackCalls.incrementAndGet();
+                        throw new IllegalStateException("Failure of the offsetsCommitted() callback");
+                    }
+                }).build();
+
+        engineExecSrv.submit(() -> {
+            LoggingContext.forConnector(getClass().getSimpleName(), "", "engine");
+            engine.run();
+        });
+        waitForTasksToStart(1);
+        recordsLatch.await(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS);
+        assertThat(recordsLatch.getCount()).isZero();
+        engine.close();
+        completionLatch.await(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS);
+
+        assertThat(callbackCalls.get()).isPositive();
+        assertThat(completedSuccessfully.get()).isTrue();
+        assertThat(OFFSET_STORE_PATH).exists();
+    }
+
+    private Properties offsetsCommittedProperties() {
+        final Properties props = new Properties();
+        props.setProperty(ConnectorConfig.NAME_CONFIG, "debezium-engine");
+        props.setProperty(CommonConnectorConfig.TASKS_MAX.name(), "1");
+        props.setProperty(ConnectorConfig.CONNECTOR_CLASS_CONFIG, FileStreamSourceConnector.class.getName());
+        props.setProperty(StandaloneConfig.OFFSET_STORAGE_FILE_FILENAME_CONFIG, OFFSET_STORE_PATH.toAbsolutePath().toString());
+        props.setProperty(WorkerConfig.OFFSET_COMMIT_INTERVAL_MS_CONFIG, "0");
+        props.setProperty(FileStreamSourceConnector.FILE_CONFIG, TEST_FILE_PATH.toAbsolutePath().toString());
+        props.setProperty(FileStreamSourceConnector.TOPIC_CONFIG, "testTopic");
+        return props;
     }
 
     @Test

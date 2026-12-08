@@ -122,6 +122,21 @@ public interface DebeziumEngine<R> extends Runnable, Closeable {
         default void pollingStopped() {
             // nothing by default
         }
+
+        /**
+         * Called after the engine stored in the offset store the offsets of the records marked as processed, that is, after a
+         * commit that {@link RecordCommitter#markBatchFinished()} or the stop of the engine performed succeeded. It is not called
+         * when there was nothing to commit or the commit failed.
+         * <p>
+         * A commit in {@link RecordCommitter#markBatchFinished()} calls it on the thread that called that method, before the method
+         * returns, so it never runs while that thread processes a batch. A consumer that keeps state for the records it delivered
+         * can use it to drop the state of the records that the source no longer sends again after a restart.
+         * <p>
+         * An exception thrown by this method is logged and does not fail the commit, whose offsets are already stored.
+         */
+        default void offsetsCommitted() {
+            // nothing by default
+        }
     }
 
     /**
