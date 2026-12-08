@@ -318,6 +318,30 @@ public class GeometryFormatTransformerTest {
         assertFormatTransformation("EWKB", 4326, POINT_GEO_WKB_HEX, POINT_GEO_EWKB_HEX);
     }
 
+    @Test
+    @FixFor("debezium/dbz#3268")
+    public void testNullFieldWithDefaultLeftNull() {
+        final Schema schema = SchemaBuilder.struct()
+                .field("id", Schema.INT8_SCHEMA)
+                .field("geo", Geometry.schema())
+                .field("note", SchemaBuilder.string().optional().defaultValue("dflt").build())
+                .field("code", SchemaBuilder.string().defaultValue("x").build())
+                .build();
+
+        final Struct value = new Struct(schema);
+        value.put("id", (byte) 1);
+        value.put("geo", Geometry.createValue(Geometry.schema(), HexConverter.convertFromHex(POINT_GEO_EWKB_HEX), 4326));
+        value.put("note", null);
+
+        configureTransformer(null);
+        final SourceRecord transformedRecord = geometryFormatTransformer.apply(new SourceRecord(new HashMap<>(), new HashMap<>(), "db.server1.table1", schema, value));
+        final Struct transformedValue = requireStruct(transformedRecord.value(), "value should be a struct");
+
+        assertThat(transformedValue.getWithoutDefault("note")).isNull();
+        assertThat(transformedValue.getWithoutDefault("code")).isNull();
+        assertThat(HexConverter.convertToHexString(transformedValue.getStruct("geo").getBytes(Geometry.WKB_FIELD))).isEqualTo(POINT_GEO_WKB_HEX);
+    }
+
     /**
      * Helper method to assert that the geometry WKB is converted to EWKB and vice versa for envelop payloads and flattened payloads.
      * @param format the configured target format, or {@code null} to use the default

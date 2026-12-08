@@ -82,8 +82,10 @@ public class SwapGeometryCoordinates<R extends ConnectRecord<R>> implements Tran
 
     private Struct processStruct(Struct original, Schema schema) {
         for (org.apache.kafka.connect.data.Field field : schema.fields()) {
-            Object value = original.get(field);
-            original.put(field, processField(value, field.schema()));
+            Object value = original.getWithoutDefault(field.name());
+            if (value != null) {
+                original.put(field, processField(value, field.schema()));
+            }
         }
         return original;
     }

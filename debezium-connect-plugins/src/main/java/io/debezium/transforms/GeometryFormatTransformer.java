@@ -135,8 +135,10 @@ public class GeometryFormatTransformer<R extends ConnectRecord<R>> implements Tr
      */
     private Struct processStruct(Struct original, Schema schema) {
         schema.fields().forEach(field -> {
-            Object value = original.get(field);
-            original.put(field, processField(value, field.schema()));
+            Object value = original.getWithoutDefault(field.name());
+            if (value != null) {
+                original.put(field, processField(value, field.schema()));
+            }
         });
         return original;
     }
