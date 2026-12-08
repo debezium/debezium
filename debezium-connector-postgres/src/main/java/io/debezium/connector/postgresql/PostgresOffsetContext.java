@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.errors.ConnectException;
@@ -112,6 +113,21 @@ public class PostgresOffsetContext extends CommonOffsetContext<SourceInfo> {
     @Override
     public Schema getSourceInfoSchema() {
         return sourceInfoSchema;
+    }
+
+    /**
+     * The LSN of the event and its number among the events with that LSN, {@code lsn_events_processed}, which tells apart the
+     * events of a COPY or of a statement that changes several rows. Both stay the same when the connector reads the event
+     * again: after a restart, it skips the events of the stored LSN up to the stored number and continues counting from it.
+     * {@code lsn_proc}, where the connector resumes reading, and {@code xmin}, which the connector reads from the slot every
+     * {@code xmin.fetch.interval.ms}, are left out, because they can differ when the same event is read again.
+     */
+    @Override
+    public Optional<String> getEventPosition() {
+        if (sourceInfo.isSnapshot() || sourceInfo.lsn() == null) {
+            return Optional.empty();
+        }
+        return Optional.of("pg1:lsn=" + sourceInfo.lsn().asLong() + ";n=" + lsnEventsProcessed);
     }
 
     @Override

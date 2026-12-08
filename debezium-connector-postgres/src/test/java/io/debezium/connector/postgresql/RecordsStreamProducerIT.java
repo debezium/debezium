@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.StringReader;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +34,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -70,12 +72,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.postgresql.PGConnection;
 import org.postgresql.util.PSQLException;
 
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.CommonConnectorConfig.BinaryHandlingMode;
 import io.debezium.config.Configuration;
 import io.debezium.connector.SnapshotRecord;
+import io.debezium.connector.common.DebeziumHeaders;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.IntervalHandlingMode;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.SchemaRefreshMode;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.SnapshotMode;
@@ -5280,6 +5284,81 @@ public class RecordsStreamProducerIT extends AbstractRecordsProducerTest {
             assertEquals(topicName, record.topic());
             VerifyRecord.isValidInsert(record, PK_FIELD, stopAtPk + i);
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldTellTheSameEventPositionsWhenResumingInTheMiddleOfATransaction() throws Exception {
+        // Testing.Print.enable();
+        final int numberOfEvents = 20;
+        final int stopAtPk = 10;
+        final String referenceSlot = "event_position_reference";
+
+        TestHelper.execute("DROP TABLE IF EXISTS test_position;",
+                "CREATE TABLE test_position (pk SERIAL PRIMARY KEY, data TEXT);");
+        final Function<Configuration.Builder, Configuration.Builder> positions = config -> config
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "public.test_position")
+                .with(CommonConnectorConfig.EVENT_POSITION_ENABLED, true);
+
+        startConnector(config -> positions.apply(config).with(PostgresConnectorConfig.DROP_SLOT_ON_STOP, false), false,
+                record -> "test_server.public.test_position.Envelope".equals(record.valueSchema().name())
+                        && ((Struct) record.value()).getStruct("after").getInt32("pk") == stopAtPk);
+        // Created before the changes, so that a run without a restart can read them all from it.
+        TestHelper.execute(String.format("SELECT * FROM pg_create_logical_replication_slot('%s', '%s')", referenceSlot,
+                TestHelper.decoderPlugin().getPostgresPluginName()));
+        try {
+            // One transaction whose rows COPY writes in shared WAL records, so that events share an LSN.
+            final String rows = IntStream.rangeClosed(1, numberOfEvents)
+                    .boxed()
+                    .map(i -> i + ",row" + i + "\n")
+                    .collect(Collectors.joining());
+
+            final List<String> resumed = new ArrayList<>();
+            consumer = testConsumer(stopAtPk - 1);
+            try (PostgresConnection connection = TestHelper.create()) {
+                connection.connection().unwrap(PGConnection.class).getCopyAPI()
+                        .copyIn("COPY test_position (pk, data) FROM STDIN WITH (FORMAT csv)", new StringReader(rows));
+            }
+            consumer.await(TestHelper.waitTimeForRecords() * 30, TimeUnit.SECONDS);
+            for (int i = 0; i < stopAtPk - 1; i++) {
+                resumed.add(eventPosition(consumer.remove()));
+            }
+            waitForEngineShutdown();
+            cleanupTestFwkState();
+
+            // Resumes in the middle of the transaction, at the event the first run stopped at.
+            startConnector(positions, false);
+            consumer.expects(numberOfEvents - stopAtPk + 1);
+            consumer.await(TestHelper.waitTimeForRecords() * 30, TimeUnit.SECONDS);
+            for (int i = 0; i < numberOfEvents - stopAtPk + 1; i++) {
+                resumed.add(eventPosition(consumer.remove()));
+            }
+            stopConnector();
+
+            // Reads all the events from the reference slot, without a restart.
+            Testing.Files.delete(OFFSET_STORE_PATH);
+            startConnector(config -> positions.apply(config)
+                    .with(PostgresConnectorConfig.SLOT_NAME, referenceSlot)
+                    .with(PostgresConnectorConfig.DROP_SLOT_ON_STOP, true), false);
+            consumer = testConsumer(numberOfEvents);
+            consumer.await(TestHelper.waitTimeForRecords() * 30, TimeUnit.SECONDS);
+            final List<String> uninterrupted = new ArrayList<>();
+            for (int i = 0; i < numberOfEvents; i++) {
+                uninterrupted.add(eventPosition(consumer.remove()));
+            }
+            stopConnector();
+
+            assertThat(resumed).doesNotContainNull().doesNotHaveDuplicates().containsExactlyElementsOf(uninterrupted);
+        }
+        finally {
+            TestHelper.execute(String.format(
+                    "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '%s' AND NOT active", referenceSlot));
+        }
+    }
+
+    private static String eventPosition(SourceRecord record) {
+        final Header header = record.headers().lastWithName(DebeziumHeaders.DEBEZIUM_EVENT_POSITION_HEADER);
+        return header == null ? null : (String) header.value();
     }
 
     @Test
