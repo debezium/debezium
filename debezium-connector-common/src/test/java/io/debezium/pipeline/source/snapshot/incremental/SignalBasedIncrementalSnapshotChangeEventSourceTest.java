@@ -21,7 +21,6 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -55,6 +54,7 @@ import io.debezium.relational.RelationalDatabaseSchema;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 import io.debezium.relational.TableSchema;
+import io.debezium.schema.SchemaFactory;
 import io.debezium.util.Clock;
 
 /**
@@ -232,7 +232,7 @@ public class SignalBasedIncrementalSnapshotChangeEventSourceTest {
     }
 
     private void givenTable(String id, Integer... keys) {
-        final TableId tableId = TableId.parse(id);
+        final var tableId = TableId.parse(id);
         tables.put(tableId, Table.editor().tableId(tableId).addColumn(KEY_COLUMN).setPrimaryKeyNames(KEY_COLUMN.name()).create());
         tableKeys.put(tableId, List.of(keys));
     }
@@ -254,21 +254,21 @@ public class SignalBasedIncrementalSnapshotChangeEventSourceTest {
         doReturn(chunkQueryBuilder).when(jdbcConnection).chunkQueryBuilder(any());
         when(jdbcConnection.queryAndMap(any(), any())).thenAnswer(invocation -> maximumKey());
         when(jdbcConnection.rowToArray(any(), any(), any())).thenAnswer(invocation -> currentRow);
-        final TableSchema tableSchema = mock(TableSchema.class);
+        final var tableSchema = mock(TableSchema.class);
         when(tableSchema.keyFromColumnData(any()))
                 .thenAnswer(invocation -> new Struct(KEY_SCHEMA).put(KEY_COLUMN.name(), invocation.getArgument(0, Object[].class)[0]));
-        final RelationalDatabaseSchema databaseSchema = mock(RelationalDatabaseSchema.class);
+        final var databaseSchema = mock(RelationalDatabaseSchema.class);
         when(databaseSchema.tableFor(any())).thenAnswer(invocation -> tables.get(invocation.getArgument(0, TableId.class)));
         when(databaseSchema.schemaFor(any())).thenReturn(tableSchema);
 
         source = new SignalBasedIncrementalSnapshotChangeEventSource<TestPartition, TableId>(config(), jdbcConnection, null, databaseSchema, Clock.SYSTEM,
-                mock(SnapshotProgressListener.class), null, mock(NotificationService.class, RETURNS_DEEP_STUBS)) {
+                SnapshotProgressListener.NO_OP(), null, new NotificationService<>(List.of(), config(), SchemaFactory.get(), record -> {
+                })) {
             @Override
             protected void sendEvent(TestPartition partition, EventDispatcher<TestPartition, TableId> dispatcher, OffsetContext offsetContext, Object[] row) {
                 sentRows.add(row[0]);
             }
         };
-        source.context = context;
         offsetContext = mock(OffsetContext.class);
         doReturn(context).when(offsetContext).getIncrementalSnapshotContext();
 
@@ -284,17 +284,17 @@ public class SignalBasedIncrementalSnapshotChangeEventSourceTest {
      * Returns all rows past the chunk position, so a table is read in one round and found finished in the next.
      */
     private PreparedStatement chunkStatement(Table table) throws SQLException {
-        final Object[] position = context.chunkEndPosititon();
-        final Integer maximumKey = (Integer) context.maximumKey().orElseThrow()[0];
-        final Iterator<Integer> keys = tableKeys.get(table.id()).stream()
+        final var position = context.chunkEndPosititon();
+        final var maximumKey = (Integer) context.maximumKey().orElseThrow()[0];
+        final var keys = tableKeys.get(table.id()).stream()
                 .filter(key -> (position == null || key > (Integer) position[0]) && key <= maximumKey)
                 .iterator();
-        final ResultSet resultSet = mock(ResultSet.class, RETURNS_DEEP_STUBS);
+        final var resultSet = mock(ResultSet.class, RETURNS_DEEP_STUBS);
         when(resultSet.next()).thenAnswer(invocation -> {
             currentRow = keys.hasNext() ? new Object[]{ keys.next() } : null;
             return currentRow != null;
         });
-        final PreparedStatement statement = mock(PreparedStatement.class);
+        final var statement = mock(PreparedStatement.class);
         when(statement.executeQuery()).thenReturn(resultSet);
         return statement;
     }
@@ -305,11 +305,11 @@ public class SignalBasedIncrementalSnapshotChangeEventSourceTest {
     private void streamAll() throws Exception {
         for (int i = 0; i < signalInserts.size(); i++) {
             assertThat(i).as("signal rows streamed, the rounds should have ended by now").isLessThan(50);
-            final Map<Integer, String> signal = signalInserts.get(i);
+            final var signal = signalInserts.get(i);
             if (CloseIncrementalSnapshotWindow.NAME.equals(signal.get(2))) {
                 sentRows.clear();
                 source.closeWindow(null, signal.get(1), offsetContext);
-                final JsonNode metadata = mapper.readTree(signal.get(3));
+                final var metadata = mapper.readTree(signal.get(3));
                 windows.add(new Window(metadata.path("dataCollectionId").asText(null), metadata.path("correlationId").asText(null), List.copyOf(sentRows)));
             }
         }
