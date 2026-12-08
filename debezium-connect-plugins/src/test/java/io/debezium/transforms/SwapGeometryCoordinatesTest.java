@@ -279,6 +279,31 @@ public class SwapGeometryCoordinatesTest {
                 .isEqualTo("010100000000000000000033400000000000002040");
     }
 
+    @Test
+    @FixFor("debezium/dbz#3268")
+    public void testNullFieldWithDefaultLeftNull() {
+        final Schema schema = SchemaBuilder.struct()
+                .field("id", Schema.INT8_SCHEMA)
+                .field("geo", Geometry.schema())
+                .field("note", SchemaBuilder.string().optional().defaultValue("dflt").build())
+                .field("code", SchemaBuilder.string().defaultValue("x").build())
+                .build();
+
+        final Struct value = new Struct(schema);
+        value.put("id", (byte) 1);
+        value.put("geo", Geometry.createValue(Geometry.schema(), HexConverter.convertFromHex("010100000000000000000020400000000000003340"), 4326));
+        value.put("note", null);
+
+        converter.configure(new HashMap<>());
+        final SourceRecord transformedRecord = converter.apply(new SourceRecord(new HashMap<>(), new HashMap<>(), "db.server1.table1", schema, value));
+        final Struct transformedValue = requireStruct(transformedRecord.value(), "value should be a struct");
+
+        assertThat(transformedValue.getWithoutDefault("note")).isNull();
+        assertThat(transformedValue.getWithoutDefault("code")).isNull();
+        assertThat(HexConverter.convertToHexString(transformedValue.getStruct("geo").getBytes(Geometry.WKB_FIELD)))
+                .isEqualTo("010100000000000000000033400000000000002040");
+    }
+
     private void assertSwapped(Integer srid, String wkb, String expectedWkb) {
         applyTransformEnvelopePayload(srid, wkb, expectedWkb);
         applyTransformFlattenedPayload(srid, wkb, expectedWkb);
