@@ -628,3 +628,36 @@ However, this dramatically increases the overhead and decreases the throughput o
 
 The bottom line is that when using embedded connectors, applications will receive each source record exactly once during normal operation (including restart after a graceful shutdown), but do need to be tolerant of receiving duplicate events immediately following a restart after a crash or improper shutdown.
 If applications need more rigorous exactly-once behavior, then they should use the full {prodname} platform that can provide exactly-once guarantees (even after crashes and restarts).
+
+[[engine-offsets-committed]]
+=== Knowing when the offsets are committed
+
+An application that keeps its own state for the records it processed, for example to recognize the records that the source sends again after a crash, can learn from the engine which offsets were stored.
+The engine calls `ConnectorCallback#offsetsCommitted(CommittedOffsets)` after each commit that stored offsets: the commits in `RecordCommitter#markBatchFinished()`, as the offset commit policy decides, and the final commit when the engine stops.
+It is not called when there was nothing to commit or the commit failed.
+
+`CommittedOffsets` tells:
+
+* `id()`: the number of the commit, from 1 in the order of the commits of the engine. The numbering starts again when the engine starts.
+* `offsets()`: for each source partition, the offset that the commit stored, which is the offset of the last record marked as processed before the commit started.
+
+After a restart, the connector resumes after the stored offset of each partition, so the records up to that offset are not sent again.
+The tasks of a connector share the offsets to commit: a commit stores the offsets that every task marked before it started, whichever task triggered it, and the offsets marked while it runs are stored by the next commit.
+
+[source,java,indent=0]
+----
+DebeziumEngine<ChangeEvent<String, String>> engine = DebeziumEngine.create(Json.class)
+        .using(props)
+        .notifying(new JsonChangeConsumer())
+        .using(new DebeziumEngine.ConnectorCallback() {
+            @Override
+            public void offsetsCommitted(DebeziumEngine.CommittedOffsets committed) {
+                // Forget the state of the records up to committed.offsets() ...
+            }
+        })
+        .build();
+----
+
+The engine calls the method while it holds the lock that serializes the commits, so the calls follow the order of the commits, and the next commit waits for the call to return.
+Keep the method short.
+An exception thrown by the method is logged and does not fail the commit, because the offsets are already stored.
