@@ -1064,12 +1064,6 @@ public abstract class BinlogConnectorConfig extends HistorizedRelationalDatabase
         return 0;
     }
 
-    /**
-     * Validate the time.precision.mode configuration.<p></p>
-     *
-     * If {@code adaptive} is specified, this option has the potential to cause overflow which is why the
-     * option was deprecated and no longer supported for this connector.
-     */
     private static int validateBinlogMetadataBasedSchemaChangeEvents(Configuration config, Field field, ValidationOutput problems) {
         if (config.getBoolean(BINLOG_METADATA_BASED_SCHEMA_CHANGE_EVENTS) && !config.getBoolean(BINLOG_METADATA_BASED_SCHEMA)) {
             problems.accept(BINLOG_METADATA_BASED_SCHEMA_CHANGE_EVENTS, true,
@@ -1079,6 +1073,12 @@ public abstract class BinlogConnectorConfig extends HistorizedRelationalDatabase
         return 0;
     }
 
+    /**
+     * Validate the time.precision.mode configuration.<p></p>
+     *
+     * If {@code adaptive} is specified, this option has the potential to cause overflow which is why the
+     * option was deprecated and no longer supported for this connector.
+     */
     private static int validateTimePrecisionMode(Configuration config, Field field, ValidationOutput problems) {
         if (config.hasKey(TIME_PRECISION_MODE.name())) {
             final String timePrecisionMode = config.getString(TIME_PRECISION_MODE.name());
