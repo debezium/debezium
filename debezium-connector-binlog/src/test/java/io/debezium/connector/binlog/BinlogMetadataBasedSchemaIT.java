@@ -10,6 +10,7 @@ import static org.awaitility.Awaitility.await;
 
 import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -37,6 +38,7 @@ import io.debezium.data.Envelope;
 import io.debezium.doc.FixFor;
 import io.debezium.relational.mapping.PropagateSourceMetadataToSchemaParameter;
 import io.debezium.util.Testing;
+import io.debezium.util.Throwables;
 
 /**
  * Integration tests for the opt-in binlog-metadata-based schema mode (see
@@ -660,7 +662,7 @@ public abstract class BinlogMetadataBasedSchemaIT<C extends SourceConnector> ext
         insertMarkerOrder("UL01");
         assertThat(metadataSchemaChanges(consumeUntilOrders(1))).isEmpty();
 
-        alterWithoutBinlog("ALTER TABLE orders MODIFY COLUMN price DECIMAL(14,3)");
+        alterWithoutBinlog("ALTER TABLE orders MODIFY COLUMN price DECIMAL(14,3)", "UL01");
         insertMarkerOrder("UL02");
         insertMarkerOrder("UL03");
 
@@ -767,7 +769,7 @@ public abstract class BinlogMetadataBasedSchemaIT<C extends SourceConnector> ext
         insertMarkerOrder("OF01");
         consumeUntilOrders(1);
 
-        alterWithoutBinlog("ALTER TABLE orders ADD COLUMN unlogged INT");
+        alterWithoutBinlog("ALTER TABLE orders ADD COLUMN unlogged INT", "OF01");
         insertMarkerOrder("OF02");
 
         final List<SourceRecord> records = consumeUntilOrders(1);
@@ -786,7 +788,7 @@ public abstract class BinlogMetadataBasedSchemaIT<C extends SourceConnector> ext
         insertMarkerOrder("NI01");
         consumeUntilOrders(1);
 
-        alterWithoutBinlog("ALTER TABLE orders ADD COLUMN unlogged INT");
+        alterWithoutBinlog("ALTER TABLE orders ADD COLUMN unlogged INT", "NI01");
         insertMarkerOrder("NI02");
 
         final List<SourceRecord> records = consumeUntilOrders(1);
@@ -812,7 +814,7 @@ public abstract class BinlogMetadataBasedSchemaIT<C extends SourceConnector> ext
 
         // The baseline is kept in memory only: after the restart, the first TABLE_MAP event read for the
         // table already carries the new structure, so it becomes the baseline and the change is not reported.
-        alterWithoutBinlog("ALTER TABLE orders ADD COLUMN unlogged INT");
+        alterWithoutBinlog("ALTER TABLE orders ADD COLUMN unlogged INT", "RS01");
 
         start(getConnectorClass(), config);
         waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
@@ -841,7 +843,7 @@ public abstract class BinlogMetadataBasedSchemaIT<C extends SourceConnector> ext
         start(getConnectorClass(), config);
         waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
         insertMarkerOrder("RP02");
-        alterWithoutBinlog("ALTER TABLE orders ADD COLUMN unlogged INT");
+        alterWithoutBinlog("ALTER TABLE orders ADD COLUMN unlogged INT", "RP02");
         insertMarkerOrder("RP03");
         assertThat(metadataSchemaChanges(consumeUntilOrders(2))).hasSize(1);
         stopConnector();
@@ -885,15 +887,20 @@ public abstract class BinlogMetadataBasedSchemaIT<C extends SourceConnector> ext
     /**
      * Runs a DDL statement that is not written to the binlog, as in a replica-first schema change.
      */
-    private void alterWithoutBinlog(String ddl) throws SQLException, InterruptedException {
+    private void alterWithoutBinlog(String ddl, String previousOrderCode) throws SQLException {
         executeStatements(DATABASE.getDatabaseName(), "SET sql_log_bin = 0", ddl, "SET sql_log_bin = 1");
 
         final String primaryPort = System.getProperty("database.port", "3306");
         final String replicaPort = System.getProperty("database.replica.port", "3306");
         if (!primaryPort.equals(replicaPort)) {
-            // The statement is not replicated, so apply it to the replica as well, once it has caught up
-            Thread.sleep(5000L);
             try (BinlogTestConnection db = getTestReplicaDatabaseConnection(DATABASE.getDatabaseName())) {
+                await("order " + previousOrderCode + " on the replica")
+                        .atMost(30, TimeUnit.SECONDS)
+                        // The replica may still be creating the test database or orders table.
+                        .ignoreExceptionsMatching(error -> Throwables.getRootCause(error) instanceof SQLException sqlException
+                                && (sqlException.getErrorCode() == 1049 || sqlException.getErrorCode() == 1146))
+                        .until(() -> db.prepareQueryAndMap("SELECT 1 FROM orders WHERE code = ?",
+                                statement -> statement.setString(1, previousOrderCode), ResultSet::next));
                 db.execute("SET sql_log_bin = 0", ddl, "SET sql_log_bin = 1");
             }
         }
