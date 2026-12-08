@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -47,6 +49,7 @@ import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.header.Header;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.awaitility.Awaitility;
 import org.jetbrains.annotations.NotNull;
@@ -59,6 +62,7 @@ import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
 import io.debezium.connector.SnapshotType;
 import io.debezium.connector.common.BaseSourceTask;
+import io.debezium.connector.common.DebeziumHeaders;
 import io.debezium.connector.sqlserver.SqlServerConnectorConfig.SnapshotMode;
 import io.debezium.connector.sqlserver.util.TestHelper;
 import io.debezium.data.Envelope;
@@ -2096,6 +2100,74 @@ public class SqlServerConnectorIT extends AbstractAsyncEngineConnectorTest {
     @Flaky("DBZ-7655")
     public void restartInTheMiddleOfTx() throws Exception {
         restartInTheMiddleOfTx(false, false);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldTellTheSameEventPositionsWhenResumingInTheMiddleOfATransaction() throws Exception {
+        final Configuration config = TestHelper.defaultConfig()
+                .with(SqlServerConnectorConfig.SNAPSHOT_MODE, SnapshotMode.NO_DATA)
+                .with(SqlServerConnectorConfig.TABLE_INCLUDE_LIST, "dbo.tableb")
+                .with(CommonConnectorConfig.EVENT_POSITION_ENABLED, true)
+                .build();
+
+        // Stores an offset before the transaction, from which a run without a restart reads it all.
+        start(SqlServerConnector.class, config);
+        assertConnectorIsRunning();
+        TestHelper.waitForStreamingStarted();
+        connection.execute("INSERT INTO tableb VALUES(1, 'b')");
+        consumeRecordsByTopic(1);
+        stopConnector();
+        final Path offsets = Testing.Files.createTestingPath("file-connector-offsets-position.txt").toAbsolutePath();
+        final Path history = Testing.Files.createTestingPath("file-schema-history-position.txt").toAbsolutePath();
+        java.nio.file.Files.copy(OFFSET_STORE_PATH, offsets, StandardCopyOption.REPLACE_EXISTING);
+        java.nio.file.Files.copy(SCHEMA_HISTORY_PATH, history, StandardCopyOption.REPLACE_EXISTING);
+
+        // One transaction: four inserts, then an update of their primary keys, which deletes and creates each row again.
+        connection.setAutoCommit(false);
+        for (int id = 2; id <= 5; id++) {
+            connection.executeWithoutCommitting("INSERT INTO tableb VALUES(" + id + ", 'b')");
+        }
+        connection.executeWithoutCommitting("UPDATE tableb SET id = id + 300 WHERE id BETWEEN 2 AND 5");
+        connection.connection().commit();
+        connection.setAutoCommit(true);
+        TestHelper.waitForCdcRecord(connection, "tableb", rs -> rs.getInt("id") == 305);
+        // 4 creates, then a delete, its tombstone and a create for each of the 4 rows.
+        final int events = 16;
+
+        // The first run stops at the delete of the second row, in the middle of the update. A stop at a tombstone would lose
+        // it: it has the offset of its delete, which is already stored then.
+        start(SqlServerConnector.class, config, SqlServerConnectorIT::isDeleteOfTheSecondRow);
+        assertConnectorIsRunning();
+        final List<SourceRecord> resumed = new ArrayList<>(consumeRecordsByTopic(6).allRecordsInOrder());
+        waitForEngineShutdown();
+        stopConnector();
+
+        start(SqlServerConnector.class, config);
+        assertConnectorIsRunning();
+        resumed.addAll(consumeRecordsByTopic(events - 6).allRecordsInOrder());
+        stopConnector();
+
+        java.nio.file.Files.copy(offsets, OFFSET_STORE_PATH, StandardCopyOption.REPLACE_EXISTING);
+        java.nio.file.Files.copy(history, SCHEMA_HISTORY_PATH, StandardCopyOption.REPLACE_EXISTING);
+        start(SqlServerConnector.class, config);
+        assertConnectorIsRunning();
+        final List<SourceRecord> uninterrupted = consumeRecordsByTopic(events).allRecordsInOrder();
+        stopConnector();
+
+        assertThat(resumed).hasSize(events);
+        assertThat(resumed.stream().map(SqlServerConnectorIT::eventPosition).toList()).doesNotContainNull().doesNotHaveDuplicates()
+                .containsExactlyElementsOf(uninterrupted.stream().map(SqlServerConnectorIT::eventPosition).toList());
+    }
+
+    private static boolean isDeleteOfTheSecondRow(SourceRecord record) {
+        final Struct envelope = (Struct) record.value();
+        return envelope != null && "d".equals(envelope.get("op")) && envelope.getStruct("before").getInt32("id") == 3;
+    }
+
+    private static String eventPosition(SourceRecord record) {
+        final Header header = record.headers().lastWithName(DebeziumHeaders.DEBEZIUM_EVENT_POSITION_HEADER);
+        return header == null ? null : (String) header.value();
     }
 
     @Test
