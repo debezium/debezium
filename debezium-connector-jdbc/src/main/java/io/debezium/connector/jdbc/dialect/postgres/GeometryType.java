@@ -78,10 +78,14 @@ public class GeometryType extends AbstractGeometryType {
             }
             return List.of(new ValueBindDescriptor(index, reconstructNativeText(nativeType.get(), requireStruct(value))));
         }
-        // PostgreSQL binds empty collections as-is, so skip the empty-collection check,
-        // whose WKB traversal rejects curve and polyhedral types
-        final GeometryBytes geometry = getGeometry(value);
-        return geometry == null ? getNullGeometryBinding(index) : getGeometryBinding(index, geometry);
+        return super.bind(index, schema, value);
+    }
+
+    @Override
+    protected boolean isEmptyGeometryCollection(GeometryBytes geometry) {
+        // PostgreSQL binds empty collections as-is, and the WKB traversal behind
+        // the default check rejects curve and polyhedral types
+        return false;
     }
 
     /**
