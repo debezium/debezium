@@ -2448,6 +2448,15 @@ The property adds following headers:
 `__debezium.context.taskId`:: The unique identifier of the connector task.
 `__debezium.context.connectorName`::  The name of the {prodname} connector.
 
+|[[mongodb-property-event-position-enabled]]<<mongodb-property-event-position-enabled, `event.position.enabled`>>
+|false
+|Specifies whether {prodname} adds to each streaming change event the `__debezium.event.position` header, which identifies the event in the source and stays the same when the connector sends the event again after a restart.
+For more information, see xref:configuration/eos.adoc#event-positions[Event positions].
+
+The position of a MongoDB event is the `_data` value of the resume token of its change stream event, which is also in the xref:mongodb-resume-tokens[`source.resume_token`] field.
+Events that a snapshot reads get no position.
+After a change of the change stream options or of the MongoDB version, an event that the connector reads again can get another resume token, and so another position.
+
 |[[mongodb-property-skip-messages-without-change]]<<mongodb-property-skip-messages-without-change, `+skip.messages.without.change+`>>
 |`false`
 |The MongoDB connector does not support skipping unchanged events.
