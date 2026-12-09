@@ -1154,6 +1154,7 @@ Path to a PEM-encoded client private key used for mutual TLS to the sink.
 
 For each property that is set, the connector reads the file, validates that it is readable and non-empty, base64-encodes the contents, URL-encodes the result, and appends a corresponding query parameter to `cockroachdb.changefeed.sink.uri` in the form expected by the configured sink type.
 For the Kafka sink, the appended parameters are `ca_cert=...`, `client_cert=...`, `client_key=...`, and `tls_enabled=true` (added automatically whenever any of the three TLS file options is set).
+For the Kafka sink, the connector also validates that each file contains PEM content: a certificate in the two certificate files, and a private key in the client key file.
 File-based values overwrite any same-named query parameter that is already present inline in the sink URI.
 
 .Example configuration for a Kafka sink secured with mTLS
@@ -1374,6 +1375,7 @@ Only alphanumeric characters, hyphens, dots, and underscores must be used in the
 Format: `kafka://host:port`.
 This property is required when `cockroachdb.changefeed.sink.type` is set to `kafka`.
 It is not used when the delivery mode is `sinkless`.
+In log messages and in error messages, the connector masks the value of each parameter of the URI.
 
 |===
 
