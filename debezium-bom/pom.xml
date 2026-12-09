@@ -149,6 +149,14 @@
                 <artifactId>hibernate-agroal</artifactId>
                 <version>${version.hibernate}</version>
             </dependency>
+            <!-- Hibernate ORM resolves its BytecodeProvider through ServiceLoader and needs
+                 Byte Buddy at runtime. Managed here so consumers can declare it explicitly
+                 instead of relying on the transitive dependency of hibernate-core. -->
+            <dependency>
+                <groupId>net.bytebuddy</groupId>
+                <artifactId>byte-buddy</artifactId>
+                <version>${version.bytebuddy}</version>
+            </dependency>
 
             <!-- Kafka Connect -->
             <dependency>
