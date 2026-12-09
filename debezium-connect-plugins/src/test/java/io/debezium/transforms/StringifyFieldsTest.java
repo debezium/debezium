@@ -291,6 +291,21 @@ class StringifyFieldsTest {
     }
 
     @Test
+    void keepsNullValuesWithADefaultInsideSerializedStructs() {
+        smt.configure(Map.of(StringifyFields.FIELDS_CONFIG, "props"));
+        final Schema props = SchemaBuilder.struct().name("props")
+                .field("a", Schema.INT32_SCHEMA)
+                .field("b", SchemaBuilder.int32().optional().defaultValue(7).build())
+                .build();
+        final Schema schema = SchemaBuilder.struct().name("Value").field("props", props).build();
+        final Struct value = new Struct(schema).put("props", new Struct(props).put("a", 5));
+
+        final Struct out = (Struct) smt.apply(recordWith(schema, value)).value();
+
+        assertThat((String) out.get("props")).isEqualTo("{\"a\":5,\"b\":null}");
+    }
+
+    @Test
     void passesThroughNonStructValue() {
         smt.configure(Map.of(StringifyFields.FIELDS_CONFIG, "props"));
         SourceRecord tombstone = recordWith(null, null);
