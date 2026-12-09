@@ -249,23 +249,32 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
     /**
      * Pauses streaming for a blocking snapshot. With the {@code read_position} boundary mode, the
-     * snapshot reads tables as of the position that streaming has processed, rather than as of the
-     * offset SCN, which in-progress transactions hold back. Changes committed between the two have
-     * already been emitted by streaming, so reading as of the offset SCN would leave them out of
-     * the snapshot. The offset SCN itself is not changed, as it is the position that streaming
-     * must restart from to rebuild the in-progress transactions.
+     * snapshot reads tables as of the SCN from {@link #resolveBlockingSnapshotScn(Scn, Scn)}, rather
+     * than as of the offset SCN, which in-progress transactions hold back. Changes committed between
+     * the two have already been emitted by streaming, so reading as of the offset SCN would leave
+     * them out of the snapshot. The offset SCN itself is not changed, as it is the position that
+     * streaming must restart from to rebuild the in-progress transactions.
+     * <p>
+     * When no SCN can be resolved yet, the pause is deferred to the end of a later iteration rather
+     * than reading as of the offset SCN.
      *
      * @throws InterruptedException if the thread is interrupted
      */
     private void executeBlockingSnapshotAtProcessedPosition() throws InterruptedException {
-        final boolean readPosition = BlockingSnapshotBoundaryMode.READ_POSITION.equals(getConfig().getLogMiningBlockingSnapshotBoundaryMode());
-        if (readPosition && !processedUpToScn.isNull()) {
-            LOGGER.info("The blocking snapshot reads tables as of the processed position SCN {} (offset SCN {}).",
-                    processedUpToScn, getOffsetContext().getScn());
-            getOffsetContext().setBlockingSnapshotScn(processedUpToScn);
+        final Scn offsetScn = getOffsetContext().getScn();
+        if (BlockingSnapshotBoundaryMode.READ_POSITION.equals(getConfig().getLogMiningBlockingSnapshotBoundaryMode())) {
+            final Scn maxCommittedScn = getOffsetContext().getCommitScn().getMaxCommittedScn();
+            final Scn snapshotScn = resolveBlockingSnapshotScn(processedUpToScn, maxCommittedScn);
+            if (snapshotScn.isNull()) {
+                LOGGER.info("The blocking snapshot is deferred until streaming has processed a mining iteration (offset SCN {}).", offsetScn);
+                return;
+            }
+            LOGGER.info("The blocking snapshot reads tables as of SCN {} (processed position SCN {}, highest commit SCN {}, offset SCN {}).",
+                    snapshotScn, processedUpToScn, maxCommittedScn, offsetScn);
+            getOffsetContext().setBlockingSnapshotScn(snapshotScn);
         }
         else {
-            LOGGER.info("The blocking snapshot reads tables as of the offset SCN {}.", getOffsetContext().getScn());
+            LOGGER.info("The blocking snapshot reads tables as of the offset SCN {}.", offsetScn);
         }
         try {
             executeBlockingSnapshot();
@@ -273,6 +282,32 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         finally {
             getOffsetContext().setBlockingSnapshotScn(null);
         }
+    }
+
+    /**
+     * Resolves the SCN that a blocking snapshot reads tables at: the higher of the position that
+     * streaming has processed and the highest commit SCN in the offsets.
+     * <p>
+     * Every commit at or below the processed position has been read. The highest commit SCN covers
+     * commits that streaming emitted before a restart: after a restart, streaming reads again from
+     * the offset SCN, and while it catches up its processed position can be below commits that it
+     * emitted before the restart and now skips. Both values are safe as an upper choice: a commit
+     * between the processed position and the resolved SCN that streaming has not emitted yet is in
+     * the snapshot and is emitted again after it, which is a duplicate rather than a loss.
+     *
+     * @param processedUpToScn the position streaming has processed, may be {@link Scn#NULL}
+     * @param maxCommittedScn the highest commit SCN in the offsets, may be {@link Scn#NULL}
+     * @return the snapshot SCN, or {@link Scn#NULL} when neither value is known
+     */
+    @VisibleForTesting
+    static Scn resolveBlockingSnapshotScn(Scn processedUpToScn, Scn maxCommittedScn) {
+        if (processedUpToScn == null || processedUpToScn.isNull()) {
+            return maxCommittedScn == null ? Scn.NULL : maxCommittedScn;
+        }
+        if (maxCommittedScn == null || maxCommittedScn.isNull()) {
+            return processedUpToScn;
+        }
+        return processedUpToScn.compareTo(maxCommittedScn) >= 0 ? processedUpToScn : maxCommittedScn;
     }
 
     @Override
@@ -937,7 +972,9 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         if (!getBatchMetrics().hasJdbcRows()) {
             // When no rows are processed, don't advance the SCN
-            processedUpToScn = startScn;
+            // Nothing was read, so processedUpToScn keeps the previous iteration's value. The start
+            // SCN is not used, as with LOB support it is the mining session start, which can be
+            // before commits that streaming has already emitted.
             return new ProcessResult(getLogMinerContext().getCurrentSessionStartScn(), startScn);
         }
 

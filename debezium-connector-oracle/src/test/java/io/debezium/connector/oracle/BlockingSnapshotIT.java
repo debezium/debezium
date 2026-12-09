@@ -9,6 +9,7 @@ package io.debezium.connector.oracle;
 import static io.debezium.pipeline.signal.actions.AbstractSnapshotSignal.SnapshotType.BLOCKING;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -183,6 +184,64 @@ public class BlockingSnapshotIT extends AbstractBlockingSnapshotTest<OracleConne
 
         assertNoRecordsToConsume();
         return snapshotRecords;
+    }
+
+    @Test
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.LOGMINER_BUFFERED)
+    public void blockingSnapshotShouldStreamDeferredTransactionThatChangesCapturedTableAfterThePause() throws Exception {
+        connection.execute("CREATE TABLE c (pk numeric(9,0) primary key, aa numeric(9,0))");
+        insertRowsOneToTen();
+
+        startConnectorWithSnapshot(x -> config()
+                .with(OracleConnectorConfig.LOG_MINING_BLOCKING_SNAPSHOT_BOUNDARY_MODE, BlockingSnapshotBoundaryMode.READ_POSITION.getValue())
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, true)
+                .with(OracleConnectorConfig.TABLE_EXCLUDE_LIST, "DEBEZIUM\\.C"));
+        waitForSnapshotToBeCompleted(connector(), server(), task(), database());
+        assertThat(consumeRecordsByTopic(10).recordsForTopic(topicName())).hasSize(10);
+
+        try (OracleConnection longRunning = TestHelper.testConnection()) {
+            // A change to a table that is not captured: the transaction stays deferred (START only)
+            longRunning.setAutoCommit(false);
+            longRunning.executeWithoutCommitting("INSERT INTO c (pk, aa) VALUES (1, 1)");
+
+            commitChangesToTableA();
+            assertThat(consumeRecordsByTopic(4).recordsForTopic(topicName())).hasSize(4);
+
+            sendAdHocSnapshotSignalWithAdditionalConditionWithSurrogateKey("", "", BLOCKING, tableDataCollectionId());
+            waitForLogMessage("Snapshot completed", AbstractSnapshotChangeEventSource.class);
+
+            final List<SourceRecord> snapshotRecords = consumeRecordsByTopic(11).recordsForTopic(topicName());
+            assertThat(snapshotValuesByKey(snapshotRecords)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                    1, 999, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 100, 100));
+
+            // The deferred transaction changes a captured table after the snapshot, then commits
+            longRunning.executeWithoutCommitting("INSERT INTO b (pk, aa) VALUES (1, 1)");
+            longRunning.commit();
+        }
+
+        assertTableBRecordStreamed();
+        assertNoRecordsToConsume();
+    }
+
+    private void insertRowsOneToTen() throws SQLException {
+        for (int pk = 1; pk <= 10; pk++) {
+            connection.executeWithoutCommitting(String.format("INSERT INTO a (pk, aa) VALUES (%d, %d)", pk, pk));
+        }
+        connection.commit();
+    }
+
+    private void commitChangesToTableA() throws SQLException {
+        connection.executeWithoutCommitting("INSERT INTO a (pk, aa) VALUES (100, 100)");
+        connection.executeWithoutCommitting("UPDATE a SET aa = 999 WHERE pk = 1");
+        connection.executeWithoutCommitting("DELETE FROM a WHERE pk = 2");
+        connection.commit();
+    }
+
+    private void assertTableBRecordStreamed() throws InterruptedException {
+        final List<SourceRecord> tableB = consumeRecordsByTopic(1).recordsForTopic(topicNames().get(1));
+        assertThat(tableB).hasSize(1);
+        final Struct after = ((Struct) tableB.get(0).value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(((Number) after.get(pkFieldName())).intValue()).isEqualTo(1);
     }
 
     private Map<Integer, Integer> snapshotValuesByKey(List<SourceRecord> records) {
