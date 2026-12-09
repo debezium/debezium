@@ -89,6 +89,7 @@ cuong-dang,Cuong Dang
 cwholmes,Cody Holmes
 d1vyanshu-kumar,Divyanshu Kumar
 daanroosen-DS,Daan Roosen
+dad-jeans,John MacKinnon
 daha,David Haglund
 dajerome,David Jerome
 danastott,Dana Stott
