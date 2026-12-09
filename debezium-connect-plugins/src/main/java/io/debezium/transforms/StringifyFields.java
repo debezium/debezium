@@ -122,6 +122,8 @@ public class StringifyFields<R extends ConnectRecord<R>> implements Transformati
         converterConfig.put("converter.type", "value");
         // Write decimals as JSON numbers rather than the default base64-encoded bytes.
         converterConfig.put("decimal.format", "NUMERIC");
+        // Keep nulls inside a serialized struct rather than replacing them by the schema default.
+        converterConfig.put("replace.null.with.default", false);
         jsonConverter.configure(converterConfig);
 
         // The retyped schema depends only on the input schema and the configured paths, both fixed
