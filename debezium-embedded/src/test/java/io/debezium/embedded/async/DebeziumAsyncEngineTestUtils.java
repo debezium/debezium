@@ -5,20 +5,29 @@
  */
 package io.debezium.embedded.async;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.connect.connector.Task;
+import org.apache.kafka.connect.runtime.standalone.StandaloneConfig;
 import org.apache.kafka.connect.source.SourceRecord;
 
+import io.debezium.config.Configuration;
 import io.debezium.connector.simple.SimpleSourceConnector;
+import io.debezium.engine.DebeziumEngine;
+import io.debezium.spi.storage.OffsetStore;
+import io.debezium.storage.kafka.offset.KafkaFileOffsetProvider;
 
 /**
  * Utility classes and functions useful for testing implementations of {@link DebeziumEngine}.
@@ -182,6 +191,77 @@ public class DebeziumAsyncEngineTestUtils {
 
         private static long id(Map<String, ?> offset) {
             return offset == null ? 0 : ((Number) offset.get("id")).longValue();
+        }
+    }
+
+    /**
+     * Reads the offset of a partition as the file offset store holds it, with the checkpoints of the commit participants.
+     */
+    public static Map<String, Object> storedOffset(Path file, String engineName, Map<String, ?> partition) {
+        final OffsetStore store = fileOffsetStore(file);
+        try {
+            return store.createReader(engineName).offset(partition);
+        }
+        finally {
+            store.stop();
+        }
+    }
+
+    public static OffsetStore fileOffsetStore(Path file) {
+        final OffsetStore store = new KafkaFileOffsetProvider().create();
+        store.configure(Configuration.create().with(StandaloneConfig.OFFSET_STORAGE_FILE_FILENAME_CONFIG, file.toString()).build());
+        store.start();
+        return store;
+    }
+
+    /**
+     * Records the calls of the engine in a list shared by the participants, as {@code "<method> <name> <commit id>"}.
+     */
+    public static class RecordingCommitParticipant implements DebeziumEngine.CommitParticipant {
+
+        @FunctionalInterface
+        public interface Prepare {
+            Optional<Map<String, ?>> prepare(long commitId) throws Exception;
+        }
+
+        private final String name;
+        private final List<String> calls;
+        private final Prepare prepare;
+        public final List<DebeziumEngine.CommittedOffsets> commits = new CopyOnWriteArrayList<>();
+        public final Map<Map<String, ?>, Map<String, ?>> restored = new ConcurrentHashMap<>();
+
+        public RecordingCommitParticipant(String name, List<String> calls, Prepare prepare) {
+            this.name = name;
+            this.calls = calls;
+            this.prepare = prepare;
+        }
+
+        @Override
+        public String name() {
+            return name;
+        }
+
+        @Override
+        public Optional<Map<String, ?>> prepare(long commitId) throws Exception {
+            calls.add("prepare " + name + " " + commitId);
+            return prepare.prepare(commitId);
+        }
+
+        @Override
+        public void committed(DebeziumEngine.CommittedOffsets committed) {
+            calls.add("committed " + name + " " + committed.id());
+            commits.add(committed);
+        }
+
+        @Override
+        public void aborted(long commitId, Throwable cause) {
+            calls.add("aborted " + name + " " + commitId);
+        }
+
+        @Override
+        public void restored(Map<String, ?> sourcePartition, Map<String, ?> checkpoint) {
+            calls.add("restored " + name);
+            restored.put(sourcePartition, checkpoint);
         }
     }
 }
