@@ -20,12 +20,14 @@ You can enable automatic topic creation for the Kafka broker, and, beginning wit
 The Kafka broker uses the `auto.create.topics.enable` property to control automatic topic creation.
 In Kafka Connect, the `topic.creation.enable` property specifies whether Kafka Connect is permitted to create topics.
 In both cases, the default settings for the properties enables automatic topic creation.
-
 When automatic topic creation is enabled,
-if a Debezium source connector emits a change event record for a table for which no target topic already exists,
+if a {prodname} source connector emits a change event record for a table for which no target topic already exists,
 the topic is created at runtime as the event record is ingested into Kafka.
 
-.Differences between automatic topic creation at the broker and in Kafka Connect
+// Type: concept
+[id="differences-between-broker-and-kafka-connect-automatic-topic-creation"]
+== Differences between broker and Kafka Connect automatic topic creation
+
 Topics that the broker creates are limited to sharing a single default configuration.
 The broker cannot apply unique configurations to different topics or sets of topics.
 By contrast, Kafka Connect can apply any of several configurations when creating topics,
