@@ -103,6 +103,14 @@
             <groupId>org.hibernate.orm</groupId>
             <artifactId>hibernate-agroal</artifactId>
         </dependency>
+        <!-- Hibernate ORM resolves its BytecodeProvider through ServiceLoader and needs Byte Buddy
+             at runtime. Declare it explicitly so consumers that import the Quarkus BOM, which
+             excludes Byte Buddy from hibernate-core, keep it on the runtime classpath. -->
+        <dependency>
+            <groupId>net.bytebuddy</groupId>
+            <artifactId>byte-buddy</artifactId>
+            <scope>runtime</scope>
+        </dependency>
 
         <!-- Testing -->
         <dependency>

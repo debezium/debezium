@@ -144,6 +144,8 @@
         <version.apicurio>3.2.5</version.apicurio>
         <!-- hibernate -->
         <version.hibernate>7.4.10.Final</version.hibernate>
+        <!-- Byte Buddy version required by Hibernate ORM; keep aligned with version.hibernate -->
+        <version.bytebuddy>1.18.8</version.bytebuddy>
 
         <!-- Database drivers, should align with databases -->
         <version.postgresql.driver>42.7.15</version.postgresql.driver>
