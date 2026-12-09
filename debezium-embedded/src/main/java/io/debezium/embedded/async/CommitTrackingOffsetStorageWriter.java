@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 
 import io.debezium.engine.DebeziumEngine.CommittedOffsets;
 import io.debezium.spi.storage.OffsetStorageWriter;
@@ -46,13 +47,39 @@ final class CommitTrackingOffsetStorageWriter implements OffsetStorageWriter {
 
     @Override
     public boolean beginFlush(long timeout, TimeUnit timeUnit) {
+        return takePending() && beginFlush(timeout, timeUnit, (partition, offset) -> offset);
+    }
+
+    /**
+     * Takes the offsets marked so far as the offsets of the next flush. The offsets marked from now on go to the flush after it.
+     *
+     * @return {@code false} if no offset was marked since the last flush
+     */
+    synchronized boolean takePending() {
+        if (pending.isEmpty()) {
+            return false;
+        }
+        flushing = pending;
+        pending = new HashMap<>();
+        return true;
+    }
+
+    /**
+     * Gives back the offsets taken by {@link #takePending()} when their flush is not going to begin.
+     */
+    void cancelTaken() {
+        restoreFlushing();
+    }
+
+    /**
+     * Begins the flush of the offsets taken by {@link #takePending()}.
+     *
+     * @param entry makes the value that the store writes for the offset of a partition
+     * @return {@code true} if the flush began; otherwise the offsets are kept for the next flush
+     */
+    boolean beginFlush(long timeout, TimeUnit timeUnit, BiFunction<Map<String, ?>, Map<String, ?>, Map<String, ?>> entry) {
         synchronized (this) {
-            if (pending.isEmpty()) {
-                return false;
-            }
-            flushing = pending;
-            pending = new HashMap<>();
-            flushing.forEach(delegate::offset);
+            flushing.forEach((partition, offset) -> delegate.offset(partition, entry.apply(partition, offset)));
         }
         if (delegate.beginFlush(timeout, timeUnit)) {
             return true;
@@ -71,6 +98,13 @@ final class CommitTrackingOffsetStorageWriter implements OffsetStorageWriter {
     @Override
     public Future<Void> doFlush(OffsetStore.Callback<Void> callback) {
         return delegate.doFlush(callback);
+    }
+
+    /**
+     * @return the number that the next commit gets if it succeeds
+     */
+    synchronized long nextCommitId() {
+        return commits + 1;
     }
 
     /**
