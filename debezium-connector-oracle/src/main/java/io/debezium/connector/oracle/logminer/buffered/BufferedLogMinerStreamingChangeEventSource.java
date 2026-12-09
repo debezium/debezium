@@ -95,6 +95,12 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
      */
     private Scn processedUpToScn = Scn.NULL;
 
+    /**
+     * Whether the deferral of the requested blocking snapshot has been logged, so that it is logged
+     * once rather than on every iteration while streaming catches up.
+     */
+    private boolean blockingSnapshotDeferralLogged = false;
+
     private final Map<String, DeferredTransaction> deferredTransactions = new HashMap<>();
 
     // The mining pass in progress, which a pass that fails part-way discards
@@ -266,9 +272,14 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             final Scn maxCommittedScn = getOffsetContext().getCommitScn().getMaxCommittedScn();
             final Scn snapshotScn = resolveBlockingSnapshotScn(processedUpToScn, maxCommittedScn);
             if (snapshotScn.isNull()) {
-                LOGGER.info("The blocking snapshot is deferred until streaming has processed a mining iteration (offset SCN {}).", offsetScn);
+                if (!blockingSnapshotDeferralLogged) {
+                    LOGGER.info("The blocking snapshot is deferred until streaming has caught up to the highest commit SCN {} " +
+                            "(processed position SCN {}, offset SCN {}).", maxCommittedScn, processedUpToScn, offsetScn);
+                    blockingSnapshotDeferralLogged = true;
+                }
                 return;
             }
+            blockingSnapshotDeferralLogged = false;
             LOGGER.info("The blocking snapshot reads tables as of SCN {} (processed position SCN {}, highest commit SCN {}, offset SCN {}).",
                     snapshotScn, processedUpToScn, maxCommittedScn, offsetScn);
             getOffsetContext().setBlockingSnapshotScn(snapshotScn);
@@ -285,29 +296,30 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     }
 
     /**
-     * Resolves the SCN that a blocking snapshot reads tables at: the higher of the position that
-     * streaming has processed and the highest commit SCN in the offsets.
+     * Resolves the SCN that a blocking snapshot reads tables at: the position that streaming has
+     * processed, once it is at or above the highest commit SCN in the offsets.
      * <p>
-     * Every commit at or below the processed position has been read. The highest commit SCN covers
-     * commits that streaming emitted before a restart: after a restart, streaming reads again from
-     * the offset SCN, and while it catches up its processed position can be below commits that it
-     * emitted before the restart and now skips. Both values are safe as an upper choice: a commit
-     * between the processed position and the resolved SCN that streaming has not emitted yet is in
-     * the snapshot and is emitted again after it, which is a duplicate rather than a loss.
+     * Every commit at or below the processed position has been processed in the current run: either
+     * emitted, or skipped because it was emitted before a restart. So no commit at or below the
+     * snapshot SCN is emitted after the snapshot. The highest commit SCN matters after a restart:
+     * streaming then reads again from the offset SCN, and while it catches up, its processed position
+     * is below commits that it emitted before the restart. Reading at that position would leave those
+     * commits out of the snapshot, and streaming skips them, so the snapshot waits for the catch-up.
+     * In normal running the processed position is always at or above the highest commit SCN.
      *
      * @param processedUpToScn the position streaming has processed, may be {@link Scn#NULL}
      * @param maxCommittedScn the highest commit SCN in the offsets, may be {@link Scn#NULL}
-     * @return the snapshot SCN, or {@link Scn#NULL} when neither value is known
+     * @return the snapshot SCN, or {@link Scn#NULL} when the snapshot must wait
      */
     @VisibleForTesting
     static Scn resolveBlockingSnapshotScn(Scn processedUpToScn, Scn maxCommittedScn) {
         if (processedUpToScn == null || processedUpToScn.isNull()) {
-            return maxCommittedScn == null ? Scn.NULL : maxCommittedScn;
+            return Scn.NULL;
         }
-        if (maxCommittedScn == null || maxCommittedScn.isNull()) {
-            return processedUpToScn;
+        if (maxCommittedScn != null && !maxCommittedScn.isNull() && processedUpToScn.compareTo(maxCommittedScn) < 0) {
+            return Scn.NULL;
         }
-        return processedUpToScn.compareTo(maxCommittedScn) >= 0 ? processedUpToScn : maxCommittedScn;
+        return processedUpToScn;
     }
 
     @Override

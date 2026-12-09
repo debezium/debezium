@@ -23,28 +23,31 @@ public class BlockingSnapshotScnTest {
     }
 
     @Test
-    public void shouldUseHighestCommitWhileCatchingUpAfterRestart() {
-        // After a restart streaming reads again from the offset SCN, and its processed position is
-        // below commits it emitted before the restart.
-        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(120), Scn.valueOf(150)))
+    public void shouldUseProcessedPositionWhenItEqualsHighestCommit() {
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(150), Scn.valueOf(150)))
                 .isEqualTo(Scn.valueOf(150));
     }
 
     @Test
-    public void shouldUseHighestCommitBeforeFirstIteration() {
-        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.NULL, Scn.valueOf(150)))
-                .isEqualTo(Scn.valueOf(150));
+    public void shouldWaitWhileCatchingUpAfterRestart() {
+        // After a restart streaming reads again from the offset SCN, and its processed position is
+        // below commits it emitted before the restart.
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(120), Scn.valueOf(150)).isNull())
+                .isTrue();
+    }
+
+    @Test
+    public void shouldWaitBeforeFirstIteration() {
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.NULL, Scn.valueOf(150)).isNull()).isTrue();
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.NULL, Scn.NULL).isNull()).isTrue();
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(null, null).isNull()).isTrue();
     }
 
     @Test
     public void shouldUseProcessedPositionWithoutCommits() {
         assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(200), Scn.NULL))
                 .isEqualTo(Scn.valueOf(200));
-    }
-
-    @Test
-    public void shouldResolveNothingWhenNeitherIsKnown() {
-        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.NULL, Scn.NULL).isNull()).isTrue();
-        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(null, null).isNull()).isTrue();
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(200), null))
+                .isEqualTo(Scn.valueOf(200));
     }
 }
