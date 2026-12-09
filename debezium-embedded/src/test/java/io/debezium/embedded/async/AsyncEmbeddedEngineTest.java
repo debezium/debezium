@@ -5,6 +5,7 @@
  */
 package io.debezium.embedded.async;
 
+import static io.debezium.embedded.async.DebeziumAsyncEngineTestUtils.storedOffset;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.File;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -56,6 +58,7 @@ import io.debezium.embedded.EmbeddedEngineChangeEvent;
 import io.debezium.embedded.EmbeddedEngineConfig;
 import io.debezium.embedded.EmbeddedEngineHeader;
 import io.debezium.embedded.async.DebeziumAsyncEngineTestUtils.OffsetTrackingTask;
+import io.debezium.embedded.async.DebeziumAsyncEngineTestUtils.RecordingCommitParticipant;
 import io.debezium.engine.ChangeEvent;
 import io.debezium.engine.DebeziumEngine;
 import io.debezium.engine.StopEngineException;
@@ -1095,6 +1098,117 @@ public class AsyncEmbeddedEngineTest {
             expected.put(Map.of("source", "task-" + task), Map.of("id", 5));
         }
         assertThat(lastStored).isEqualTo(expected);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testCommitParticipantCheckpointIsStoredWithTheOffsetsAndRestoredAfterARestart() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        final List<SourceRecord> delivered = new CopyOnWriteArrayList<>();
+        // The sink stores how many records it has written.
+        final RecordingCommitParticipant sink = new RecordingCommitParticipant("sink", calls,
+                id -> Optional.of(Map.of("written", (long) delivered.size())));
+        runEngineWithParticipants(offsetsCommittedProperties(), calls, delivered, () -> delivered.size() == NUMBER_OF_LINES,
+                sink, new RecordingCommitParticipant("other", calls, id -> Optional.empty()));
+
+        // Each commit prepares the participants in order, stores the offsets, and tells the participants, then the callback.
+        assertThat(calls).isNotEmpty().hasSize(5 * sink.commits.size());
+        for (int i = 0; i < calls.size(); i += 5) {
+            final long id = i / 5 + 1;
+            assertThat(calls.subList(i, i + 5)).containsExactly("prepare sink " + id, "prepare other " + id,
+                    "committed sink " + id, "committed other " + id, "callback " + id);
+        }
+        final SourceRecord last = delivered.get(delivered.size() - 1);
+        final Map<String, ?> partition = last.sourcePartition();
+        assertThat(sink.commits.get(sink.commits.size() - 1).offsets()).isEqualTo(Map.of(partition, last.sourceOffset()));
+        assertThat(storedOffset(OFFSET_STORE_PATH, "debezium-engine", partition))
+                .isEqualTo(Map.of("position", last.sourceOffset().get("position"), "__debezium.commit.sink.written", (long) NUMBER_OF_LINES));
+
+        // After the restart, every record is dropped and the sink returns no checkpoint: the commits of the dropped records
+        // store the checkpoint read at start with the new offsets.
+        calls.clear();
+        SwitchableDropTransform.reset(true);
+        appendLinesToSource(NUMBER_OF_LINES);
+        final Properties props = offsetsCommittedProperties();
+        props.setProperty("transforms", "drop");
+        props.setProperty("transforms.drop.type", "io.debezium.embedded.async.AsyncEmbeddedEngineTest$SwitchableDropTransform");
+        final RecordingCommitParticipant restarted = new RecordingCommitParticipant("sink", calls, id -> Optional.empty());
+        final long endOfFile = Files.size(TEST_FILE_PATH);
+        runEngineWithParticipants(props, calls, delivered, () -> restarted.commits.stream()
+                .anyMatch(commit -> Map.of("position", endOfFile).equals(commit.offsets().get(partition))), restarted);
+
+        assertThat(calls.get(0)).isEqualTo("restored sink");
+        assertThat(restarted.restored).isEqualTo(Map.of(partition, Map.of("written", (long) NUMBER_OF_LINES)));
+        // The connector resumed after the stored offset.
+        assertThat(SwitchableDropTransform.applied.get()).isEqualTo(NUMBER_OF_LINES);
+        assertThat(storedOffset(OFFSET_STORE_PATH, "debezium-engine", partition))
+                .isEqualTo(Map.of("position", endOfFile, "__debezium.commit.sink.written", (long) NUMBER_OF_LINES));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testCommitIsAbortedWhenAParticipantFailsToPrepareOrTheFlushFails() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+        final Properties props = offsetsCommittedProperties();
+        // The first write of the offsets fails.
+        props.setProperty(EmbeddedEngineConfig.OFFSET_STORAGE.name(), KafkaFailureEmulatingOffsetStoreProvider.NAME);
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        final List<SourceRecord> delivered = new CopyOnWriteArrayList<>();
+        final AtomicBoolean failed = new AtomicBoolean();
+        runEngineWithParticipants(props, calls, delivered, () -> delivered.size() == NUMBER_OF_LINES && calls.contains("callback 1"),
+                new RecordingCommitParticipant("first", calls, id -> Optional.of(Map.of("commit", id))),
+                new RecordingCommitParticipant("failing", calls, id -> {
+                    if (failed.compareAndSet(false, true)) {
+                        throw new IllegalStateException("Cannot prepare the commit");
+                    }
+                    return Optional.empty();
+                }));
+
+        // A failed prepare() aborts only the participants already prepared; a failed flush aborts all of them. The commit that
+        // succeeds keeps the number of the failed ones.
+        assertThat(calls).startsWith(
+                "prepare first 1", "prepare failing 1", "aborted first 1",
+                "prepare first 1", "prepare failing 1", "aborted first 1", "aborted failing 1",
+                "prepare first 1", "prepare failing 1", "committed first 1", "committed failing 1", "callback 1");
+        assertThat(FailureEmulatingOffsetBackingStore.counter.get()).isGreaterThan(1);
+        // The offsets of the failed commits are stored by the next ones.
+        final SourceRecord last = delivered.get(delivered.size() - 1);
+        assertThat(storedOffset(OFFSET_STORE_PATH, "debezium-engine", last.sourcePartition()))
+                .containsEntry("position", last.sourceOffset().get("position"))
+                .containsKey("__debezium.commit.first.commit");
+    }
+
+    private void runEngineWithParticipants(Properties props, List<String> calls, List<SourceRecord> delivered, Supplier<Boolean> until,
+                                           DebeziumEngine.CommitParticipant... participants)
+            throws Exception {
+        final DebeziumEngine.Builder<SourceRecord> builder = new AsyncEmbeddedEngine.AsyncEngineBuilder<>();
+        for (DebeziumEngine.CommitParticipant participant : participants) {
+            builder.using(participant);
+        }
+        final DebeziumEngine<SourceRecord> testEngine = builder
+                .using(props)
+                .using(new TestEngineConnectorCallback() {
+                    @Override
+                    public void offsetsCommitted(DebeziumEngine.CommittedOffsets committed) {
+                        calls.add("callback " + committed.id());
+                    }
+                })
+                .notifying((records, committer) -> {
+                    for (SourceRecord r : records) {
+                        delivered.add(r);
+                        committer.markProcessed(r);
+                    }
+                    committer.markBatchFinished();
+                }).build();
+
+        engineExecSrv.submit(() -> {
+            LoggingContext.forConnector(getClass().getSimpleName(), "", "engine");
+            testEngine.run();
+        });
+        Awaitility.await().atMost(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS).until(until::get);
+        testEngine.close();
+        Awaitility.await().atMost(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS).until(() -> !isEngineRunning.get());
     }
 
     private Properties offsetsCommittedProperties() {
