@@ -3162,21 +3162,22 @@ The sink uses one of the following routes to deliver event records, as specified
 
 `zerobus`:: (recommended) Uses the Databricks Zerobus Java SDK over gRPC.
 `zerobus-rest`:: Uses the Zerobus REST API.
-This method accepts only one HTTP request per record.
+The sink sends one HTTP request per record.
 Select this option for environments that lack a persistent connection.
 
 `kafka`:: Reuses the built-in Kafka sink against the Zerobus Kafka-compatible endpoint.
 For more information, see <<zerobus-kafka-route, Kafka route>>.
 
-Because Zerobus accepts only JSON objects that match the target table schema, configure {prodname} to emit flat JSON by applying the {link-prefix}:{link-event-flattening}#new-record-state-extraction[`ExtractNewRecordState` SMT] with `schemas.enable=false`.
+Zerobus accepts only records that match the target table schema.
+On the `zerobus-rest` and `kafka` routes, and with the default `typed` <<zerobus-payload-mode, payload mode>> of the `zerobus` route, configure {prodname} to emit flat JSON by applying the {link-prefix}:{link-event-flattening}#new-record-state-extraction[`ExtractNewRecordState` SMT] with `schemas.enable=false`.
+With the `envelope` payload mode, the sink writes the whole change event instead, as described in <<zerobus-envelope-row-contract, Envelope row contract>>.
 Delivery uses an at-least-once guarantee.
 As a result, the sink might deliver the same record more than once.
-Configure downstream consumers to deduplicate records, for example, by using the source LSN that the record carries.
+Configure downstream consumers to deduplicate records, for example, by using the `idempotency_key` of an envelope row, or the source position that the record carries.
 To enable the service to write data to the target table, the following requirements apply:
 
-* The target table must be a Unity Catalog-managed Delta table.
-* The table must be in the same Databricks region as the workspace.
-* Change Data Feed and column mapping must be disabled.
+* The target table must be a Unity Catalog-managed Delta table or a streaming table.
+* The workspace and the target table must be in a region where Zerobus Ingest is available.
 * The service principal must have the following permissions:
 ** `USE CATALOG`
 ** `USE SCHEMA`
@@ -3200,7 +3201,7 @@ The following table describes the properties that control how Zerobus Ingest beh
 
 |[[zerobus-endpoint]]<<zerobus-endpoint, `debezium.sink.zerobus.endpoint`>>
 |No default value.
-|The Zerobus gRPC endpoint, for example `<workspace-id>.zerobus.<region>.cloud.databricks.com` (AWS) or `<workspace-id>.zerobus.<region>.azuredatabricks.net` (Azure).
+|The Zerobus gRPC endpoint, for example `<workspace-id>.zerobus.<region>.cloud.databricks.com` (AWS), `<workspace-id>.zerobus.<region>.azuredatabricks.net` (Azure), or `<workspace-id>.zerobus.<region>.gcp.databricks.com` (Google Cloud).
 
 |[[zerobus-workspace-url]]<<zerobus-workspace-url, `debezium.sink.zerobus.workspace.url`>>
 |No default value.
