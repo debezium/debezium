@@ -24,6 +24,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import io.debezium.data.Json;
+import io.debezium.doc.FixFor;
 
 /**
  * Unit tests for the {@link StringifyFields} transformation, which serializes selected struct or
@@ -252,6 +253,7 @@ class StringifyFieldsTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3229")
     void keepsNullValuesOfFieldsWithADefault() {
         smt.configure(Map.of(StringifyFields.FIELDS_CONFIG, "doc,props"));
         final Schema props = SchemaBuilder.struct().name("props").field("a", Schema.INT32_SCHEMA).build();
@@ -274,6 +276,7 @@ class StringifyFieldsTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3229")
     void keepsNullValuesOfNestedFieldsWithADefault() {
         smt.configure(Map.of(StringifyFields.FIELDS_CONFIG, "after.payload"));
         final Schema payload = SchemaBuilder.struct().name("payload").field("a", Schema.INT32_SCHEMA).build();
@@ -291,6 +294,7 @@ class StringifyFieldsTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3229")
     void keepsNullValuesWithADefaultInsideSerializedStructs() {
         smt.configure(Map.of(StringifyFields.FIELDS_CONFIG, "props"));
         final Schema props = SchemaBuilder.struct().name("props")
