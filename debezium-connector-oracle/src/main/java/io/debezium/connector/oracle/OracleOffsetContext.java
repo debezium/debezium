@@ -51,6 +51,13 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
      */
     private Map<String, Scn> snapshotPendingTransactions;
 
+    /**
+     * SCN that a blocking snapshot reads tables at, set by streaming while it is paused for the
+     * snapshot. It is never part of the offsets: the offset SCN stays the position that streaming
+     * resumes from after a restart.
+     */
+    private volatile Scn blockingSnapshotScn;
+
     private OracleOffsetContext(OracleConnectorConfig connectorConfig, Scn scn, Long scnIndex, CommitScn commitScn, String lcrPosition,
                                 Scn snapshotScn, Map<String, Scn> snapshotPendingTransactions, SnapshotType snapshot,
                                 boolean snapshotCompleted, TransactionContext transactionContext,
@@ -294,6 +301,30 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
 
     public Map<String, Scn> getSnapshotPendingTransactions() {
         return snapshotPendingTransactions;
+    }
+
+    /**
+     * Sets the SCN that a blocking snapshot reads tables at, or clears it with {@code null}.
+     *
+     * @param blockingSnapshotScn the SCN, may be {@code null}
+     */
+    public void setBlockingSnapshotScn(Scn blockingSnapshotScn) {
+        this.blockingSnapshotScn = blockingSnapshotScn;
+    }
+
+    public Scn getBlockingSnapshotScn() {
+        return blockingSnapshotScn;
+    }
+
+    /**
+     * Returns the SCN that snapshot queries read tables at: the blocking snapshot SCN while
+     * streaming is paused for a blocking snapshot that set it, otherwise the offset SCN.
+     *
+     * @return the SCN for snapshot queries, never {@code null}
+     */
+    public Scn getSnapshotQueryScn() {
+        final Scn scn = blockingSnapshotScn;
+        return scn == null || scn.isNull() ? getScn() : scn;
     }
 
     public String getTransactionId() {

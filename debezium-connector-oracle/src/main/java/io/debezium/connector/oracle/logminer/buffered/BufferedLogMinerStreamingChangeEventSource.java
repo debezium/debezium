@@ -32,6 +32,7 @@ import io.debezium.annotation.VisibleForTesting;
 import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.OracleConnection;
 import io.debezium.connector.oracle.OracleConnectorConfig;
+import io.debezium.connector.oracle.OracleConnectorConfig.BlockingSnapshotBoundaryMode;
 import io.debezium.connector.oracle.OracleDatabaseSchema;
 import io.debezium.connector.oracle.OraclePartition;
 import io.debezium.connector.oracle.Scn;
@@ -87,6 +88,12 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     private Instant lastProcessedScnChangeTime = null;
     private Scn lastProcessedScn = Scn.NULL;
     private Scn lastLoggedWindowAdvanceScn = Scn.NULL;
+
+    /**
+     * The SCN up to which the last mining iteration processed every event. Every transaction that
+     * committed at or before it has been emitted or is otherwise handled.
+     */
+    private Scn processedUpToScn = Scn.NULL;
 
     private final Map<String, DeferredTransaction> deferredTransactions = new HashMap<>();
 
@@ -234,9 +241,37 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                 pauseBetweenMiningSessions();
 
                 if (getContext().isPaused()) {
-                    executeBlockingSnapshot();
+                    executeBlockingSnapshotAtProcessedPosition();
                 }
             }
+        }
+    }
+
+    /**
+     * Pauses streaming for a blocking snapshot. With the {@code read_position} boundary mode, the
+     * snapshot reads tables as of the position that streaming has processed, rather than as of the
+     * offset SCN, which in-progress transactions hold back. Changes committed between the two have
+     * already been emitted by streaming, so reading as of the offset SCN would leave them out of
+     * the snapshot. The offset SCN itself is not changed, as it is the position that streaming
+     * must restart from to rebuild the in-progress transactions.
+     *
+     * @throws InterruptedException if the thread is interrupted
+     */
+    private void executeBlockingSnapshotAtProcessedPosition() throws InterruptedException {
+        final boolean readPosition = BlockingSnapshotBoundaryMode.READ_POSITION.equals(getConfig().getLogMiningBlockingSnapshotBoundaryMode());
+        if (readPosition && !processedUpToScn.isNull()) {
+            LOGGER.info("The blocking snapshot reads tables as of the processed position SCN {} (offset SCN {}).",
+                    processedUpToScn, getOffsetContext().getScn());
+            getOffsetContext().setBlockingSnapshotScn(processedUpToScn);
+        }
+        else {
+            LOGGER.info("The blocking snapshot reads tables as of the offset SCN {}.", getOffsetContext().getScn());
+        }
+        try {
+            executeBlockingSnapshot();
+        }
+        finally {
+            getOffsetContext().setBlockingSnapshotScn(null);
         }
     }
 
@@ -902,6 +937,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         if (!getBatchMetrics().hasJdbcRows()) {
             // When no rows are processed, don't advance the SCN
+            processedUpToScn = startScn;
             return new ProcessResult(getLogMinerContext().getCurrentSessionStartScn(), startScn);
         }
 
@@ -929,6 +965,9 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             // should start at this SCN position.
             endScn = lastProcessedScn;
         }
+
+        // The query read every event with an SCN in (startScn, endScn]
+        processedUpToScn = endScn;
 
         getMetrics().setOldestScnDetails(minCacheScn, minCacheScnChangeTime);
 
