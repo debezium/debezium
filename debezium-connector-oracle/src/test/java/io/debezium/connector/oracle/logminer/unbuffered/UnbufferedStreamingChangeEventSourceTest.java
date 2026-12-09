@@ -66,7 +66,9 @@ import io.debezium.doc.FixFor;
 import io.debezium.embedded.async.AbstractAsyncEngineConnectorTest;
 import io.debezium.pipeline.DataChangeEvent;
 import io.debezium.pipeline.EventDispatcher;
+import io.debezium.pipeline.source.snapshot.incremental.SignalBasedIncrementalSnapshotContext;
 import io.debezium.pipeline.source.spi.ChangeEventSource.ChangeEventSourceContext;
+import io.debezium.pipeline.txmetadata.TransactionContext;
 import io.debezium.relational.CustomConverterRegistry;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
@@ -163,6 +165,28 @@ public class UnbufferedStreamingChangeEventSourceTest extends AbstractAsyncEngin
             // itself must not be emitted as a change.
             assertThat(getAccumulator(source).getTotalEvents()).isZero();
             Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void testDataChangeEventHasTheCommitScnOfItsTransactionWhenResumedInTheMiddleOfIt() throws Exception {
+        // After a restart, the stored offset is at the first change of the transaction, so its START is skipped
+        offsetContext = OracleOffsetContext.create()
+                .logicalName(new OracleConnectorConfig(getConfig().build()))
+                .scn(Scn.valueOf(1))
+                .snapshotScn(Scn.valueOf(1))
+                .transactionContext(new TransactionContext())
+                .incrementalSnapshotContext(new SignalBasedIncrementalSnapshotContext<>())
+                .transactionId(TRANSACTION_ID_1)
+                .transactionSequence(1L)
+                .build();
+        try (var source = getChangeEventSource(getConfig().build())) {
+            final LogMinerEventRow row = getUpdateLogMinerEventRow(2, 5, TRANSACTION_ID_1, false);
+            Mockito.when(row.getTransactionSequence()).thenReturn(2L);
+            source.processEvent(row);
+
+            assertThat(offsetContext.getEventPosition()).contains("lm1:commit=5;tx=" + TRANSACTION_ID_1 + ";seq=2");
         }
     }
 

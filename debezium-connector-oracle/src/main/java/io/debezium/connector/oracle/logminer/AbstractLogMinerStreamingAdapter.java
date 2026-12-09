@@ -65,6 +65,26 @@ public abstract class AbstractLogMinerStreamingAdapter
         };
     }
 
+    /**
+     * The commit SCN of the event's own transaction, the transaction id, and the sequence of the event in the
+     * transaction, {@code lm1:commit=<commit SCN>;tx=<transaction id>;seq=<sequence>}. The sequence is the order in
+     * which the buffered adapter dispatches the events of the transaction, or the row's {@code SEQUENCE#} with the
+     * unbuffered adapter. After a restart, the connector skips the transactions it recorded as committed and, in the
+     * transaction of the stored offset, the events up to the stored sequence, so an event read again gets the same
+     * values. The offset's {@code scn} is left out: it is the low watermark that mining resumes from, and it can differ
+     * when the same event is read again. So is the offset's {@code commit_scn}, the last commit per redo thread.
+     */
+    @Override
+    public Optional<String> getEventPosition(OracleOffsetContext offsetContext) {
+        final Scn commitScn = offsetContext.getEventCommitScn();
+        final String transactionId = offsetContext.getTransactionId();
+        final Long sequence = offsetContext.getTransactionSequence();
+        if (commitScn == null || commitScn.isNull() || transactionId == null || sequence == null) {
+            return Optional.empty();
+        }
+        return Optional.of("lm1:commit=" + commitScn + ";tx=" + transactionId + ";seq=" + sequence);
+    }
+
     @Override
     public LogMinerStreamingChangeEventSourceMetrics getStreamingMetrics(OracleTaskContext taskContext,
                                                                          ChangeEventQueueMetrics changeEventQueueMetrics,

@@ -84,6 +84,17 @@ public class XStreamAdapter extends AbstractStreamingAdapter<XStreamStreamingCha
         };
     }
 
+    /**
+     * The position of the change's LCR, {@code xs1:<LCR position>}. It holds the commit SCN, the SCN and the sequence
+     * of the LCR, and differs for every LCR. After a restart, the connector skips the LCRs up to the stored position,
+     * so a change read again gets the same value.
+     */
+    @Override
+    public Optional<String> getEventPosition(OracleOffsetContext offsetContext) {
+        final String lcrPosition = offsetContext.getLcrPosition();
+        return lcrPosition == null ? Optional.empty() : Optional.of("xs1:" + lcrPosition);
+    }
+
     @Override
     public OffsetContext.Loader<OracleOffsetContext> getOffsetContextLoader() {
         return new XStreamOracleOffsetContextLoader(connectorConfig);

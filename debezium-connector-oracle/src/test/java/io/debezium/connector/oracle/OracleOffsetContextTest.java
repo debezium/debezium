@@ -10,10 +10,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.connector.SnapshotRecord;
+import io.debezium.connector.oracle.OracleConnectorConfig.ConnectorAdapter;
 import io.debezium.connector.oracle.junit.SkipWhenAdapterNameIsNot;
 import io.debezium.connector.oracle.logminer.buffered.BufferedLogMinerOracleOffsetContextLoader;
 import io.debezium.connector.oracle.logminer.unbuffered.UnbufferedLogMinerOracleOffsetContextLoader;
@@ -30,6 +33,8 @@ import io.debezium.pipeline.txmetadata.TestTransactionMetadataFactory;
  */
 @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.ANY_LOGMINER, reason = "Only applies to LogMiner")
 public class OracleOffsetContextTest {
+
+    private static final String TRANSACTION_ID = "0a001b00c4010000";
 
     private OracleConnectorConfig connectorConfig;
     private OffsetContext.Loader offsetLoader;
@@ -149,5 +154,72 @@ public class OracleOffsetContextTest {
                     tx -> offsetContext.getOffset(),
                     offset -> loader.load(offset).getTransactionContext());
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldTellTheSameLogMinerEventPositionWhenTheEventIsReadAgain() {
+        for (ConnectorAdapter adapter : List.of(ConnectorAdapter.LOG_MINER, ConnectorAdapter.LOG_MINER_UNBUFFERED)) {
+            final OffsetContext.Loader<OracleOffsetContext> loader = offsetLoaderFor(adapter);
+
+            // The connector stores the offset of the first event of a transaction, then sends the second one
+            final OracleOffsetContext offsetContext = loader.load(Map.of(SourceInfo.SCN_KEY, "100"));
+            setLogMinerEvent(offsetContext, 1L);
+            final Map<String, ?> storedOffset = offsetContext.getOffset();
+            final Optional<String> firstPosition = offsetContext.getEventPosition();
+            setLogMinerEvent(offsetContext, 2L);
+            assertThat(offsetContext.getEventPosition()).isNotEqualTo(firstPosition).contains("lm1:commit=200;tx=" + TRANSACTION_ID + ";seq=2");
+
+            // After a restart from the stored offset, mining resumes from another low watermark and reads the second event again
+            final OracleOffsetContext restarted = loader.load(storedOffset);
+            restarted.setScn(Scn.valueOf(90));
+            setLogMinerEvent(restarted, 2L);
+            assertThat(restarted.getEventPosition()).isEqualTo(offsetContext.getEventPosition());
+
+            // Without the commit SCN of the event's transaction there is no position, and a snapshot read has none
+            restarted.setEventCommitScn(Scn.NULL);
+            assertThat(restarted.getEventPosition()).isEmpty();
+            setLogMinerEvent(restarted, 2L);
+            restarted.markSnapshotRecord(SnapshotRecord.TRUE);
+            assertThat(restarted.getEventPosition()).isEmpty();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldTellTheSameOpenLogReplicatorEventPositionWhenTheEventIsReadAgain() {
+        final OffsetContext.Loader<OracleOffsetContext> loader = offsetLoaderFor(ConnectorAdapter.OLR);
+
+        // The connector stores the offset of the first change of a transaction, then sends the second one
+        final OracleOffsetContext offsetContext = loader.load(Map.of(SourceInfo.SCN_KEY, "100"));
+        setOpenLogReplicatorEvent(offsetContext, 1L);
+        final Map<String, ?> storedOffset = offsetContext.getOffset();
+        final Optional<String> firstPosition = offsetContext.getEventPosition();
+        setOpenLogReplicatorEvent(offsetContext, 2L);
+        assertThat(offsetContext.getEventPosition()).isNotEqualTo(firstPosition).contains("olr1:scn=200;idx=2;tx=" + TRANSACTION_ID);
+
+        // After a restart from the stored offset, the connector reads the transaction again and sends the second change
+        final OracleOffsetContext restarted = loader.load(storedOffset);
+        setOpenLogReplicatorEvent(restarted, 2L);
+        assertThat(restarted.getEventPosition()).isEqualTo(offsetContext.getEventPosition());
+    }
+
+    private static OffsetContext.Loader<OracleOffsetContext> offsetLoaderFor(ConnectorAdapter adapter) {
+        final OracleConnectorConfig config = new OracleConnectorConfig(TestHelper.defaultConfig()
+                .with(OracleConnectorConfig.CONNECTOR_ADAPTER, adapter.getValue())
+                .build());
+        return config.getAdapter().getOffsetContextLoader();
+    }
+
+    private static void setLogMinerEvent(OracleOffsetContext offsetContext, long sequence) {
+        offsetContext.setEventCommitScn(Scn.valueOf(200));
+        offsetContext.setTransactionId(TRANSACTION_ID);
+        offsetContext.setTransactionSequence(sequence);
+    }
+
+    private static void setOpenLogReplicatorEvent(OracleOffsetContext offsetContext, long index) {
+        offsetContext.setScn(Scn.valueOf(200));
+        offsetContext.setScnIndex(index);
+        offsetContext.setTransactionId(TRANSACTION_ID);
     }
 }

@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -30,6 +31,7 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
     public static final String WINDOW_ADVANCE_ENABLED_KEY = "window_advance_enabled";
 
     private final Schema sourceInfoSchema;
+    private final StreamingAdapter<?> streamingAdapter;
 
     private boolean windowAdvanceEnabled;
 
@@ -68,6 +70,7 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
         sourceInfo.setLcrPosition(lcrPosition);
         sourceInfo.setCommitScn(commitScn);
         sourceInfoSchema = sourceInfo.schema();
+        streamingAdapter = connectorConfig.getAdapter();
 
         // Snapshot SCN is a new field and may be null in cases where the offsets are being read from
         // and older version of Debezium. In this case, we need to explicitly enforce Scn#NULL usage
@@ -238,6 +241,15 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
     @Override
     public Schema getSourceInfoSchema() {
         return sourceInfoSchema;
+    }
+
+    /**
+     * Each streaming adapter resumes from other offset values, so the position comes from the adapter, see
+     * {@link StreamingAdapter#getEventPosition(OracleOffsetContext)}. Events that a snapshot reads get no position.
+     */
+    @Override
+    public Optional<String> getEventPosition() {
+        return sourceInfo.isSnapshot() ? Optional.empty() : streamingAdapter.getEventPosition(this);
     }
 
     public void setScn(Scn scn) {

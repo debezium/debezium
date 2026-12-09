@@ -584,6 +584,9 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
 
             // Set per-event details
             getOffsetContext().setEventScn(dmlEvent.getScn());
+            // The START of a transaction that resumes in the middle after a restart is skipped as already processed,
+            // so its commit SCN is set again from the transaction's rows
+            getOffsetContext().setEventCommitScn(eventCommitScn);
             getOffsetContext().setTransactionId(eventTrxId);
             getOffsetContext().setTransactionSequence(eventTrxSeq);
             getOffsetContext().setSourceTime(dmlEvent.getChangeTime().minusSeconds(databaseOffsetSeconds));
