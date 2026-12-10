@@ -42,7 +42,13 @@ import io.debezium.storage.kafka.KafkaConnectOffsetStoreAdapter;
  * its records and the offsets together.
  * <p>
  * The offsets are read with {@code isolation.level=read_committed}, so that the offsets written in a transaction that was aborted
- * are never read. Offsets written outside a transaction are read as before.
+ * are never read. Offsets written outside a transaction are read as before. At start, the store reads the offsets topic to its
+ * end, so it waits for a transaction that is still open, for example the one of a process that stopped in the middle of a
+ * commit. The participant aborts it by calling {@code initTransactions()} with the same {@code transactional.id} before the
+ * engine starts.
+ * <p>
+ * The producer of the transaction must use {@code ByteArraySerializer} for keys and values, since the store sends the
+ * serialized offsets with it. The engine checks only the type {@link Producer}, so other serializers fail at the first commit.
  * <p>
  * The offsets written in a transaction go to the partition of the offsets topic that Kafka Connect's {@code KafkaOffsetBackingStore}
  * chooses for their key, whatever the partitioner of the producer, so that each key stays in one partition of the compacted topic.
