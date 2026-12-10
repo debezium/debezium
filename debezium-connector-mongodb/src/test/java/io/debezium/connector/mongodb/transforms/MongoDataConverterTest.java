@@ -6,7 +6,6 @@
 package io.debezium.connector.mongodb.transforms;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
@@ -643,16 +642,19 @@ public class MongoDataConverterTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3220")
     void shouldKeepPositionsInMixedArray() {
         val = BsonDocument.parse("{\"a\": [ {\"x\": 1}, \"hello\" ]}");
         converter = new MongoDataConverter(ArrayEncoding.DOCUMENT);
 
-        assertThatCode(() -> converter.buildSchema(converter.parseBsonDocument(val), builder))
-                .doesNotThrowAnyException();
+        converter.buildSchema(converter.parseBsonDocument(val), builder);
+        final Schema schema = builder.build();
+        final Struct struct = new Struct(schema);
+        val.entrySet().forEach(e -> converter.buildStruct(e, schema, struct));
 
-        Schema a = builder.build().field("a").schema();
-        assertThat(a.field("_0").schema().type()).isEqualTo(Schema.Type.STRUCT);
-        assertThat(a.field("_1").schema().type()).isEqualTo(Schema.Type.STRING);
+        final Struct a = struct.getStruct("a");
+        assertThat(a.getStruct("_0").get("x")).isEqualTo(1);
+        assertThat(a.get("_1")).isEqualTo("hello");
     }
 
     @Test
@@ -686,5 +688,36 @@ public class MongoDataConverterTest {
         assertThat(a.get("_0")).isEqualTo("hello");
         assertThat(a.getStruct("_1").get("x")).isEqualTo(1);
         assertThat(a.get("_2")).isEqualTo("bye");
+    }
+
+    @Test
+    @FixFor("debzium/dbz#3220")
+    void shouldHandleMixedPrimitiveAndObjectValuesWithDocumentEncoding() {
+        val = BsonDocument.parse("""
+                {
+                    "merged_properties": [
+                        {
+                            "values": [4, 10, {"unit": " ", "value": 10}, {"unit": " ", "value": 4}]
+                        }
+                    ]
+                }
+                """);
+
+        converter = new MongoDataConverter(ArrayEncoding.DOCUMENT);
+
+        final Map<String, Map<Object, BsonType>> schemaMap = converter.parseBsonDocument(val);
+        converter.buildSchema(schemaMap, builder);
+
+        final Schema finalSchema = builder.build();
+        final Struct struct = new Struct(finalSchema);
+        for (final Map.Entry<String, BsonValue> entry : val.entrySet()) {
+            converter.buildStruct(entry, finalSchema, struct);
+        }
+
+        final Struct values = struct.getStruct("merged_properties").getStruct("_0").getStruct("values");
+        assertThat(values.get("_0")).isEqualTo(4);
+        assertThat(values.get("_1")).isEqualTo(10);
+        assertThat(values.getStruct("_2").get("value")).isEqualTo(10);
+        assertThat(values.getStruct("_3").get("value")).isEqualTo(4);
     }
 }
