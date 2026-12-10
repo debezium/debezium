@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -32,6 +33,9 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.LongStream;
+
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
 
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.connector.Task;
@@ -1192,8 +1196,13 @@ public class AsyncEmbeddedEngineTest {
         final List<SourceRecord> delivered = new CopyOnWriteArrayList<>();
         final RecordingTransactionalCommitParticipant sink = new RecordingTransactionalCommitParticipant("sink", calls,
                 id -> Optional.of(Map.of("commit", id)), (id, transaction) -> transaction.commit());
-        runEngineWithParticipants(props, calls, delivered, sink::write, () -> sink.committedData.size() == NUMBER_OF_LINES, sink);
+        final ObjectName metrics = new ObjectName("debezium.engine:type=engine-metrics,context=commits,engine=debezium-engine");
+        final MBeanServer mbeanServer = ManagementFactory.getPlatformMBeanServer();
+        runEngineWithParticipants(props, calls, delivered, sink::write, () -> sink.committedData.size() == NUMBER_OF_LINES
+                && Long.valueOf(sink.commits.size()).equals(commitMetric(mbeanServer, metrics, "LastCommitId")), sink);
 
+        // The metrics are registered only while the engine runs.
+        assertThat(mbeanServer.isRegistered(metrics)).isFalse();
         // Each commit prepares the participant, writes the offsets in its transaction, commits it, and then tells the result.
         assertThat(calls).isNotEmpty().hasSize(5 * sink.commits.size());
         for (int i = 0; i < calls.size(); i += 5) {
@@ -1228,6 +1237,34 @@ public class AsyncEmbeddedEngineTest {
         assertThat(calls).containsExactly("prepare sink 1", "transaction sink 1", "commit sink 1", "aborted sink 1");
         assertThat(sink.committedData).isEmpty();
         assertThat(storedOffset(OFFSET_STORE_PATH, "debezium-engine", delivered.get(0).sourcePartition())).isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testCommitMetricsCanBeTurnedOff() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+        final Properties props = offsetsCommittedProperties();
+        props.setProperty(AsyncEngineConfig.COMMIT_METRICS_ENABLED.name(), "false");
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        final List<SourceRecord> delivered = new CopyOnWriteArrayList<>();
+        final ObjectName metrics = new ObjectName("debezium.engine:type=engine-metrics,context=commits,engine=debezium-engine");
+        final MBeanServer mbeanServer = ManagementFactory.getPlatformMBeanServer();
+        final AtomicBoolean registered = new AtomicBoolean();
+        runEngineWithParticipants(props, calls, delivered, () -> {
+            registered.compareAndSet(false, mbeanServer.isRegistered(metrics));
+            return delivered.size() == NUMBER_OF_LINES && calls.contains("callback 1");
+        }, new RecordingCommitParticipant("sink", calls, id -> Optional.empty()));
+
+        assertThat(registered.get()).isFalse();
+    }
+
+    private static Object commitMetric(MBeanServer mbeanServer, ObjectName metrics, String attribute) {
+        try {
+            return mbeanServer.isRegistered(metrics) ? mbeanServer.getAttribute(metrics, attribute) : null;
+        }
+        catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void runEngineWithParticipants(Properties props, List<String> calls, List<SourceRecord> delivered, Supplier<Boolean> until,
