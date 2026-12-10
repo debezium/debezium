@@ -723,3 +723,30 @@ DebeziumEngine<ChangeEvent<String, String>> engine = DebeziumEngine.create(Json.
 The name of a participant may contain letters, digits, `_` and `-`, and must not change, because it is part of the keys in the stored offsets.
 The values of a checkpoint must be strings, numbers or booleans.
 The next commit waits for the methods of the participants to return, so keep them short.
+
+[[engine-transactional-commit-participants]]
+=== Storing the offsets in the transaction of the data
+
+An application that writes its data in a transaction can have the offset store write the offsets in the same transaction, so that after a crash either the data and the offsets are both stored or neither is.
+To do so, it registers a `DebeziumEngine.TransactionalCommitParticipant`, a `CommitParticipant` that also tells its transaction, and configures an offset store that can join that transaction, a `TransactionalOffsetStore`.
+
+A commit with a transactional participant runs these steps, while the engine holds the lock that serializes the commits:
+
+. The engine calls `prepare(commitId)` on each participant.
+The transactional participant writes the data it received so far in its open transaction, without committing it.
+. The offset store writes the offsets, with the checkpoints of the participants, in the transaction that `transaction(commitId)` returns.
+. The engine calls `commit(commitId)`, in which the participant commits the transaction, with the data and the offsets.
+. The engine tells the connector that the offsets are stored, and calls `committed(committed)` on each participant and `ConnectorCallback#offsetsCommitted(committed)`.
+
+If a step fails after the transactional participant was prepared, or `commit(commitId)` fails, the engine calls `aborted(commitId, cause)`, in which the participant aborts its transaction if it is still open.
+The engine cannot tell then whether the data and the offsets were stored, so it makes no more commits, not even when it stops, and it fails.
+When it starts again, the connector resumes from the offsets that are stored, and sends again the records whose data was not stored.
+
+The engine accepts at most one transactional participant, since one transaction cannot span two destinations.
+It fails to start if the offset store cannot join a transaction of the type that the participant's `transactionType()` tells.
+The offset store still reads the offsets itself, so the tooling and the signals that work with the offset store keep working.
+
+The Kafka offset store, `org.apache.kafka.connect.storage.KafkaOffsetBackingStore`, can join the transaction of a Kafka `Producer<byte[], byte[]>` that writes to the same Kafka cluster.
+It reads the offsets with `isolation.level=read_committed`, so that it never reads the offsets of an aborted transaction, and it writes the offsets of a key to the same partition of the offsets topic in and out of a transaction.
+Configure a `transactional.id` for the producer that stays the same when the application restarts, so that Kafka fences an older instance that is still running.
+The transaction stays open between two commits, so keep `offset.flush.interval.ms` shorter than the `transaction.timeout.ms` of the producer.
