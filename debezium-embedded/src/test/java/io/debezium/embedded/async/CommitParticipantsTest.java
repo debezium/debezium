@@ -24,10 +24,13 @@ import org.junit.jupiter.api.Test;
 
 import io.debezium.doc.FixFor;
 import io.debezium.embedded.async.DebeziumAsyncEngineTestUtils.RecordingCommitParticipant;
+import io.debezium.embedded.async.DebeziumAsyncEngineTestUtils.RecordingTransactionalCommitParticipant;
 import io.debezium.engine.DebeziumEngine.CommittedOffsets;
 import io.debezium.spi.storage.OffsetStorageReader;
 import io.debezium.spi.storage.OffsetStorageWriter;
 import io.debezium.spi.storage.OffsetStore;
+import io.debezium.storage.kafka.offset.KafkaFileOffsetProvider;
+import io.debezium.storage.kafka.offset.TransactionalFileOffsetStoreProvider;
 import io.debezium.util.Testing;
 
 class CommitParticipantsTest {
@@ -162,5 +165,67 @@ class CommitParticipantsTest {
         public Map<Map<String, ?>, Map<String, ?>> offsets() {
             return Map.of();
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void acceptsOneTransactionalParticipantWithAStoreThatCanJoinItsTransaction() {
+        final RecordingTransactionalCommitParticipant sink = transactional("sink", id -> Optional.empty());
+
+        assertThatThrownBy(() -> new CommitParticipants(List.of(sink, transactional("other", id -> Optional.empty())), Optional.empty()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("only one transactional commit participant");
+
+        final CommitParticipants participants = new CommitParticipants(List.of(sink), Optional.empty());
+        assertThatThrownBy(() -> participants.checkOffsetStore(new KafkaFileOffsetProvider().create()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("cannot write the offsets in a transaction");
+        participants.checkOffsetStore(new TransactionalFileOffsetStoreProvider().create());
+
+        final CommitParticipants otherType = new CommitParticipants(List.of(new RecordingTransactionalCommitParticipant("sink", calls,
+                id -> Optional.empty(), (id, transaction) -> transaction.commit()) {
+            @Override
+            @SuppressWarnings({ "unchecked", "rawtypes" })
+            public Class transactionType() {
+                return String.class;
+            }
+        }), Optional.empty());
+        assertThatThrownBy(() -> otherType.checkOffsetStore(new TransactionalFileOffsetStoreProvider().create()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("is of type java.lang.String");
+
+        // Without a transactional participant, any store will do.
+        new CommitParticipants(List.of(new RecordingCommitParticipant("a", calls, id -> Optional.empty())), Optional.empty())
+                .checkOffsetStore(new KafkaFileOffsetProvider().create());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void stopsTheCommitsOnlyWhenTheTransactionalParticipantAbortedItsTransaction() throws Exception {
+        // A participant that fails before the transactional one is prepared leaves its transaction open for the next commit.
+        final Exception failure = new IllegalStateException("Cannot prepare");
+        final CommitParticipants failingFirst = new CommitParticipants(List.of(
+                new RecordingCommitParticipant("a", calls, id -> {
+                    throw failure;
+                }),
+                transactional("sink", id -> Optional.empty())), Optional.empty());
+        assertThatThrownBy(() -> failingFirst.prepare(1)).isSameAs(failure);
+        assertThat(failingFirst.transactionFailure()).isNull();
+
+        // When the transactional participant fails to prepare, or is told the commit was aborted, its data may be gone.
+        final CommitParticipants failingTransactional = new CommitParticipants(List.of(transactional("sink", id -> {
+            throw failure;
+        })), Optional.empty());
+        assertThatThrownBy(() -> failingTransactional.prepare(1)).isSameAs(failure);
+        assertThat(failingTransactional.transactionFailure()).isSameAs(failure);
+
+        final CommitParticipants aborted = new CommitParticipants(List.of(transactional("sink", id -> Optional.empty())), Optional.empty());
+        aborted.prepare(1);
+        aborted.aborted(1, failure);
+        assertThat(aborted.transactionFailure()).isSameAs(failure);
+    }
+
+    private RecordingTransactionalCommitParticipant transactional(String name, RecordingCommitParticipant.Prepare prepare) {
+        return new RecordingTransactionalCommitParticipant(name, calls, prepare, (id, transaction) -> transaction.commit());
     }
 }

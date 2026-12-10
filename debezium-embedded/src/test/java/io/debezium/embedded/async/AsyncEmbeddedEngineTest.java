@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.LongStream;
@@ -59,6 +60,7 @@ import io.debezium.embedded.EmbeddedEngineConfig;
 import io.debezium.embedded.EmbeddedEngineHeader;
 import io.debezium.embedded.async.DebeziumAsyncEngineTestUtils.OffsetTrackingTask;
 import io.debezium.embedded.async.DebeziumAsyncEngineTestUtils.RecordingCommitParticipant;
+import io.debezium.embedded.async.DebeziumAsyncEngineTestUtils.RecordingTransactionalCommitParticipant;
 import io.debezium.engine.ChangeEvent;
 import io.debezium.engine.DebeziumEngine;
 import io.debezium.engine.StopEngineException;
@@ -68,6 +70,7 @@ import io.debezium.engine.spi.OffsetCommitPolicy;
 import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.storage.kafka.offset.FailureEmulatingOffsetBackingStore;
 import io.debezium.storage.kafka.offset.KafkaFailureEmulatingOffsetStoreProvider;
+import io.debezium.storage.kafka.offset.TransactionalFileOffsetStoreProvider;
 import io.debezium.util.LoggingContext;
 import io.debezium.util.Testing;
 
@@ -1179,9 +1182,71 @@ public class AsyncEmbeddedEngineTest {
                 .containsKey("__debezium.commit.first.commit");
     }
 
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testTransactionalParticipantCommitsTheRecordsAndTheOffsetsTogether() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+        final Properties props = offsetsCommittedProperties();
+        props.setProperty(EmbeddedEngineConfig.OFFSET_STORAGE.name(), TransactionalFileOffsetStoreProvider.NAME);
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        final List<SourceRecord> delivered = new CopyOnWriteArrayList<>();
+        final RecordingTransactionalCommitParticipant sink = new RecordingTransactionalCommitParticipant("sink", calls,
+                id -> Optional.of(Map.of("commit", id)), (id, transaction) -> transaction.commit());
+        runEngineWithParticipants(props, calls, delivered, sink::write, () -> sink.committedData.size() == NUMBER_OF_LINES, sink);
+
+        // Each commit prepares the participant, writes the offsets in its transaction, commits it, and then tells the result.
+        assertThat(calls).isNotEmpty().hasSize(5 * sink.commits.size());
+        for (int i = 0; i < calls.size(); i += 5) {
+            final long id = i / 5 + 1;
+            assertThat(calls.subList(i, i + 5)).containsExactly("prepare sink " + id, "transaction sink " + id, "commit sink " + id,
+                    "committed sink " + id, "callback " + id);
+        }
+        assertThat(sink.committedData).containsExactlyElementsOf(delivered);
+        final SourceRecord last = delivered.get(delivered.size() - 1);
+        assertThat(storedOffset(OFFSET_STORE_PATH, "debezium-engine", last.sourcePartition()))
+                .isEqualTo(Map.of("position", last.sourceOffset().get("position"), "__debezium.commit.sink.commit", (long) sink.commits.size()));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testFailedTransactionalCommitStoresNoOffsetsAndStopsTheCommits() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+        final Properties props = offsetsCommittedProperties();
+        props.setProperty(EmbeddedEngineConfig.OFFSET_STORAGE.name(), TransactionalFileOffsetStoreProvider.NAME);
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        final List<SourceRecord> delivered = new CopyOnWriteArrayList<>();
+        final RecordingTransactionalCommitParticipant sink = new RecordingTransactionalCommitParticipant("sink", calls,
+                id -> Optional.empty(), (id, transaction) -> {
+                    assertThat(transaction.hasOffsets()).isTrue();
+                    throw new IllegalStateException("Cannot commit the transaction");
+                });
+        final Throwable failure = runEngineWithParticipants(props, calls, delivered, sink::write, () -> calls.contains("aborted sink 1"), sink);
+
+        assertThat(failure).hasMessageContaining("The transaction of commit 1 failed").hasRootCauseMessage("Cannot commit the transaction");
+        // The transaction is aborted with its records and offsets, and the engine makes no more commits, not even when it stops:
+        // the records were marked as processed, and committing their offsets would skip them after a restart.
+        assertThat(calls).containsExactly("prepare sink 1", "transaction sink 1", "commit sink 1", "aborted sink 1");
+        assertThat(sink.committedData).isEmpty();
+        assertThat(storedOffset(OFFSET_STORE_PATH, "debezium-engine", delivered.get(0).sourcePartition())).isNull();
+    }
+
     private void runEngineWithParticipants(Properties props, List<String> calls, List<SourceRecord> delivered, Supplier<Boolean> until,
                                            DebeziumEngine.CommitParticipant... participants)
             throws Exception {
+        assertThat(runEngineWithParticipants(props, calls, delivered, record -> {
+        }, until, participants)).isNull();
+    }
+
+    /**
+     * Runs the engine until the condition holds, and stops it unless it stopped by itself.
+     *
+     * @return the failure the engine completed with, or {@code null}
+     */
+    private Throwable runEngineWithParticipants(Properties props, List<String> calls, List<SourceRecord> delivered, Consumer<SourceRecord> write,
+                                                Supplier<Boolean> until, DebeziumEngine.CommitParticipant... participants)
+            throws Exception {
+        final AtomicBoolean completed = new AtomicBoolean();
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
         final DebeziumEngine.Builder<SourceRecord> builder = new AsyncEmbeddedEngine.AsyncEngineBuilder<>();
         for (DebeziumEngine.CommitParticipant participant : participants) {
             builder.using(participant);
@@ -1194,9 +1259,14 @@ public class AsyncEmbeddedEngineTest {
                         calls.add("callback " + committed.id());
                     }
                 })
+                .using((success, message, error) -> {
+                    failure.set(error);
+                    completed.set(true);
+                })
                 .notifying((records, committer) -> {
                     for (SourceRecord r : records) {
                         delivered.add(r);
+                        write.accept(r);
                         committer.markProcessed(r);
                     }
                     committer.markBatchFinished();
@@ -1207,8 +1277,11 @@ public class AsyncEmbeddedEngineTest {
             testEngine.run();
         });
         Awaitility.await().atMost(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS).until(until::get);
-        testEngine.close();
-        Awaitility.await().atMost(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS).until(() -> !isEngineRunning.get());
+        if (!completed.get()) {
+            testEngine.close();
+        }
+        Awaitility.await().atMost(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS).until(completed::get);
+        return failure.get();
     }
 
     private Properties offsetsCommittedProperties() {
