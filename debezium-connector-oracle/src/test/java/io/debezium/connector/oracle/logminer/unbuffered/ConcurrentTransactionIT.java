@@ -66,7 +66,7 @@ public class ConcurrentTransactionIT extends AbstractAsyncEngineConnectorTest {
             connection.close();
         }
 
-        // TestHelper.dropAllTables();
+        TestHelper.dropAllTables();
     }
 
     @Test
