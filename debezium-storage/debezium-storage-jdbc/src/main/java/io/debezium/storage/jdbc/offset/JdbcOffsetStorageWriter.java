@@ -83,7 +83,7 @@ final class JdbcOffsetStorageWriter implements TransactionalOffsetStorageWriter<
     }
 
     @Override
-    public void doFlush(Connection transaction) throws Exception {
+    public Future<Void> doFlush(Connection transaction) throws Exception {
         Objects.requireNonNull(transaction, "The transaction must not be null");
         final AtomicReference<Throwable> failure = new AtomicReference<>();
         final Future<Void> flush;
@@ -98,11 +98,13 @@ final class JdbcOffsetStorageWriter implements TransactionalOffsetStorageWriter<
             // The default writer returns no future when it cannot serialize the offsets.
             throw new IllegalStateException("The offsets could not be serialized.", failure.get());
         }
+        // The store writes on the connection before the default writer returns, so the flush is already complete here.
         flush.get();
         synchronized (this) {
             written = routing.written;
             routing.written = null;
         }
+        return flush;
     }
 
     @Override

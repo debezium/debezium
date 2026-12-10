@@ -60,6 +60,14 @@ public class TransactionalFileOffsetStoreProvider implements OffsetStoreProvider
         private final List<Map<ByteBuffer, ByteBuffer>> offsets = new ArrayList<>();
         private OffsetBackingStore store;
         private boolean ended;
+        private volatile boolean held;
+
+        /**
+         * Makes the writes of the offsets in this transaction never complete, as with a destination that doesn't answer.
+         */
+        public void holdWrites() {
+            held = true;
+        }
 
         public synchronized void commit() throws Exception {
             if (ended) {
@@ -124,11 +132,14 @@ public class TransactionalFileOffsetStoreProvider implements OffsetStoreProvider
         }
 
         @Override
-        public void doFlush(Transaction transaction) throws Exception {
+        public Future<Void> doFlush(Transaction transaction) throws Exception {
+            if (transaction.held) {
+                return new CompletableFuture<>();
+            }
             routing.transaction.set(transaction);
             try {
-                getDelegate().doFlush((error, result) -> {
-                }).get();
+                return getDelegate().doFlush((error, result) -> {
+                });
             }
             finally {
                 routing.transaction.remove();

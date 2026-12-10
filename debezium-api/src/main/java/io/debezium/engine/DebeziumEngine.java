@@ -279,7 +279,8 @@ public interface DebeziumEngine<R> extends Runnable, Closeable {
 
         /**
          * Commits the transaction, with the data and the offsets the offset store wrote in it. If it throws, the engine calls
-         * {@link #aborted(long, Throwable)}.
+         * {@link #aborted(long, Throwable)}. The engine waits for it without a limit, while it holds the commit lock, so the
+         * participant bounds it with the timeouts of its destination.
          *
          * @param commitId the number of the commit
          * @throws Exception if the transaction could not be committed

@@ -25,6 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1235,6 +1236,33 @@ public class AsyncEmbeddedEngineTest {
         // The transaction is aborted with its records and offsets, and the engine makes no more commits, not even when it stops:
         // the records were marked as processed, and committing their offsets would skip them after a restart.
         assertThat(calls).containsExactly("prepare sink 1", "transaction sink 1", "commit sink 1", "aborted sink 1");
+        assertThat(sink.committedData).isEmpty();
+        assertThat(storedOffset(OFFSET_STORE_PATH, "debezium-engine", delivered.get(0).sourcePartition())).isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testTransactionalCommitFailsWhenTheOffsetsAreNotWrittenWithinTheCommitTimeout() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+        final Properties props = offsetsCommittedProperties();
+        props.setProperty(EmbeddedEngineConfig.OFFSET_STORAGE.name(), TransactionalFileOffsetStoreProvider.NAME);
+        props.setProperty(EmbeddedEngineConfig.OFFSET_COMMIT_TIMEOUT_MS.name(), "1000");
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        final List<SourceRecord> delivered = new CopyOnWriteArrayList<>();
+        final RecordingTransactionalCommitParticipant sink = new RecordingTransactionalCommitParticipant("sink", calls,
+                id -> Optional.empty(), (id, transaction) -> transaction.commit()) {
+            @Override
+            public synchronized TransactionalFileOffsetStoreProvider.Transaction transaction(long commitId) {
+                // The store never finishes writing the offsets in this transaction.
+                final TransactionalFileOffsetStoreProvider.Transaction transaction = super.transaction(commitId);
+                transaction.holdWrites();
+                return transaction;
+            }
+        };
+        final Throwable failure = runEngineWithParticipants(props, calls, delivered, sink::write, () -> calls.contains("aborted sink 1"), sink);
+
+        assertThat(failure).hasMessageContaining("The transaction of commit 1 failed").hasRootCauseInstanceOf(TimeoutException.class);
+        assertThat(calls).containsExactly("prepare sink 1", "transaction sink 1", "aborted sink 1");
         assertThat(sink.committedData).isEmpty();
         assertThat(storedOffset(OFFSET_STORE_PATH, "debezium-engine", delivered.get(0).sourcePartition())).isNull();
     }

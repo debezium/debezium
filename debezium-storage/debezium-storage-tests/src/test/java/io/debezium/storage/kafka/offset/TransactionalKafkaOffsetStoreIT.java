@@ -166,7 +166,7 @@ public class TransactionalKafkaOffsetStoreIT {
             throws Exception {
         assertThat(writer.beginFlush(10, TimeUnit.SECONDS)).isTrue();
         producer.beginTransaction();
-        writer.doFlush(producer);
+        writer.doFlush(producer).get(10, TimeUnit.SECONDS);
     }
 
     @SuppressWarnings("unchecked")

@@ -746,6 +746,8 @@ The transactional participant writes the data it received so far in its open tra
 If a step fails after the transactional participant was prepared, or `commit(commitId)` fails, the engine calls `aborted(commitId, cause)`, in which the participant aborts its transaction if it is still open.
 The engine cannot tell then whether the data and the offsets were stored, so it makes no more commits, not even when it stops, and it fails.
 When it starts again, the connector resumes from the offsets that are stored, and sends again the records whose data was not stored.
+The offset store must write the offsets in the transaction within `offset.flush.timeout.ms`, otherwise the commit fails in the same way.
+The engine does not limit how long `commit(commitId)` takes, so the participant bounds it with the timeouts of its destination.
 
 The engine accepts at most one transactional participant, since one transaction cannot span two destinations.
 It fails to start if the offset store cannot join a transaction of the type that the participant's `transactionType()` tells.
