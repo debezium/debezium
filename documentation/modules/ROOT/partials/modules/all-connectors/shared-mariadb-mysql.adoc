@@ -875,7 +875,7 @@ end::set-binlog-position-considerations[]
 tag::set-binlog-position-format[]
 A {prodname} `set-binlog-position` signal message includes the standard `id`, `type`, and `data` properties.
 The exact format of the message depends on which signaling channel you use.
-For more information about the format of {prodname} signals, see {link-prefix}:{link-signalling}#debezium-signaling-overview}[Sending signals to a {prodname} connector].
+For more information about the format of {prodname} signals, see {link-prefix}:{link-signalling}#channels-for-sending-signals-to-a-debezium-connector[Sending signals to a {prodname} connector].
 
 To designate the binlog position in a `set-binlog-position` signal, in the data portion of the signal, you specify either the binlog file and position, or a GTID set, depending on whether GTID (Global Transaction Identifier) mode is enabled.
 You cannot use both formats in the same signal.
