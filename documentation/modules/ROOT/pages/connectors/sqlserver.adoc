@@ -3623,7 +3623,9 @@ The connector will read the table contents in multiple batches of this size. Def
 |Set to `true` to skip querying CDC tables with no changes in the current poll.
 The connector checks its monitored CDC tables in one query and fetches changes only from tables with new rows.
 This can reduce poll time when the connector monitors many tables and only a few change in each poll.
-If the check fails, the connector logs a warning and queries all monitored CDC tables in that database until the task restarts.
+If the check fails, the connector logs a warning and queries all monitored CDC tables in that database for the current poll.
+The connector retries the check on the next eligible poll.
+After three consecutive failures for a database, the connector queries all monitored CDC tables in that database until the task restarts.
 
 |[[sqlserver-property-guardrail-collections-max]]<<sqlserver-property-guardrail-collections-max, `+guardrail.collections.max+`>>
 |`0`

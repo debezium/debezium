@@ -35,6 +35,7 @@ import io.debezium.data.Envelope.Operation;
 import io.debezium.data.VerifyRecord;
 import io.debezium.doc.FixFor;
 import io.debezium.embedded.async.AbstractAsyncEngineConnectorTest;
+import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.util.Testing;
 
 /**
@@ -194,6 +195,7 @@ public class SqlServerDataQueryModeIT extends AbstractAsyncEngineConnectorTest {
     void shouldStreamChangesFromBothTablesAcrossPolls(DataQueryMode mode) throws Exception {
         createAndEnableCdc(SHIPMENTS_DDL, SHIPMENTS_SEED, SHIPMENTS);
 
+        final var logs = new LogInterceptor(SqlServerStreamingChangeEventSource.class);
         final var config = config(mode, "dbo.orders,dbo.shipments", 0).edit()
                 .with(SqlServerConnectorConfig.STREAMING_SKIP_UNCHANGED_TABLES, true)
                 .build();
@@ -213,6 +215,7 @@ public class SqlServerDataQueryModeIT extends AbstractAsyncEngineConnectorTest {
 
         connection.execute(SHIPMENTS_DEFERRED_UPDATE);
         assertThat(consumeRecordsByTopic(DEFERRED_RECORDS).recordsForTopic(topicName(SHIPMENTS))).hasSize(DEFERRED_RECORDS);
+        stopConnector(value -> assertThat(logs.containsWarnMessage("Capture instance prefilter failed")).isFalse());
     }
 
     @ParameterizedTest(name = "{0} -> {1}")

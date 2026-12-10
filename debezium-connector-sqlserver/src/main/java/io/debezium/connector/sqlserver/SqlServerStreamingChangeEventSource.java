@@ -78,6 +78,7 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
     private static final Duration DEFAULT_INTERVAL_BETWEEN_COMMITS = Duration.ofMinutes(1);
     private static final int INTERVAL_BETWEEN_COMMITS_BASED_ON_POLL_FACTOR = 3;
     private static final int INTERVAL_BETWEEN_TRANSACTION_END_CHECKS_BASED_ON_CDC_CAPTURE_POLL_FACTOR = 2;
+    private static final int MAX_CONSECUTIVE_PREFILTER_FAILURES = 3;
 
     /**
      * Connection used for reading CDC tables.
@@ -104,7 +105,7 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
     private final ElapsedTimeStrategy pauseBetweenCommits;
     private final Map<SqlServerPartition, SqlServerStreamingExecutionContext> streamingExecutionContexts;
     private final Map<SqlServerPartition, Set<SqlServerChangeTable>> changeTablesWithKnownStopLsn = new HashMap<>();
-    private final Set<String> databasesWithFailedCaptureInstancePrefilter = new HashSet<>();
+    private final Map<String, Integer> prefilterFailuresByDatabase = new HashMap<>();
 
     private ElapsedTimeStrategy endTransactionTimer;
     private boolean checkAgent;
@@ -414,17 +415,27 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
 
     private SqlServerChangeTable[] getTablesWithChanges(String databaseName, Lsn fromLsn, Lsn toLsn, SqlServerChangeTable[] tables) throws SQLException {
         if (!connectorConfig.shouldSkipUnchangedTables() || !fromLsn.isAvailable() || tables.length == 0
-                || databasesWithFailedCaptureInstancePrefilter.contains(databaseName)) {
+                || prefilterFailuresByDatabase.getOrDefault(databaseName, 0) >= MAX_CONSECUTIVE_PREFILTER_FAILURES) {
             return tables;
         }
 
         try {
-            return dataConnection.getChangeTablesWithChanges(tables, fromLsn, toLsn);
+            final var tablesWithChanges = dataConnection.getChangeTablesWithChanges(tables, fromLsn, toLsn);
+            prefilterFailuresByDatabase.remove(databaseName);
+            return tablesWithChanges;
         }
         catch (SQLException e) {
-            databasesWithFailedCaptureInstancePrefilter.add(databaseName);
-            LOGGER.warn("Capture instance prefilter failed for database {}. Querying all monitored capture instances until the streaming source restarts.",
-                    databaseName, e);
+            final int failures = prefilterFailuresByDatabase.merge(databaseName, 1, Integer::sum);
+            if (failures >= MAX_CONSECUTIVE_PREFILTER_FAILURES) {
+                LOGGER.warn(
+                        "Capture instance prefilter failed {} consecutive times for database {}. Querying all monitored capture instances until the streaming source restarts.",
+                        failures, databaseName, e);
+            }
+            else {
+                LOGGER.warn(
+                        "Capture instance prefilter failed for database {}. Querying all monitored capture instances for this poll and retrying the prefilter on the next eligible poll.",
+                        databaseName, e);
+            }
             dataConnection.rollback();
             return tables;
         }
