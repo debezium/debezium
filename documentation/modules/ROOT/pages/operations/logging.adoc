@@ -19,20 +19,18 @@ and you can change the logging configuration to control which of these log state
 and where those logs are sent.
 {prodname} (as well as Kafka and Kafka Connect) use the https://logging.apache.org/log4j/1.2/[Log4j] logging framework for Java.
 
-By default, the connectors produce a fair amount of useful information when they start up,
-but then produce very few logs when the connector is keeping up with the source databases.
-This is often sufficient when the connector is operating normally,
-but may not be enough when the connector is behaving unexpectedly.
-In such cases, you can change the logging level so that the connector generates much more verbose log messages describing what the connector is doing and what it is not doing.
-
 // Type: concept
 // ModuleID: debezium-logging-concepts
 // Title: {prodname} logging concepts
 [id="logging-concepts"]
 == Logging concepts
 
-The Log4j logging configuration determines which {prodname} messages you see and where they appear, so that you can monitor connector health, troubleshoot problems, and understand connector behavior. 
-Understanding how loggers, log levels, and appenders work together helps you to set a logging configuration that filters log output in ways that enhance visibility of relevant information. 
+The Log4j logging configuration determines which {prodname} messages you see and where they appear, so that you can monitor connector health, troubleshoot problems, and understand connector behavior.
+Understanding how loggers, log levels, and appenders work together helps you to set a logging configuration that filters log output in ways that enhance visibility of relevant information.
+
+By default, connectors produce a fair amount of useful information when they start up, but then produce relatively few log messages as the connector keeps up with the source databases.
+Typically, the low volume is sufficient when a connector operates normally, but during periods of unexpected connector behavior, you might want more information.
+In such cases, you can modify the logging level so that the connector generates more verbose log messages that describe its behavior in greater detail.
 
 Loggers::
 {prodname} sends each log message that it produces to a specific logger, for example, `io.debezium.connector.mysql`.
@@ -111,12 +109,6 @@ You can change the default logging configuration by using one of the following m
 * xref:setting-the-logging-level-with-the-kafka-connect-rest-api[Dynamically setting the logging level with the Kafka Connect REST API]
 * xref:adding-mapped-diagnostic-contexts[Setting the logging level by adding mapped diagnostic contexts]
 
-[NOTE]
-====
-There are other methods that you can use to configure {prodname} logging with Log4j.
-For more information, search for tutorials about setting up and using appenders to send log messages to specific destinations.
-====
-
 // Type: procedure
 // ModuleID: changing-the-debezium-logging-level
 // Title: Changing the {prodname} logging level by configuring loggers
@@ -130,13 +122,19 @@ In general, {prodname} connectors send their log messages to loggers with names 
 {prodname} uses packages to organize code with similar or related functions.
 This means that you can control all of the log messages for a specific class or for all of the classes within or under a specific package.
 
+[NOTE]
+====
+There are other methods that you can use to configure {prodname} logging with Log4j.
+For more information, search for tutorials about setting up and using appenders to send log messages to specific destinations.
+====
+
 .Procedure
 
 . Open the `connect-log4j.properties` file.
 
 . Configure a logger for the connector.
 +
-The following example shows a possible `connect-log4j.properties` configuration to enable loggers for a MySQL connector to monitor the connector's database schema history implementation at a `DEBUG` log level: 
+The following example shows a possible `connect-log4j.properties` configuration to enable loggers for a MySQL connector to monitor the connector's database schema history implementation at a `DEBUG` log level:
 +
 ====
 [source,properties,options="nowrap"]
