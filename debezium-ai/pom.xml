@@ -32,6 +32,8 @@
         <module>debezium-ai-embeddings-ollama</module>
         <module>debezium-ai-embeddings-voyage-ai</module>
         <module>debezium-ai-embeddings-openai</module>
-        <module>debezium-ai-jev</module>
+        <module>debezium-ai-decision</module>
+        <module>debezium-ai-decision-jev</module>
+        <module>debezium-ai-decision-google</module>
     </modules>
 </project>

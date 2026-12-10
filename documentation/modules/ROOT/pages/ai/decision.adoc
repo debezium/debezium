@@ -23,7 +23,7 @@ The record value, key, and schemas are not modified.
 
 {prodname} can use a link:{link-kafka-docs}/#connect_transforms[single message transformation] (SMT) to perform the decisions.
 The transformation is provider neutral.
-The decision service is selected by the `decision.provider` option, and {prodname} provides the `jev` provider for the hosted link:https://docs.typesafe.ai/concepts/system-one[Jev (TypeSafe System One)] API and the `kev` provider for a self-hosted link:https://github.com/jaredpalmer/kev[Kev] server.
+The decision service is selected by the `decision.provider` option, and {prodname} provides the `jev` provider for the hosted link:https://docs.typesafe.ai/concepts/system-one[Jev (TypeSafe System One)] API the `kev` provider for a self-hosted link:https://github.com/jaredpalmer/kev[Kev] server, and the `google` provider for the link:https://ai.google.dev/[Google Decisions API].
 
 [IMPORTANT]
 ====
@@ -227,7 +227,7 @@ The following rules are validated when the connector starts:
 
 |[[decision-provider]]xref:decision-provider[`decision.provider`]
 |`jev`
-|The name of the decision service provider, either `jev` or `kev`.
+|The name of the decision service provider, one of `jev`, `kev`, or `google`.
 An unknown value fails the startup and the message lists the available providers.
 
 |[[decision-state-fields]]xref:decision-state-fields[`state.fields`]
@@ -325,7 +325,7 @@ The delay is doubled for every further retry.
 
 === Using a self-hosted Kev server
 
-Kev support is included in the `debezium-ai-jev` plug-in.
+Kev support is included in the `debezium-ai-decision-jev` plug-in.
 Start a link:https://github.com/jaredpalmer/kev[Kev server] that the Kafka Connect worker can reach.
 The following connector configuration sends the product description to Kev and writes Kev's estimated probability that a recall is needed to the `__debezium.ai.decision.recall` header.
 
@@ -398,7 +398,90 @@ The test is skipped when `KEV_BASE_URL` is unset.
 [source,bash]
 ----
 KEV_BASE_URL=http://127.0.0.1:8009 ./mvnw \
-  -pl debezium-ai/debezium-ai-jev -Dit.test=DecisionToHeadersKevIT verify
+  -pl debezium-ai/debezium-ai-decision-jev -Dit.test=DecisionToHeadersKevIT verify
+----
+
+=== Google provider options
+
+The `google` provider uses the Google Decisions API.
+It sends one `POST /v1beta/decisions` request per event with all questions, and it identifies the model `gemini-decision-1` in the request body.
+The provider is included in the `debezium-ai-decision-google` plug-in.
+The `google` provider authenticates with the `x-goog-api-key` request header.
+
+The `google` provider has the following limits: a `choice` question has at most 255 options and a `score` question has at most 255 levels.
+The limits are checked when the connector starts.
+
+The provider sends the state as a single text block: the text of the `text` state format as it is, and the compact JSON of the `json` state format.
+It does not send images or documents.
+The state can be nested up to 100 levels.
+
+Requests are retried with an exponential backoff on throttling (HTTP 429), server errors, and network errors.
+Other errors, such as an invalid API key or an invalid request, are not retried.
+Responses that report a blocked content, for example with the error code `safety`, `prohibited_content`, `blocklist`, `image_safety`, or `content_blocked`, are permanent and are not retried.
+The API key is never written to logs or error messages.
+
+.Descriptions of Google provider configuration options
+[cols="30%a,25%a,45%a",subs="+attributes",options="header"]
+|===
+|Option
+|Default
+|Description
+
+|[[decision-google-api-key]]xref:decision-google-api-key[`google.api.key`]
+|No default value
+|The API key of the Google Decisions API.
+The option is mandatory when the `google` provider is used and the connector fails to start without it.
+
+|[[decision-google-base-url]]xref:decision-google-base-url[`google.base.url`]
+|`https://generativelanguage.googleapis.com`
+|The base URL of the Google Decisions API.
+Only the HTTP and HTTPS protocols are allowed for security reasons.
+The base URL must be free of queries and fragments.
+
+|[[decision-google-model]]xref:decision-google-model[`google.model`]
+|`gemini-decision-1`
+|The model used for the decisions.
+
+|[[decision-google-request-timeout-ms]]xref:decision-google-request-timeout-ms[`google.request.timeout.ms`]
+|`10000`
+|The time in milliseconds to wait for a single attempt of an API call.
+Must be at least 1.
+
+|[[decision-google-connect-timeout-ms]]xref:decision-google-connect-timeout-ms[`google.connect.timeout.ms`]
+|`5000`
+|The time in milliseconds to wait for the connection to the API to be established.
+Must be at least 1.
+
+|[[decision-google-retry-max-attempts]]xref:decision-google-retry-max-attempts[`google.retry.max.attempts`]
+|`3`
+|The total number of attempts of an API call including the first one.
+Must be at least 1.
+
+|[[decision-google-retry-initial-delay-ms]]xref:decision-google-retry-initial-delay-ms[`google.retry.initial.delay.ms`]
+|`500`
+|The time in milliseconds before the first retry.
+The delay is doubled for every further retry.
+
+|[[decision-google-retry-max-delay-ms]]xref:decision-google-retry-max-delay-ms[`google.retry.max.delay.ms`]
+|`10000`
+|The upper bound in milliseconds of the delay between two attempts.
+|===
+
+The following connector configuration uses the `google` provider:
+
+[source]
+----
+transforms=decision
+transforms.decision.type=io.debezium.ai.decision.DecisionToHeaders
+transforms.decision.decision.provider=google
+transforms.decision.google.api.key=${file:/secrets/google.properties:api.key}
+transforms.decision.state.fields=after.name,after.description
+transforms.decision.questions=category
+transforms.decision.questions.category.type=choice
+transforms.decision.questions.category.instructions=Which team should handle this product change?
+transforms.decision.questions.category.criteria.MARKETING=Promotion and positioning
+transforms.decision.questions.category.criteria.SHIPPING=Logistics and delivery
+transforms.decision.questions.category.criteria.SAFETY=Hazards and recalls
 ----
 
 == Cost and performance
@@ -415,7 +498,7 @@ Select only the fields needed for the decision to keep the requests small.
 == Model selection
 
 An alias such as `jev-latest` or `kev-latest` can point to a different model over time.
-When routing or other decisions depend on consistent model behavior, pin the model to a specific version supported by the endpoint using `jev.model` or `kev.model`.
+When routing or other decisions depend on consistent model behavior, pin the model to a specific version supported by the endpoint using `jev.model`, `kev.model`, or `google.model`.
 For a self-hosted Kev server, keep the served model checkpoint fixed as well.
 Evaluate the new model against representative records before upgrading.
 
