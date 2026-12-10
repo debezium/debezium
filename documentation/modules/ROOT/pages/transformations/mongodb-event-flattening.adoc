@@ -22,17 +22,10 @@ For example, to represent nested documents in a data collection, the connector e
 To support sink connectors, or other consumers that cannot process the hierarchical format of the original messages, you can use the {prodname} MongoDB event flattening (ExtractNewDocumentState) single message transformation (SMT).
 The SMT simplifies the structure of the original messages, and can modify messages in other ways to make data easier to process.
 
-The event flattening transformation is a link:https://kafka.apache.org/documentation/#connect_transforms[Kafka Connect SMT].
-
-[NOTE]
-====
-The information in this chapter describes the event flattening single message transformation (SMT) for {prodname} MongoDB connectors only.
-For information about an equivalent SMT for use with relational databases, see the {link-prefix}:{link-event-flattening}#new-record-state-extraction[documentation for the New Record State Extraction SMT].
-====
-
 ifdef::product[]
 The following topics provide details:
 
+* xref:simplifying-debezium-mongodb-change-event-messages-by-using-the-event-flattening-smt[]
 * xref:description-of-debezium-mongodb-change-event-structure[]
 * xref:behavior-of-debezium-mongodb-event-flattening-transformation[]
 * xref:configuration-of-the-debezium-mongodb-event-flattening-transformation[]
@@ -45,6 +38,19 @@ The following topics provide details:
 * xref:configuration-options-for-the-debezium-mongodb-event-flattening-transformation[]
 * xref:debezium-event-flattening-smt-for-mongodb-known-limitations[]
 endif::product[]
+
+// Type: concept
+// Title: Simplifying {prodname} MongoDB change event messages by using the event flattening SMT
+[id="simplifying-debezium-mongodb-change-event-messages-by-using-the-event-flattening-smt"]
+== Simplifying MongoDB change event messages
+
+The {prodname} MongoDB event flattening transformation is a link:https://kafka.apache.org/documentation/#connect_transforms[Kafka Connect SMT] that converts the hierarchical structure of MongoDB change event messages into a simplified, flattened format.
+
+[NOTE]
+====
+The information in this chapter describes the event flattening single message transformation (SMT) for {prodname} MongoDB connectors only.
+For information about an equivalent SMT for use with relational databases, see the {link-prefix}:{link-event-flattening}#new-record-state-extraction[documentation for the New Record State Extraction SMT].
+====
 
 // Type: concept
 // ModuleID: description-of-debezium-mongodb-change-event-structure
