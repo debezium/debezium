@@ -7,6 +7,7 @@ package io.debezium.storage.jdbc.offset;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -31,16 +32,20 @@ import org.slf4j.LoggerFactory;
 import io.debezium.DebeziumException;
 import io.debezium.config.Configuration;
 import io.debezium.spi.storage.DefaultOffsetStorageReader;
-import io.debezium.spi.storage.DefaultOffsetStorageWriter;
 import io.debezium.spi.storage.OffsetStorageReader;
-import io.debezium.spi.storage.OffsetStorageWriter;
 import io.debezium.spi.storage.OffsetStore;
+import io.debezium.spi.storage.TransactionalOffsetStorageWriter;
+import io.debezium.spi.storage.TransactionalOffsetStore;
 import io.debezium.storage.jdbc.RetriableConnection;
 
 /**
  * Implementation of OffsetStore that saves data to database table.
+ * <p>
+ * The offsets can also be written in the transaction of a commit participant that uses a {@link Connection} to the same database.
+ * The store then reads only the offsets of the committed transactions, since it reads the table at start and keeps the committed
+ * offsets in memory.
  */
-public class JdbcOffsetBackingStore implements OffsetStore {
+public class JdbcOffsetBackingStore implements TransactionalOffsetStore<Connection> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(JdbcOffsetBackingStore.class);
 
@@ -114,29 +119,56 @@ public class JdbcOffsetBackingStore implements OffsetStore {
         LOGGER.debug("Saving data to state table...");
         try {
             conn.executeWithRetry((conn) -> {
-                try (PreparedStatement sqlDelete = conn.prepareStatement(config.getTableDelete())) {
-                    sqlDelete.executeUpdate();
-                    for (Map.Entry<String, String> mapEntry : data.entrySet()) {
-                        Timestamp currentTs = new Timestamp(System.currentTimeMillis());
-                        String key = (mapEntry.getKey() != null) ? mapEntry.getKey() : null;
-                        String value = (mapEntry.getValue() != null) ? mapEntry.getValue() : null;
-                        // Execute a query
-                        try (PreparedStatement sql = conn.prepareStatement(config.getTableInsert())) {
-                            sql.setString(1, UUID.randomUUID().toString());
-                            sql.setString(2, key);
-                            sql.setString(3, value);
-                            sql.setTimestamp(4, currentTs);
-                            sql.setInt(5, recordInsertSeq.incrementAndGet());
-                            sql.executeUpdate();
-                        }
-                    }
-                }
+                write(conn, data);
                 conn.commit();
             }, "Saving offset", true);
         }
         catch (SQLException e) {
             throw new DebeziumException(e);
         }
+    }
+
+    /**
+     * Replaces the rows of the offset table with the given offsets. It does not commit the connection.
+     */
+    private void write(Connection conn, Map<String, String> offsets) throws SQLException {
+        try (PreparedStatement sqlDelete = conn.prepareStatement(config.getTableDelete())) {
+            sqlDelete.executeUpdate();
+            for (Map.Entry<String, String> mapEntry : offsets.entrySet()) {
+                Timestamp currentTs = new Timestamp(System.currentTimeMillis());
+                String key = (mapEntry.getKey() != null) ? mapEntry.getKey() : null;
+                String value = (mapEntry.getValue() != null) ? mapEntry.getValue() : null;
+                // Execute a query
+                try (PreparedStatement sql = conn.prepareStatement(config.getTableInsert())) {
+                    sql.setString(1, UUID.randomUUID().toString());
+                    sql.setString(2, key);
+                    sql.setString(3, value);
+                    sql.setTimestamp(4, currentTs);
+                    sql.setInt(5, recordInsertSeq.incrementAndGet());
+                    sql.executeUpdate();
+                }
+            }
+        }
+    }
+
+    /**
+     * Writes the offsets of a flush, with the committed offsets, in the transaction of a commit participant. The transaction is not
+     * committed here, and the committed offsets stay as they were until {@link #applyCommitted(Map)}.
+     * <p>
+     * It does not retry on failure: a rollback of the transaction would also undo the data of the participant, so the caller aborts
+     * the transaction instead.
+     */
+    void writeInTransaction(Connection transaction, Map<String, String> offsets) throws SQLException {
+        final Map<String, String> all = new HashMap<>(data);
+        all.putAll(offsets);
+        write(transaction, all);
+    }
+
+    /**
+     * Makes the offsets of a flush visible to {@link #get(Collection)}, once their transaction is committed.
+     */
+    void applyCommitted(Map<String, String> offsets) {
+        data.putAll(offsets);
     }
 
     private void load() {
@@ -235,7 +267,12 @@ public class JdbcOffsetBackingStore implements OffsetStore {
     }
 
     @Override
-    public OffsetStorageWriter createWriter(String namespace) {
-        return new DefaultOffsetStorageWriter(this, namespace);
+    public Class<Connection> transactionType() {
+        return Connection.class;
+    }
+
+    @Override
+    public TransactionalOffsetStorageWriter<Connection> createWriter(String namespace) {
+        return new JdbcOffsetStorageWriter(this, namespace);
     }
 }

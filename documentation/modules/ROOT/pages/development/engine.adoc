@@ -756,6 +756,11 @@ It reads the offsets with `isolation.level=read_committed`, so that it never rea
 Configure a `transactional.id` for the producer that stays the same when the application restarts, so that Kafka fences an older instance that is still running.
 The transaction stays open between two commits, so keep `offset.flush.interval.ms` shorter than the `transaction.timeout.ms` of the producer.
 
+The JDBC offset store, `io.debezium.storage.jdbc.offset.JdbcOffsetBackingStore`, can join the transaction of a `java.sql.Connection`, such as the one of a JDBC sink.
+It writes the offsets in its offset table on that connection, so configure the store with the URL of the database of the connection, since the store reads its offsets from there.
+The store makes its committed offsets visible only after the participant commits the transaction.
+It creates its offset table when it starts, with its own connection, and it does not retry a write in the transaction, since a rollback would also undo the data of the participant.
+
 [[engine-commit-metrics]]
 === Commit metrics
 
