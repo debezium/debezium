@@ -779,7 +779,7 @@ The internal option `internal.commit.metrics.enabled=false` turns them off.
 
 |`NumberOfAbortedCommits`
 |`long`
-|The number of commits that failed after the participants were prepared.
+|The number of commits that failed once the engine began to prepare the participants, including a failed `prepare(commitId)`.
 
 |`LastCommitId`
 |`long`
@@ -791,7 +791,8 @@ The internal option `internal.commit.metrics.enabled=false` turns them off.
 
 |`LastCommitDurationInMilliseconds`
 |`long`
-|How long the last commit that stored the offsets took, from the preparation of the participants to the end of the store or of the transaction, or `-1` if there was none.
+|How long the last commit that stored the offsets took, in milliseconds, from the preparation of the participants until they were told that the offsets are stored, or `-1` if there was none.
+It includes the commit of the source task, in which a connector may acknowledge the offsets to the database.
 
 |`CommitsStopped`
 |`boolean`
