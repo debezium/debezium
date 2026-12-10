@@ -13,9 +13,12 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 import io.debezium.config.Configuration;
+import io.debezium.connector.oracle.junit.SkipOnDatabaseParameter;
 import io.debezium.connector.oracle.util.TestHelper;
+import io.debezium.doc.FixFor;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.pipeline.AbstractBlockingSnapshotTest;
 import io.debezium.relational.history.SchemaHistory;
@@ -55,6 +58,14 @@ public class BlockingSnapshotIT extends AbstractBlockingSnapshotTest<OracleConne
             TestHelper.dropAllTables();
             connection.close();
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3299")
+    @SkipOnDatabaseParameter(parameterName = "max_string_size", value = "EXTENDED", reason = "DDL assertion carries special collation clause")
+    @Override
+    public void readsSchemaOnlyForSignaledTables() throws Exception {
+        super.readsSchemaOnlyForSignaledTables();
     }
 
     @Override
