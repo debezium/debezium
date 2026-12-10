@@ -23,11 +23,6 @@ To do this, {prodname} provides the topic routing single message transformation 
 * An expression that resolves to the destination topic
 * How to ensure a unique key among the records being re-routed to the destination topic
 
-It is up to you to ensure that the transformation configuration provides the behavior that you want. {prodname} does not validate the behavior that results from your configuration of the transformation.
-
-The topic routing transformation is a
-link:https://kafka.apache.org/documentation/#connect_transforms[Kafka Connect SMT].
-
 ifdef::product[]
 The following topics provide details:
 
@@ -52,6 +47,12 @@ You can re-route change event records for tables in any of the shards to the sam
 .Partitioned PostgreSQL tables
 
 When the {prodname} PostgreSQL connector captures changes in a partitioned table, the default behavior is that change event records are routed to a different topic for each partition. To emit records from all partitions to one topic, configure the topic routing SMT. Because each key in a partitioned table is guaranteed to be unique, configure xref:by-logical-table-router-key-enforce-uniqueness[`key.enforce.uniqueness=false`] so that the SMT does not add a key field to ensure unique keys. The addition of a key field is default behavior.
+
+It is up to you to ensure that the transformation configuration provides the behavior that you want.
+{prodname} does not validate the behavior that results from your configuration of the transformation.
+
+The topic routing transformation is a
+link:https://kafka.apache.org/documentation/#connect_transforms[Kafka Connect SMT].
 
 // Type: concept
 // ModuleID: example-of-routing-debezium-records-for-multiple-tables-to-one-topic
