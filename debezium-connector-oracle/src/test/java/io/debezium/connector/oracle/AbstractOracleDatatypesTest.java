@@ -46,7 +46,6 @@ import io.debezium.jdbc.JdbcValueConverters.DecimalMode;
 import io.debezium.jdbc.TemporalPrecisionMode;
 import io.debezium.time.MicroDuration;
 import io.debezium.time.MicroTimestamp;
-import io.debezium.time.NanoTimestamp;
 import io.debezium.time.Timestamp;
 import io.debezium.time.ZonedTimestamp;
 import io.debezium.util.Testing;
@@ -226,8 +225,8 @@ public abstract class AbstractOracleDatatypesTest extends AbstractAsyncEngineCon
                     LocalDateTime.of(2018, 3, 27, 12, 34, 56).toEpochSecond(ZoneOffset.UTC) * 1_000 + 130),
             new SchemaAndValueField("VAL_TS_PRECISION4", MicroTimestamp.builder().optional().build(),
                     LocalDateTime.of(2018, 3, 27, 12, 34, 56).toEpochSecond(ZoneOffset.UTC) * 1_000_000 + 125500),
-            new SchemaAndValueField("VAL_TS_PRECISION9", NanoTimestamp.builder().optional().build(),
-                    LocalDateTime.of(2018, 3, 27, 12, 34, 56).toEpochSecond(ZoneOffset.UTC) * 1_000_000_000 + 125456789),
+            new SchemaAndValueField("VAL_TS_PRECISION9", TimestampString.builder().optional().build(),
+                    "2018-03-27T12:34:56.125456789"),
             new SchemaAndValueField("VAL_TSTZ", ZonedTimestamp.builder().optional().build(), "2018-03-27T01:34:56.007891-11:00"),
             new SchemaAndValueField("VAL_TSLTZ", ZonedTimestamp.builder().optional().build(),
                     LocalDateTime.of(2018, 3, 27, 1, 34, 56, 7891 * 1_000).atZone(ZoneOffset.systemDefault())

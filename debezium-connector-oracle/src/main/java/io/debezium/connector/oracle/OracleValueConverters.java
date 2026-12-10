@@ -15,12 +15,15 @@ import java.sql.Clob;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
-import java.time.ZoneId;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.time.temporal.ChronoField;
+import java.time.temporal.TemporalAccessor;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -74,18 +77,21 @@ public class OracleValueConverters extends JdbcValueConverters {
 
     private static final DateTimeFormatter TIMESTAMP_TZ_FORMATTER = new DateTimeFormatterBuilder()
             .parseCaseInsensitive()
-            .appendPattern("yyyy-MM-dd HH:mm:ss")
+            .appendPattern("uuuu-MM-dd HH:mm:ss")
             .optionalStart()
             .appendPattern(".")
             .appendFraction(ChronoField.NANO_OF_SECOND, 0, 9, false)
             .optionalEnd()
             .optionalStart()
             .appendPattern(" ")
-            .optionalEnd()
             .appendOffset("+HH:MM", "")
-            .toFormatter();
+            .optionalEnd()
+            .toFormatter(Locale.ENGLISH);
 
-    private static final Pattern TO_TIMESTAMP_TZ = Pattern.compile("TO_TIMESTAMP_TZ\\('(.*)'\\)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern TO_TIMESTAMP_TZ = Pattern.compile(
+            "TO_TIMESTAMP_TZ\\(\\s*'(.*?)'\\s*(?:,\\s*'(.*?)'\\s*)?\\)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern ERA_SUFFIX = Pattern.compile("\\s+(AD|BC)$", Pattern.CASE_INSENSITIVE);
     private static final BigDecimal MICROSECONDS_PER_SECOND = new BigDecimal(1_000_000);
 
     private final OracleConnection connection;
@@ -135,6 +141,11 @@ public class OracleValueConverters extends JdbcValueConverters {
             case OracleTypes.TIMESTAMPTZ:
             case OracleTypes.TIMESTAMPLTZ:
                 return ZonedTimestamp.builder();
+            case Types.TIMESTAMP:
+                if (adaptiveTimePrecisionMode && getTimePrecision(column) >= 7) {
+                    return TimestampString.builder();
+                }
+                return super.schemaBuilder(column);
             case OracleTypes.INTERVALYM:
             case OracleTypes.INTERVALDS:
                 return intervalHandlingMode == OracleConnectorConfig.IntervalHandlingMode.STRING ? Interval.builder() : MicroDuration.builder();
@@ -221,6 +232,11 @@ public class OracleValueConverters extends JdbcValueConverters {
                 return (data) -> convertTimestampWithZone(column, fieldDefn, data);
             case OracleTypes.TIMESTAMPLTZ:
                 return (data) -> convertTimestampWithLocalZone(column, fieldDefn, data);
+            case Types.TIMESTAMP:
+                if (adaptiveTimePrecisionMode && getTimePrecision(column) >= 7) {
+                    return (data) -> convertTimestampToString(column, fieldDefn, data);
+                }
+                break;
             case OracleTypes.INTERVALYM:
                 return (data) -> convertIntervalYearMonth(column, fieldDefn, data);
             case OracleTypes.INTERVALDS:
@@ -586,17 +602,34 @@ public class OracleValueConverters extends JdbcValueConverters {
             }
             else if (data instanceof TIMESTAMPTZ) {
                 final TIMESTAMPTZ ts = (TIMESTAMPTZ) data;
-                data = ts.toZonedDateTime();
+                data = ts.offsetDateTimeValue(connection.connection()).toZonedDateTime();
             }
             else if (data instanceof TIMESTAMPLTZ) {
                 final TIMESTAMPLTZ ts = (TIMESTAMPLTZ) data;
-                data = ZonedDateTime.ofInstant(ts.timestampValue(connection.connection()).toInstant(), ZoneId.systemDefault()).withZoneSameInstant(ZoneOffset.UTC);
+                OffsetDateTime timestamp = null;
+                try {
+                    timestamp = ts.offsetDateTimeValue(connection.connection());
+                }
+                catch (SQLException e) {
+                    logger.debug("Failed to convert TIMESTAMP WITH LOCAL TIME ZONE using the JDBC time zone conversion", e);
+                }
+                data = convertTimestampWithLocalTimeZone(timestamp, ts.getBytes());
             }
         }
         catch (SQLException e) {
             throw new DebeziumException("Couldn't convert value for column " + column.name(), e);
         }
         return data;
+    }
+
+    static ZonedDateTime convertTimestampWithLocalTimeZone(OffsetDateTime timestamp, byte[] rawTimestamp) throws SQLException {
+        if (timestamp != null) {
+            return timestamp.withOffsetSameInstant(ZoneOffset.UTC).toZonedDateTime();
+        }
+
+        // Extremal Oracle values can make the JDBC time-zone conversion return null.
+        // Decode the raw Oracle timestamp fields directly to avoid an epoch conversion.
+        return new TIMESTAMP(rawTimestamp).toLocalDateTime().atOffset(ZoneOffset.UTC).toZonedDateTime();
     }
 
     @Override
@@ -661,32 +694,113 @@ public class OracleValueConverters extends JdbcValueConverters {
         return TimestampUtils.convertTimestampNoZoneToInstant(data);
     }
 
-    @Override
-    protected Object convertTimestampWithZone(Column column, Field fieldDefn, Object data) {
-        if (data instanceof String) {
-            String s = (String) data;
-            if (isHexToRawFunctionCall(s)) {
-                data = convertHexToRawFunctionToTimestamp(s);
+    protected Object convertTimestampToString(Column column, Field fieldDefn, Object data) {
+        if (data == null) {
+            return null;
+        }
+
+        try {
+            final LocalDateTime timestamp;
+            if (data instanceof TIMESTAMP) {
+                timestamp = ((TIMESTAMP) data).toLocalDateTime();
+            }
+            else if (data instanceof LocalDateTime) {
+                timestamp = (LocalDateTime) data;
+            }
+            else if (data instanceof java.sql.Timestamp) {
+                timestamp = ((java.sql.Timestamp) data).toLocalDateTime();
+            }
+            else if (data instanceof OffsetDateTime) {
+                timestamp = ((OffsetDateTime) data).toLocalDateTime();
+            }
+            else if (data instanceof ZonedDateTime) {
+                timestamp = ((ZonedDateTime) data).toLocalDateTime();
+            }
+            else if (data instanceof String) {
+                timestamp = TimestampUtils.convertTimestampStringNoZoneToLocalDateTime((String) data);
             }
             else {
-                final Matcher toTimestampTzMatcher = TO_TIMESTAMP_TZ.matcher((String) data);
-                if (toTimestampTzMatcher.matches()) {
-                    String dateText = toTimestampTzMatcher.group(1);
-                    data = ZonedDateTime.from(TIMESTAMP_TZ_FORMATTER.parse(dateText.trim()));
+                timestamp = null;
+            }
+
+            if (timestamp == null) {
+                throw new IllegalArgumentException("Unsupported or unparseable timestamp");
+            }
+            return TimestampString.toIsoString(timestamp, adjuster);
+        }
+        catch (SQLException | IllegalArgumentException e) {
+            throw new DebeziumException(
+                    "Unable to convert value '" + data + "' for column '" + column.name()
+                            + "' of type " + column.typeName() + "(" + getTimePrecision(column) + ")",
+                    e);
+        }
+    }
+
+    @Override
+    protected Object convertTimestampWithZone(Column column, Field fieldDefn, Object data) {
+        final Object originalData = data;
+        try {
+            if (data instanceof String) {
+                String s = (String) data;
+                if (isHexToRawFunctionCall(s)) {
+                    data = convertHexToRawFunctionToTimestamp(s);
+                }
+                else {
+                    final Matcher toTimestampTzMatcher = TO_TIMESTAMP_TZ.matcher((String) data);
+                    if (toTimestampTzMatcher.matches()) {
+                        String dateText = toTimestampTzMatcher.group(1);
+                        data = parseTimestampWithZone(dateText, defaultOffset);
+                    }
                 }
             }
+
+            final Object javaData = fromOracleTimeClasses(column, data);
+            return convertValue(column, fieldDefn, javaData, fallbackTimestampWithTimeZone, (r) -> {
+                try {
+                    // Fractional width for zoned timestamp is set in scale if schema obtained via snapshot
+                    // if obtained via streaming then it is in length
+                    final Integer fraction = column.scale().orElse(column.length());
+                    r.deliver(ZonedTimestamp.toIsoString(javaData, defaultOffset, adjuster, fraction));
+                }
+                catch (IllegalArgumentException e) {
+                    throw timestampConversionException(column, originalData, e);
+                }
+            });
         }
-        final Object javaData = fromOracleTimeClasses(column, data);
-        return convertValue(column, fieldDefn, javaData, fallbackTimestampWithTimeZone, (r) -> {
-            try {
-                // Fractional width for zoned timestamp is set in scale if schema obtained via snapshot
-                // if obtained via streaming then it is in length
-                final Integer fraction = column.scale().orElse(column.length());
-                r.deliver(ZonedTimestamp.toIsoString(javaData, defaultOffset, adjuster, fraction));
-            }
-            catch (IllegalArgumentException e) {
-            }
-        });
+        catch (DebeziumException e) {
+            throw e;
+        }
+        catch (RuntimeException e) {
+            throw timestampConversionException(column, originalData, e);
+        }
+    }
+
+    static ZonedDateTime parseTimestampWithZone(String dateText, ZoneOffset defaultOffset) {
+        String timestampText = dateText.trim();
+        final Matcher eraMatcher = ERA_SUFFIX.matcher(timestampText);
+        final boolean hasEra = eraMatcher.find();
+        final boolean bc = hasEra && "BC".equalsIgnoreCase(eraMatcher.group(1));
+        if (hasEra) {
+            timestampText = timestampText.substring(0, eraMatcher.start());
+        }
+
+        final TemporalAccessor parsed = TIMESTAMP_TZ_FORMATTER.parse(timestampText);
+        LocalDateTime timestamp = LocalDateTime.from(parsed);
+        if (bc) {
+            timestamp = timestamp.withYear(1 - timestamp.getYear());
+        }
+
+        final ZoneOffset offset = parsed.isSupported(ChronoField.OFFSET_SECONDS)
+                ? ZoneOffset.ofTotalSeconds(parsed.get(ChronoField.OFFSET_SECONDS))
+                : defaultOffset;
+        return timestamp.atOffset(offset).toZonedDateTime();
+    }
+
+    private DebeziumException timestampConversionException(Column column, Object data, Exception cause) {
+        return new DebeziumException(
+                "Unable to convert value '" + data + "' for column '" + column.name()
+                        + "' of type " + column.typeName() + "(" + column.scale().orElse(column.length()) + ")",
+                cause);
     }
 
     protected Object convertTimestampWithLocalZone(Column column, Field fieldDefn, Object data) {

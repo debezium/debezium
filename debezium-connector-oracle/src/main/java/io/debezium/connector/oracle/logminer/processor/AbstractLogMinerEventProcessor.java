@@ -436,7 +436,11 @@ public abstract class AbstractLogMinerEventProcessor<T extends Transaction> impl
     protected void processResults(OraclePartition partition, ResultSet resultSet) throws SQLException, InterruptedException {
         while (context.isRunning() && hasNextWithMetricsUpdate(resultSet)) {
             counters.rows++;
-            processRow(partition, LogMinerEventRow.fromResultSet(resultSet, getConfig().getCatalogName(), isTrxIdRawValue()));
+            final LogMinerEventRow row = LogMinerEventRow.fromResultSet(
+                    resultSet,
+                    getConfig().getCatalogName(),
+                    isTrxIdRawValue());
+            processRow(partition, row);
         }
     }
 
