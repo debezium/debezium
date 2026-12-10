@@ -393,6 +393,9 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
             final OffsetStorageReader offsetReader = commitParticipants.restoring(offsetStore.createReader(engineName));
             // Wrapped to know which offsets each commit stored, see ConnectorCallback#offsetsCommitted(CommittedOffsets).
             final OffsetStorageWriter offsetWriter = new CommitTrackingOffsetStorageWriter(offsetStore.createWriter(engineName));
+            if (config.getBoolean(AsyncEngineConfig.COMMIT_METRICS_ENABLED)) {
+                commitParticipants.registerMetrics(engineName);
+            }
 
             LOGGER.debug("Initializing Connect connector itself");
             connector.initialize(new EngineSourceConnectorContext(this, offsetStore, offsetReader, offsetWriter));
@@ -862,6 +865,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
      * @param connectorContext {@link DebeziumSourceConnectorContext} used by the connector or {@code null} if the context hasn't been initialized yet.
      */
     private void stopOffsetStore(final DebeziumSourceConnectorContext connectorContext) {
+        commitParticipants.unregisterMetrics();
         if (connectorContext == null || connectorContext.offsetStore() == null) {
             LOGGER.debug("Offset store hasn't been initialized yet, closing of the offset store is skipped.");
             return;

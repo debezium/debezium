@@ -565,6 +565,11 @@ This option has no effect if you specified the `ChangeConsumer` interface when y
 |`task.management.timeout.ms`
 |180,000 (3 min)
 |Time, in milliseconds, that the engine waits for a task's lifecycle management operations (starting and stopping) to complete.
+
+|`internal.commit.metrics.enabled`
+|`true`
+|Specifies whether an engine with commit participants registers the JMX MBean with the metrics of its commits.
+For more information, see xref:engine-commit-metrics[Commit metrics].
 |===
 
 [[database-history-properties]]
@@ -750,3 +755,38 @@ The Kafka offset store, `org.apache.kafka.connect.storage.KafkaOffsetBackingStor
 It reads the offsets with `isolation.level=read_committed`, so that it never reads the offsets of an aborted transaction, and it writes the offsets of a key to the same partition of the offsets topic in and out of a transaction.
 Configure a `transactional.id` for the producer that stays the same when the application restarts, so that Kafka fences an older instance that is still running.
 The transaction stays open between two commits, so keep `offset.flush.interval.ms` shorter than the `transaction.timeout.ms` of the producer.
+
+[[engine-commit-metrics]]
+=== Commit metrics
+
+An engine with commit participants registers the metrics of its commits as the JMX MBean `debezium.engine:type=engine-metrics,context=commits,engine=<engine name>`, while it runs.
+The internal option `internal.commit.metrics.enabled=false` turns them off.
+
+[cols="30%a,10%a,60%a",options="header"]
+|===
+|Attribute |Type |Description
+
+|`NumberOfCommits`
+|`long`
+|The number of commits that stored the offsets.
+
+|`NumberOfAbortedCommits`
+|`long`
+|The number of commits that failed after the participants were prepared.
+
+|`LastCommitId`
+|`long`
+|The number of the last commit that stored the offsets, or `0` if there was none.
+
+|`MilliSecondsSinceLastCommit`
+|`long`
+|The time since the last commit that stored the offsets, or `-1` if there was none.
+
+|`LastCommitDurationInMilliseconds`
+|`long`
+|How long the last commit that stored the offsets took, from the preparation of the participants to the end of the store or of the transaction, or `-1` if there was none.
+
+|`CommitsStopped`
+|`boolean`
+|`true` if a commit with a transactional participant failed, after which the engine makes no more commits.
+|===

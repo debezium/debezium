@@ -228,4 +228,44 @@ class CommitParticipantsTest {
     private RecordingTransactionalCommitParticipant transactional(String name, RecordingCommitParticipant.Prepare prepare) {
         return new RecordingTransactionalCommitParticipant(name, calls, prepare, (id, transaction) -> transaction.commit());
     }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void countsTheStoredAndTheAbortedCommits() throws Exception {
+        final CommitParticipants participants = new CommitParticipants(List.of(transactional("sink", id -> Optional.empty())), Optional.empty());
+        final CommitMetricsMXBean metrics = participants.metrics();
+        assertThat(metrics.getLastCommitId()).isZero();
+        assertThat(metrics.getMilliSecondsSinceLastCommit()).isEqualTo(-1);
+        assertThat(metrics.getLastCommitDurationInMilliseconds()).isEqualTo(-1);
+
+        participants.prepare(1);
+        participants.committed(committed(1));
+        participants.prepare(2);
+        participants.committed(committed(2));
+        assertThat(metrics.getNumberOfCommits()).isEqualTo(2);
+        assertThat(metrics.getLastCommitId()).isEqualTo(2);
+        assertThat(metrics.getMilliSecondsSinceLastCommit()).isGreaterThanOrEqualTo(0);
+        assertThat(metrics.getLastCommitDurationInMilliseconds()).isGreaterThanOrEqualTo(0);
+        assertThat(metrics.isCommitsStopped()).isFalse();
+
+        participants.prepare(3);
+        participants.aborted(3, new IllegalStateException("Cannot commit"));
+        assertThat(metrics.getNumberOfAbortedCommits()).isEqualTo(1);
+        assertThat(metrics.getNumberOfCommits()).isEqualTo(2);
+        assertThat(metrics.isCommitsStopped()).isTrue();
+    }
+
+    private static CommittedOffsets committed(long id) {
+        return new CommittedOffsets() {
+            @Override
+            public long id() {
+                return id;
+            }
+
+            @Override
+            public Map<Map<String, ?>, Map<String, ?>> offsets() {
+                return Map.of();
+            }
+        };
+    }
 }

@@ -56,6 +56,7 @@ final class CommitParticipants {
     private final Optional<ConnectorCallback> connectorCallback;
     // The failure of a commit with a transactional participant, after which the engine makes no more commits.
     private volatile Throwable transactionFailure;
+    private final CommitMetrics metrics = new CommitMetrics(() -> transactionFailure != null);
     // The checkpoints returned for the commit in progress, by participant.
     private final Map<String, Map<String, ?>> preparing = new HashMap<>();
     // The checkpoints of the last commit that stored one, by participant.
@@ -115,6 +116,23 @@ final class CommitParticipants {
     }
 
     /**
+     * Registers the {@link CommitMetricsMXBean} of the engine, if it has participants.
+     */
+    void registerMetrics(String engineName) {
+        if (!participants.isEmpty()) {
+            metrics.register(engineName);
+        }
+    }
+
+    void unregisterMetrics() {
+        metrics.unregister();
+    }
+
+    CommitMetricsMXBean metrics() {
+        return metrics;
+    }
+
+    /**
      * @return {@code true} if the offsets are written in the transaction of a participant
      */
     boolean isTransactional() {
@@ -156,6 +174,7 @@ final class CommitParticipants {
      * Prepares each participant for the commit. If one fails, aborts the ones already prepared and throws its failure.
      */
     void prepare(long commitId) throws Exception {
+        metrics.commitStarted();
         preparing.clear();
         final List<CommitParticipant> prepared = new ArrayList<>(participants.size());
         for (CommitParticipant participant : participants) {
@@ -201,6 +220,7 @@ final class CommitParticipants {
      * Tells the participants, then the connector callback, that the commit stored the offsets. Their failures are only logged.
      */
     void committed(CommittedOffsets committed) {
+        metrics.commitStored(committed.id());
         latest.putAll(preparing);
         preparing.clear();
         for (CommitParticipant participant : participants) {
@@ -260,6 +280,7 @@ final class CommitParticipants {
     }
 
     private void abort(List<CommitParticipant> prepared, long commitId, Throwable cause) {
+        metrics.commitAborted();
         preparing.clear();
         if (transactional != null && prepared.contains(transactional)) {
             // The transactional participant aborts its transaction, with the data of the records marked as processed.
