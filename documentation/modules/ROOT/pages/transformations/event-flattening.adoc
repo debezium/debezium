@@ -20,7 +20,25 @@ endif::community[]
 {prodname} connectors emits data change messages to represent each operation that they capture from a source database.
 The messages that a connector sends to Apache Kafka have a complex structure that faithfully represent the details of the original database event.
 
-Although this complex message format accurately details information about changes that happen in the system, the format might not be suitable for some downstream consumers.
+ifdef::product[]
+The following topics provide details:
+
+* xref:simplifying-debezium-change-event-messages-by-using-the-event-flattening-smt[]
+* xref:description-of-debezium-change-event-structure[]
+* xref:behavior-of-debezium-event-flattening-transformation[]
+* xref:configuration-of-debezium-event-flattening-transformation[]
+* xref:example-of-adding-debezium-metadata-to-the-kafka-record[]
+* xref:options-for-configuring-debezium-event-flattening-transformation[]
+endif::product[]
+
+// Type: concept
+// Title: Simplifying {prodname} change event messages by using the event flattening SMT
+[id="simplifying-debezium-change-event-messages-by-using-the-event-flattening-smt"]
+== Simplifying change event messages
+
+The {prodname} event flattening single message transformation (SMT) simplifies the structure of change event messages so that sink connectors and other downstream consumers can process them more easily.
+
+Although the complex message format that {prodname} connectors emit accurately details information about changes that happen in the system, the format might not be suitable for some downstream consumers.
 Sink connectors, or other parts of the Kafka ecosystem might require messages that are formatted so that field names and values are presented in a simplified, flattened structure.
 
 To simplify the format of the event records that the {prodname} connectors produce, you can use the {prodname} event flattening single message transformation (SMT).
@@ -36,16 +54,6 @@ link:https://kafka.apache.org/documentation/#connect_transforms[Kafka Connect SM
 The information in this chapter describes the event flattening single message transformation (SMT) for {prodname} SQL-based database connectors.
 For information about an equivalent SMT for the {prodname} MongoDB connector, see {link-prefix}:{link-mongodb-event-flattening}#mongodb-new-document-state-extraction[MongoDB New Document State Extraction].
 ====
-
-ifdef::product[]
-The following topics provide details:
-
-* xref:description-of-debezium-change-event-structure[]
-* xref:behavior-of-debezium-event-flattening-transformation[]
-* xref:configuration-of-debezium-event-flattening-transformation[]
-* xref:example-of-adding-debezium-metadata-to-the-kafka-record[]
-* xref:options-for-configuring-debezium-event-flattening-transformation[]
-endif::product[]
 
 // Type: concept
 // ModuleID: description-of-debezium-change-event-structure

@@ -18,10 +18,31 @@ endif::community[]
 
 The outbox pattern is a way to safely and reliably exchange data between multiple (micro) services. An outbox pattern implementation avoids inconsistencies between a service's internal state (as typically persisted in its database) and state in events consumed by services that need the same data.
 
-To implement the outbox pattern in a {prodname} application, configure a {prodname} connector to:
+ifdef::product[]
+The following topics provide details:
 
-* Capture changes in an outbox table
-* Apply the {prodname} outbox event router single message transformation (SMT)
+* xref:implementing-the-outbox-pattern-with-the-debezium-outbox-event-router-smt[]
+* xref:example-of-a-debezium-outbox-message[]
+* xref:outbox-table-structure-expected-by-debezium-outbox-event-router-smt[]
+* xref:basic-debezium-outbox-event-router-smt-configuration[]
+* xref:options-for-applying-the-outbox-event-router-transformation-selectively[]
+* xref:outbox-event-router-using-avro-as-the-payload-format-in-debezium-outbox-messages[]
+* xref:emitting-additional-fields-in-debezium-outbox-messages[]
+* xref:expanding-escaped-json-string-as-json[]
+* xref:options-for-configuring-outbox-event-router-transformation[]
+endif::product[]
+
+// Type: concept
+// Title: Implementing the outbox pattern with the {prodname} outbox event router SMT
+[id="implementing-the-outbox-pattern-with-the-debezium-outbox-event-router-smt"]
+== Implementing the outbox pattern
+
+The {prodname} outbox event router single message transformation (SMT) enables you to implement the outbox pattern in a {prodname} application by routing change events from an outbox table to the topics that consuming services read.
+
+To implement the outbox pattern, configure a {prodname} connector to complete the following actions:
+
+* Capture changes in an outbox table.
+* Apply the {prodname} outbox event router SMT.
 
 A {prodname} connector that is configured to apply the outbox SMT should capture changes that occur in an outbox table only.
 For more information, see xref:options-for-applying-the-transformation-selectively[Options for applying the transformation selectively].
@@ -40,19 +61,6 @@ The outbox event router SMT is not compatible with the MongoDB connector.
 
 MongoDB users can run the {link-prefix}:{link-mongodb-outbox-event-router}#mongodb-outbox-event-router[MongoDB outbox event router SMT].
 ====
-
-ifdef::product[]
-The following topics provide details:
-
-* xref:example-of-a-debezium-outbox-message[]
-* xref:outbox-table-structure-expected-by-debezium-outbox-event-router-smt[]
-* xref:basic-debezium-outbox-event-router-smt-configuration[]
-* xref:options-for-applying-the-outbox-event-router-transformation-selectively[]
-* xref:outbox-event-router-using-avro-as-the-payload-format-in-debezium-outbox-messages[]
-* xref:emitting-additional-fields-in-debezium-outbox-messages[]
-* xref:expanding-escaped-json-string-as-json[]
-* xref:options-for-configuring-outbox-event-router-transformation[]
-endif::product[]
 
 // Type: concept
 // ModuleID: example-of-a-debezium-outbox-message

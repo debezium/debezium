@@ -20,6 +20,25 @@ endif::community[]
 The outbox pattern provides a way to safely and reliably exchange data between multiple microservices.
 An outbox pattern implementation ensures that the data that a service stores in its database remains consistent with the data that {prodname} publishes for other services to consume.
 
+ifdef::product[]
+The following topics provide details:
+
+* xref:implementing-the-outbox-pattern-with-the-debezium-mongodb-outbox-event-router-smt[]
+* xref:example-of-a-debezium-mongodb-outbox-message[]
+* xref:outbox-collection-structure-expected-by-debezium-mongodb-outbox-event-router-smt[]
+* xref:basic-debezium-mongodb-outbox-event-router-smt-configuration[]
+* xref:using-avro-as-the-payload-format-in-debezium-mongodb-outbox-messages[]
+* xref:emitting-additional-fields-in-debezium-mongodb-outbox-messages[]
+* xref:options-for-configuring-mongodb-outbox-event-router-transformation[]
+endif::product[]
+
+// Type: concept
+// Title: Implementing the outbox pattern with the {prodname} MongoDB outbox event router SMT
+[id="implementing-the-outbox-pattern-with-the-debezium-mongodb-outbox-event-router-smt"]
+== Implementing the outbox pattern
+
+The {prodname} MongoDB outbox event router single message transformation (SMT) enables you to use the outbox pattern with data that the {prodname} MongoDB connector captures from an outbox collection.
+
 [NOTE]
 ====
 This SMT is for use with the {prodname} MongoDB connector only.
@@ -43,17 +62,6 @@ For future update, to enable updating existing data and inserting outbox event i
 ====
 
 For more information about the outbox pattern, see link:https://debezium.io/blog/2019/02/19/reliable-microservices-data-exchange-with-the-outbox-pattern/[Reliable Microservices Data Exchange With the Outbox Pattern].
-
-ifdef::product[]
-The following topics provide details:
-
-* xref:example-of-a-debezium-mongodb-outbox-message[]
-* xref:outbox-collection-structure-expected-by-debezium-mongodb-outbox-event-router-smt[]
-* xref:basic-debezium-mongodb-outbox-event-router-smt-configuration[]
-* xref:using-avro-as-the-payload-format-in-debezium-mongodb-outbox-messages[]
-* xref:emitting-additional-fields-in-debezium-mongodb-outbox-messages[]
-* xref:options-for-configuring-mongodb-outbox-event-router-transformation[]
-endif::product[]
 
 // Type: concept
 // ModuleID: example-of-a-debezium-mongodb-outbox-message
