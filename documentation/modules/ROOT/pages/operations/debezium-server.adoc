@@ -2598,18 +2598,35 @@ Debezium Server is enhanced to support publishing captured change events to nati
 |
 |Must be set to `rabbitmqstream`.
 
-|[[rabbitmqstream-host]]<<rabbitmqstream-host, `debezium.sink.rabbitmqstream.connection.host`>>
-| localhost
-|Host of RabbitMQ server.
+|[[rabbitmqstream-host]]<<rabbitmqstream-host, `debezium.sink.rabbitmqstream.host`>>
+|`localhost`
+|Host of the RabbitMQ Stream broker.
 
-|[[rabbitmqstream-port]]<<rabbitmqstream-port, `debezium.sink.rabbitmqstream.connection.port`>>
-| 5552
-|Port of RabbitMQ Stream Protocol.
+|[[rabbitmqstream-port]]<<rabbitmqstream-port, `debezium.sink.rabbitmqstream.port`>>
+|`5552`
+|Port of the RabbitMQ Stream protocol.
 
-|[[rabbitmqstream-connection]]<<rabbitmqstream-connection, `debezium.sink.rabbitmqstream.connection.*`>>
+|[[rabbitmqstream-username]]<<rabbitmqstream-username, `debezium.sink.rabbitmqstream.username`>>
+|`guest`
+|User name for the connection to the RabbitMQ Stream broker.
+
+|[[rabbitmqstream-password]]<<rabbitmqstream-password, `debezium.sink.rabbitmqstream.password`>>
+|`guest`
+|Password for the connection to the RabbitMQ Stream broker.
+
+|[[rabbitmqstream-virtual-host]]<<rabbitmqstream-virtual-host, `debezium.sink.rabbitmqstream.virtualHost`>>
+|`/`
+|Virtual host for the connection to the RabbitMQ Stream broker.
+
+|[[rabbitmqstream-connection-host]]<<rabbitmqstream-connection-host, `debezium.sink.rabbitmqstream.connection.host`>>
 |
-|The RabbitMQ module supports pass-through configuration.
-The connection https://github.com/rabbitmq/rabbitmq-java-client/blob/main/src/main/java/com/rabbitmq/client/ConnectionFactoryConfigurator.java[configuration properties] are passed to the RabbitMQ client with the prefix removed.
+|Deprecated host of the RabbitMQ Stream broker.
+Use `host` instead.
+
+|[[rabbitmqstream-connection-port]]<<rabbitmqstream-connection-port, `debezium.sink.rabbitmqstream.connection.port`>>
+|
+|Deprecated port of the RabbitMQ Stream protocol.
+Use `port` instead.
 
 |[[rabbitmqstream-tls-enable]]<<rabbitmqstream-tls-enable, `debezium.sink.rabbitmqstream.tls.enable`>>
 |`false`
@@ -2659,9 +2676,126 @@ Only relevant when `tls.trustStore.type` is `PKCS12` or `JKS`.
 |Verifies that the broker's certificate matches the host being connected to.
 Defaults to `false` to preserve behavior for existing deployments that enabled TLS before this property was introduced.
 
-|[[rabbitmqstream-ack-timeout]]<<rabbitmqstream-ack-timeout, `debezium.sink.rabbitmqstream.ackTimeout`>>
-| 30000
-| Defines the maximum time in milliseconds to wait a confirm from the broker after publishing a message.
+|[[rabbitmqstream-rpc-timeout]]<<rabbitmqstream-rpc-timeout, `debezium.sink.rabbitmqstream.rpcTimeout`>>
+|`10`
+|Timeout in seconds for a remote procedure call to the broker.
+
+|[[rabbitmqstream-requested-heartbeat]]<<rabbitmqstream-requested-heartbeat, `debezium.sink.rabbitmqstream.requestedHeartbeat`>>
+|`60`
+|Requested heartbeat interval in seconds.
+
+|[[rabbitmqstream-requested-max-frame-size]]<<rabbitmqstream-requested-max-frame-size, `debezium.sink.rabbitmqstream.requestedMaxFrameSize`>>
+|`0`
+|Requested maximum frame size in bytes.
+A value of `0` lets the client use the broker default.
+
+|[[rabbitmqstream-max-producers-by-connection]]<<rabbitmqstream-max-producers-by-connection, `debezium.sink.rabbitmqstream.maxProducersByConnection`>>
+|`256`
+|Maximum number of producers for each connection.
+
+|[[rabbitmqstream-max-tracking-consumers-by-connection]]<<rabbitmqstream-max-tracking-consumers-by-connection, `debezium.sink.rabbitmqstream.maxTrackingConsumersByConnection`>>
+|`50`
+|Maximum number of tracking consumers for each connection.
+
+|[[rabbitmqstream-max-consumers-by-connection]]<<rabbitmqstream-max-consumers-by-connection, `debezium.sink.rabbitmqstream.maxConsumersByConnection`>>
+|`256`
+|Maximum number of consumers for each connection.
+
+|[[rabbitmqstream-id]]<<rabbitmqstream-id, `debezium.sink.rabbitmqstream.id`>>
+|`rabbitmq-stream`
+|Client identifier for the connection to the broker.
+
+|[[rabbitmqstream-lazy-initialization]]<<rabbitmqstream-lazy-initialization, `debezium.sink.rabbitmqstream.lazyInitialization`>>
+|`false`
+|Defers the connection to the broker until the first use.
+
+|[[rabbitmqstream-force-leader-for-producers]]<<rabbitmqstream-force-leader-for-producers, `debezium.sink.rabbitmqstream.forceLeaderForProducers`>>
+|`false`
+|Forces producers to connect to the stream leader node.
+Set this property to `true` when a load balancer is in front of the cluster.
+
+|[[rabbitmqstream-locator-connection-count]]<<rabbitmqstream-locator-connection-count, `debezium.sink.rabbitmqstream.locatorConnectionCount`>>
+|`1`
+|Number of locator connections to use.
+A locator connection gets metadata about streams and nodes.
+
+|[[rabbitmqstream-client-property]]<<rabbitmqstream-client-property, `debezium.sink.rabbitmqstream.clientProperty.*`>>
+|
+|Custom client properties for the connection to the broker.
+The broker shows these properties, for example in the management interface.
+The client sends each property with the prefix removed, so `clientProperty.connection_name=debezium` sends the property `connection_name` with the value `debezium`.
+
+|[[rabbitmqstream-stream]]<<rabbitmqstream-stream, `debezium.sink.rabbitmqstream.stream`>>
+|
+|Name of the target stream.
+If you do not set this property, the sink maps the event destination to the stream name.
+
+|[[rabbitmqstream-stream-max-age]]<<rabbitmqstream-stream-max-age, `debezium.sink.rabbitmqstream.stream.maxAge`>>
+|
+|Maximum age of the messages in a stream, as an ISO-8601 duration, for example `PT6H` for six hours.
+The sink applies this property when it creates a stream.
+
+|[[rabbitmqstream-stream-max-length]]<<rabbitmqstream-stream-max-length, `debezium.sink.rabbitmqstream.stream.maxLength`>>
+|
+|Maximum size of a stream in bytes, for example `1GB`.
+The sink applies this property when it creates a stream.
+
+|[[rabbitmqstream-stream-max-segment-size]]<<rabbitmqstream-stream-max-segment-size, `debezium.sink.rabbitmqstream.stream.maxSegmentSize`>>
+|
+|Maximum size of a stream segment in bytes, for example `500MB`.
+The sink applies this property when it creates a stream.
+
+|[[rabbitmqstream-super-stream-enable]]<<rabbitmqstream-super-stream-enable, `debezium.sink.rabbitmqstream.superStream.enable`>>
+|`false`
+|Enables super stream support.
+A super stream is a logical stream that the broker partitions into several streams.
+
+|[[rabbitmqstream-super-stream-partitions]]<<rabbitmqstream-super-stream-partitions, `debezium.sink.rabbitmqstream.superStream.partitions`>>
+|`3`
+|Number of partitions for a super stream.
+
+|[[rabbitmqstream-super-stream-binding-keys]]<<rabbitmqstream-super-stream-binding-keys, `debezium.sink.rabbitmqstream.superStream.bindingKeys`>>
+|
+|Comma-separated list of binding keys for a super stream.
+
+|[[rabbitmqstream-producer-name]]<<rabbitmqstream-producer-name, `debezium.sink.rabbitmqstream.producer.name`>>
+|
+|Name of the producer.
+A named producer gets message deduplication from the broker.
+
+|[[rabbitmqstream-producer-filter-value]]<<rabbitmqstream-producer-filter-value, `debezium.sink.rabbitmqstream.producer.filterValue`>>
+|
+|Name of the message application property that the producer uses as the filter value.
+
+|[[rabbitmqstream-producer-batch-size]]<<rabbitmqstream-producer-batch-size, `debezium.sink.rabbitmqstream.producer.batchSize`>>
+|`100`
+|Number of messages in a producer batch.
+
+|[[rabbitmqstream-producer-sub-entry-size]]<<rabbitmqstream-producer-sub-entry-size, `debezium.sink.rabbitmqstream.producer.subEntrySize`>>
+|`1`
+|Number of messages in a sub-entry.
+A sub-entry groups several messages into one slot of a batch.
+
+|[[rabbitmqstream-producer-max-unconfirmed-messages]]<<rabbitmqstream-producer-max-unconfirmed-messages, `debezium.sink.rabbitmqstream.producer.maxUnconfirmedMessages`>>
+|`10000`
+|Maximum number of unconfirmed messages for a producer.
+
+|[[rabbitmqstream-producer-batch-publishing-delay]]<<rabbitmqstream-producer-batch-publishing-delay, `debezium.sink.rabbitmqstream.producer.batchPublishingDelay`>>
+|`100`
+|Delay in milliseconds before the producer sends a batch.
+
+|[[rabbitmqstream-producer-confirm-timeout]]<<rabbitmqstream-producer-confirm-timeout, `debezium.sink.rabbitmqstream.producer.confirmTimeout`>>
+|`30`
+|Timeout in seconds for a message confirmation from the broker.
+
+|[[rabbitmqstream-producer-enqueue-timeout]]<<rabbitmqstream-producer-enqueue-timeout, `debezium.sink.rabbitmqstream.producer.enqueueTimeout`>>
+|`10`
+|Timeout in seconds to add a message to the producer queue when the number of unconfirmed messages is at the maximum.
+
+|[[rabbitmqstream-batch-confirm-timeout]]<<rabbitmqstream-batch-confirm-timeout, `debezium.sink.rabbitmqstream.batchConfirmTimeout`>>
+|`30`
+|Timeout in seconds to wait for the confirmation of a full batch of events.
+
 |[[rabbitmqstream-null-value]]<<rabbitmqstream-null-value, `debezium.sink.rabbitmqstream.null.value`>>
 |`default`
 |RabbitMQ does not support the notion of null payloads, as is the case with tombstone events.
