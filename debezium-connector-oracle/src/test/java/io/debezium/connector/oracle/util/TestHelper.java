@@ -774,12 +774,16 @@ public class TestHelper {
 
     /**
      * Get a valid {@link OracleConnectorConfig#URL} string.
+     *
+     * The host and port are resolved from the {@code database.hostname} and {@code database.port}
+     * configuration, falling back to {@link #HOST} and {@link #PORT} when not provided.
      */
     public static String getOracleConnectionUrlDescriptor() {
+        final JdbcConfiguration config = defaultJdbcConfig();
         final StringBuilder url = new StringBuilder();
         url.append("jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=");
-        url.append(HOST);
-        url.append(")(PORT=").append(PORT).append("))");
+        url.append(config.getHostname());
+        url.append(")(PORT=").append(config.getPort()).append("))");
         url.append("(CONNECT_DATA=(SERVER=DEDICATED)(SERVICE_NAME=").append(getDatabaseName()).append(")))");
         return url.toString();
     }
