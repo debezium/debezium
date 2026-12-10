@@ -71,12 +71,12 @@ public class SourceInfoTest {
     }
 
     @Test
-    @FixFor("dbz#2012")
-    void commandIdIsRecordedButNotExposedInTheSourceBlock() {
+    @FixFor("dbz#3284")
+    void commandIdIsPresent() {
         source.setCommandId(6);
 
         assertThat(source.getCommandId()).isEqualTo(6);
-        assertThat(source.struct().schema().field(SourceInfo.COMMAND_ID_KEY)).isNull();
+        assertThat(source.struct().getInt32(SourceInfo.COMMAND_ID_KEY)).isEqualTo(6);
     }
 
     @Test
@@ -115,6 +115,7 @@ public class SourceInfoTest {
                 .field("change_lsn", Schema.OPTIONAL_STRING_SCHEMA)
                 .field("commit_lsn", Schema.OPTIONAL_STRING_SCHEMA)
                 .field("event_serial_no", Schema.OPTIONAL_INT64_SCHEMA)
+                .field("command_id", Schema.OPTIONAL_INT32_SCHEMA)
                 .build();
 
         assertThat(source.struct().schema()).isEqualTo(schema);

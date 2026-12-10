@@ -268,8 +268,18 @@ public class SqlServerDataQueryModeIT extends AbstractAsyncEngineConnectorTest {
 
             VerifyRecord.isValidDelete(delete, ID, id);
             VerifyRecord.isValidInsert(insert, ID, id + PK_SHIFT);
-            assertThat(((Struct) delete.value()).getStruct("source").getInt64("event_serial_no")).isEqualTo(1L);
-            assertThat(((Struct) insert.value()).getStruct("source").getInt64("event_serial_no")).isEqualTo(1L);
+
+            Struct deleteSource = ((Struct) delete.value()).getStruct("source");
+            Struct insertSource = ((Struct) insert.value()).getStruct("source");
+
+            assertThat(deleteSource.getInt64("event_serial_no")).isEqualTo(1L);
+            assertThat(insertSource.getInt64("event_serial_no")).isEqualTo(1L);
+
+            Integer deleteCommandId = deleteSource.getInt32("command_id");
+            Integer insertCommandId = insertSource.getInt32("command_id");
+            assertThat(deleteCommandId).isNotNull();
+            assertThat(insertCommandId).isNotNull();
+            assertThat(insertCommandId).isGreaterThan(deleteCommandId);
         }
     }
 
