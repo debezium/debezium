@@ -691,7 +691,7 @@ public class MongoDataConverterTest {
     }
 
     @Test
-    @FixFor("debzium/dbz#3220")
+    @FixFor("debezium/dbz#3220")
     void shouldHandleMixedPrimitiveAndObjectValuesWithDocumentEncoding() {
         val = BsonDocument.parse("""
                 {
