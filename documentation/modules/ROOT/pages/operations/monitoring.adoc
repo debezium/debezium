@@ -21,12 +21,6 @@ ifdef::community[]
 The environment variables that you must set depend on whether you are running Kafka and Kafka Connect in a local installation or in Docker containers.
 endif::community[]
 
-[NOTE]
-====
-If you are running multiple services on the same machine,
-be sure to use distinct JMX ports for each service.
-====
-
 
 // Category: debezium-using
 // Type: concept
@@ -52,6 +46,12 @@ ifdef::community[]
 * {link-prefix}:{link-informix-connector}#informix-monitoring[Informix connector metrics]
 * {link-prefix}:{link-cockroachdb-connector}#cockroachdb-monitoring[CockroachDB connector metrics]
 endif::community[]
+
+[NOTE]
+====
+If you are running multiple services on the same machine,
+be sure to use distinct JMX ports for each service.
+====
 
 
 // Category: debezium-using
