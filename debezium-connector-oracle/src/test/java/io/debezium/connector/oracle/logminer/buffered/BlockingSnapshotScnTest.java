@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
 
+import io.debezium.connector.oracle.CommitScn;
 import io.debezium.connector.oracle.Scn;
 
 /**
@@ -40,14 +41,37 @@ public class BlockingSnapshotScnTest {
     public void shouldWaitBeforeFirstIteration() {
         assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.NULL, Scn.valueOf(150)).isNull()).isTrue();
         assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.NULL, Scn.NULL).isNull()).isTrue();
-        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(null, null).isNull()).isTrue();
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(null, (Scn) null).isNull()).isTrue();
+    }
+
+    @Test
+    public void shouldWaitForHighestCommitAcrossRedoThreads() {
+        // Two redo threads after a restart: thread 1 last committed at 150, thread 2 at 100. Streaming
+        // must reach 150, not just thread 2's 100, before the snapshot may read.
+        final CommitScn commitScn = CommitScn.valueOf("150:1:0a0b0c,100:2:0d0e0f");
+        assertThat(commitScn.getMaxCommittedScn()).isEqualTo(Scn.valueOf(150));
+
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(120), commitScn).isNull()).isTrue();
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(149), commitScn).isNull()).isTrue();
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(150), commitScn))
+                .isEqualTo(Scn.valueOf(150));
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(170), commitScn))
+                .isEqualTo(Scn.valueOf(170));
+    }
+
+    @Test
+    public void shouldUseProcessedPositionWithEmptyCommitScn() {
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(200), CommitScn.empty()))
+                .isEqualTo(Scn.valueOf(200));
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(200), (CommitScn) null))
+                .isEqualTo(Scn.valueOf(200));
     }
 
     @Test
     public void shouldUseProcessedPositionWithoutCommits() {
         assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(200), Scn.NULL))
                 .isEqualTo(Scn.valueOf(200));
-        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(200), null))
+        assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(200), (Scn) null))
                 .isEqualTo(Scn.valueOf(200));
     }
 }
