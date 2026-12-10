@@ -17,7 +17,8 @@ public interface CommitMetricsMXBean {
     long getNumberOfCommits();
 
     /**
-     * @return the number of commits that failed after the participants were prepared
+     * @return the number of commits that failed once the engine began to prepare the participants, including a failed
+     *         {@code prepare}
      */
     long getNumberOfAbortedCommits();
 
@@ -32,8 +33,9 @@ public interface CommitMetricsMXBean {
     long getMilliSecondsSinceLastCommit();
 
     /**
-     * @return how long the last commit that stored the offsets took, from the preparation of the participants to the end of the
-     *         store or of the transaction, in milliseconds, or -1 if there was none
+     * @return how long the last commit that stored the offsets took, from the preparation of the participants until they were
+     *         told that the offsets are stored, in milliseconds, or -1 if there was none; it includes the commit of the source
+     *         task
      */
     long getLastCommitDurationInMilliseconds();
 
