@@ -754,8 +754,11 @@ It fails to start if the offset store cannot join a transaction of the type that
 The offset store still reads the offsets itself, so the tooling and the signals that work with the offset store keep working.
 
 The Kafka offset store, `org.apache.kafka.connect.storage.KafkaOffsetBackingStore`, can join the transaction of a Kafka `Producer<byte[], byte[]>` that writes to the same Kafka cluster.
+The store sends the serialized offsets with that producer, so the producer must use `ByteArraySerializer` for keys and values; the engine cannot check the serializers when it starts.
 It reads the offsets with `isolation.level=read_committed`, so that it never reads the offsets of an aborted transaction, and it writes the offsets of a key to the same partition of the offsets topic in and out of a transaction.
 Configure a `transactional.id` for the producer that stays the same when the application restarts, so that Kafka fences an older instance that is still running.
+Create the producer and call `initTransactions()` before you start the engine.
+If the application stopped in the middle of a commit, its transaction is still open, and the store waits for it to end when it reads the offsets at start; `initTransactions()` with the same `transactional.id` aborts it.
 The transaction stays open between two commits, so keep `offset.flush.interval.ms` shorter than the `transaction.timeout.ms` of the producer.
 
 The JDBC offset store, `io.debezium.storage.jdbc.offset.JdbcOffsetBackingStore`, can join the transaction of a `java.sql.Connection`, such as the one of a JDBC sink.

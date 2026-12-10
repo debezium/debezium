@@ -15,7 +15,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -52,7 +55,7 @@ public class TransactionalKafkaOffsetStoreIT {
 
     private static StrimziKafkaCluster kafka;
 
-    private final List<OffsetStore> stores = new ArrayList<>();
+    private final List<OffsetStore> stores = new CopyOnWriteArrayList<>();
     private final List<Producer<byte[], byte[]>> producers = new ArrayList<>();
     private String offsetsTopic;
 
@@ -160,6 +163,25 @@ public class TransactionalKafkaOffsetStoreIT {
         current.commitTransaction();
         writer.flushCommitted();
         assertThat(startStore().createReader(ENGINE).offset(PARTITION)).isEqualTo(Map.of("lsn", 2L));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void startsAfterACrashInTheMiddleOfACommitOnceTheParticipantInitializedItsTransactions() throws Exception {
+        final TransactionalOffsetStore<Producer<byte[], byte[]>> store = startStore();
+        final TransactionalOffsetStorageWriter<Producer<byte[], byte[]>> writer = store.createWriter(ENGINE);
+        final Producer<byte[], byte[]> crashed = transactionalProducer("sink");
+        writer.offset(PARTITION, Map.of("lsn", 1L));
+        flushInTransaction(writer, crashed);
+        // The process stops here, before its transaction ends.
+
+        // The store of the next process reads the offsets topic to its end, which the open transaction holds back.
+        final CompletableFuture<TransactionalOffsetStore<Producer<byte[], byte[]>>> restarted = CompletableFuture.supplyAsync(this::startStore);
+        assertThatThrownBy(() -> restarted.get(5, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
+
+        // The participant of the next process initializes its transactions with the same transactional id, which aborts the open one.
+        transactionalProducer("sink");
+        assertThat(restarted.get(30, TimeUnit.SECONDS).createReader(ENGINE).offset(PARTITION)).isNull();
     }
 
     private static void flushInTransaction(TransactionalOffsetStorageWriter<Producer<byte[], byte[]>> writer, Producer<byte[], byte[]> producer)
