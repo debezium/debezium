@@ -219,9 +219,10 @@ public interface DebeziumEngine<R> extends Runnable, Closeable {
         void committed(CommittedOffsets committed);
 
         /**
-         * Called when a commit fails after {@link #prepare(long)} returned. The engine keeps the offsets of the commit for the next
-         * one, and drops the checkpoint that {@code prepare} returned. When the store did not answer in time, it may still write
-         * the offsets with the checkpoint, so the participant must not assume that they were not stored.
+         * Called when a commit fails after {@link #prepare(long)} returned, and on a {@link TransactionalCommitParticipant} also when
+         * its own {@code prepare} throws. The engine keeps the offsets of the commit for the next one, and drops the checkpoint that
+         * {@code prepare} returned. When the store did not answer in time, it may still write the offsets with the checkpoint, so
+         * the participant must not assume that they were not stored.
          *
          * @param commitId the number of the commit
          * @param cause the failure

@@ -216,8 +216,11 @@ class CommitParticipantsTest {
         final CommitParticipants failingTransactional = new CommitParticipants(List.of(transactional("sink", id -> {
             throw failure;
         })), Optional.empty());
+        calls.clear();
         assertThatThrownBy(() -> failingTransactional.prepare(1)).isSameAs(failure);
         assertThat(failingTransactional.transactionFailure()).isSameAs(failure);
+        // It may have written part of its data in its transaction, so it is told to abort it.
+        assertThat(calls).containsExactly("prepare sink 1", "aborted sink 1");
 
         final CommitParticipants aborted = new CommitParticipants(List.of(transactional("sink", id -> Optional.empty())), Optional.empty());
         aborted.prepare(1);

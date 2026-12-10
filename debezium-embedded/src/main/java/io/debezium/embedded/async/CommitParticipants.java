@@ -171,7 +171,8 @@ final class CommitParticipants {
     }
 
     /**
-     * Prepares each participant for the commit. If one fails, aborts the ones already prepared and throws its failure.
+     * Prepares each participant for the commit. If one fails, aborts the ones already prepared and throws its failure. A
+     * transactional participant that fails is aborted too, since it may have written part of its data in its transaction.
      */
     void prepare(long commitId) throws Exception {
         metrics.commitStarted();
@@ -184,8 +185,8 @@ final class CommitParticipants {
             }
             catch (Exception e) {
                 if (participant == transactional) {
-                    // The data the participant wrote in its transaction may be incomplete.
-                    transactionFailed(e);
+                    // The data the participant wrote in its transaction may be incomplete, so it aborts its transaction too.
+                    prepared.add(participant);
                 }
                 abort(prepared, commitId, e);
                 throw e;
