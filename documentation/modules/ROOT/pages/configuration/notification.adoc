@@ -16,12 +16,24 @@ endif::community[]
 
 {prodname} notifications provide a mechanism to obtain status information about the connector.
 
-// Type: concept
-// Title: Overview of {prodname} notifications
-[id="debezium-notifications-overview"]
-== Overview
+ifdef::product[]
+The following topics provide details:
 
-Notifications can be sent to the following channels:
+* xref:channels-for-sending-debezium-notifications[]
+* xref:debezium-notifications-description-of-the-format-of-debezium-notifications[]
+* xref:debezium-notifications-types-of-debezium-notifications[]
+* xref:debezium-notifications-enabling-debezium-to-emit-events-to-notification-channels[]
+//   * xref:debezium-notification-custom-channel[]
+endif::product[]
+
+// Type: concept
+// Title: Channels for sending {prodname} notifications
+[id="channels-for-sending-debezium-notifications"]
+== Channels for sending notifications
+
+{prodname} can send notifications about connector activity, such as the status of a snapshot, to one or more channels that you enable.
+
+You can configure {prodname} to send notifications to the following types of channels:
 
 SinkNotificationChannel:: Sends notifications through the Connect API to a configured topic.
 LogNotificationChannel:: Notifications are appended to the log.
@@ -29,15 +41,6 @@ JmxNotificationChannel:: Notifications are exposed as an attribute in a JMX bean
 ifdef::community[]
 Custom:: Notifications are sent to a xref:debezium-notification-custom-channel[custom channel] that you implement.
 endif::community[]
-ifdef::product[]
-For details about {prodname} notifications, see the following topics::
-
-* xref:debezium-notifications-description-of-the-format-of-debezium-notifications[]
-* xref:debezium-notifications-types-of-debezium-notifications[]
-* xref:debezium-notifications-enabling-debezium-to-emit-events-to-notification-channels[]
-//   * xref:debezium-notification-custom-channel[]
-endif::product[]
-
 // Type: concept
 // ModuleID: debezium-notifications-description-of-the-format-of-debezium-notifications
 // Title: Description of the format of {prodname} notifications
@@ -453,6 +456,8 @@ To enable {prodname} to emit notifications, specify a list of notification chann
 // Title: Notification channels for {prodname}
 [id="debezium-notification-channels"]
 === Notification channels
+
+A notification channel is the destination to which {prodname} sends notifications.
 
 By default, the following notification channels are available:
 
