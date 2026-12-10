@@ -18,18 +18,27 @@ By default, {prodname} delivers every data change event that it receives to the 
 However, in many cases, you might be interested in only a subset of the events emitted by the producer.
 To enable you to process only the records that are relevant to you, {prodname} provides the _filter_ link:https://cwiki.apache.org/confluence/display/KAFKA/KIP-66%3A+Single+Message+Transforms+for+Kafka+Connect[single message transform] (SMT).
 
-While it is possible to use Java to create a custom SMT to encode filtering logic, using a custom-coded SMT has its drawbacks.
+// Type: concept
+// Title: Languages supported by the {prodname} message filtering SMT
+[id="filter-smt-languages"]
+== Languages supported by the {prodname} message filtering SMT
+
+The filter SMT enables you to define filtering logic in a scripting language, without having to compile and deploy custom code.
+
+Although you can use Java to create a custom SMT to encode filtering logic, custom-coding your own filtering SMT increases operational complexity, and has several drawbacks.
 For example:
 
-* It is necessary to compile the transformation up front and deploy it to Kafka Connect.
-* Every change needs code recompilation and redeployment, leading to inflexible operations.
+* You must write, compile, package, and deploy the transformation to your Kafka Connect environment before you can use it.
+* If filter conditions change, rather than updating the condition directly in the connector configuration, you must modify the source code, rebuild the plug-in, and redeploy it across your Kafka Connect cluster.
+* The custom code must correctly handle messages that are not data change events, such as heartbeat messages, tombstone messages, and metadata messages about schema changes and transactions.
+These messages do not contain the fields that filter conditions typically reference.
+* Because filtered records are removed from the stream, an error in the filtering logic can silently discard events that consumers need.
+* You must test, maintain, and troubleshoot the custom code throughout its lifecycle, and ensure that it remains compatible with Kafka Connect API changes and platform upgrades.
 
 The filter SMT supports scripting languages that integrate with https://jcp.org/en/jsr/detail?id=223[JSR 223] (Scripting for the Java(TM) Platform).
 ifdef::community[]
 Support for using Go to write SMTs is currently incubating (https://tinygo.org/[TinyGo] and https://webassembly.org/[WebAssembly]).
 endif::community[]
-
-== JSR 223
 
 {prodname} does not come with any implementations of the JSR 223 API.
 To use an expression language with {prodname}, you must download the JSR 223 script engine implementation for the language.

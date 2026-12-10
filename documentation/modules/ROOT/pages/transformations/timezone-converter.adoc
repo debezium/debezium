@@ -21,22 +21,29 @@ endif::community[]
 When {prodname} emits event records, the timezone values for timestamp fields in the record can vary, depending on the type and configuration of the data source.
 To maintain data consistency and precision within data processing pipelines and applications, you can use the `Timezone Converter` SMT to ensure that event records use a consistent timezone to represent timestamp data.
 
-The SMT converts the value of the specified field to the target timezone by using the `converted.timezone` configuration option.
-You can specify the target timezone as a geographic timezone, for example,  `America/New_York`, or as a UTC offset, such as `+02:00`.
-It is assumed that the fields of the record are in UTC.
-Along with the specified timezone, the SMT also provides configuration options to include or exclude specific fields from timezone conversion using the `include.list` and `exclude.list` configuration options.
-
-The SMT supports all {prodname} and Kafka Connect temporal and non-temporal types.
-
 ifdef::product[]
 The following topics provide details:
 
+* xref:how-the-timezone-converter-smt-converts-timestamp-values[]
 * xref:example-basic-debezium-timezone-converter-smt-configuration[]
 * xref:effect-of-applying-the-timezone-converter-smt-to-a-debezium-event-record[]
 * xref:example-advanced-debezium-timezone-converter-smt-configuration[]
 * xref:options-for-configuring-the-debezium-timezone-converter-transformation[]
 endif::product[]
 
+// Type: concept
+// Title: How the `TimezoneConverter` SMT converts timestamp values in {prodname} event records
+[id="how-the-timezone-converter-smt-converts-timestamp-values"]
+== How the `TimezoneConverter` SMT converts timestamp values
+
+The `TimezoneConverter` single message transformation (SMT) converts the timestamp values in {prodname} event records to a target timezone, so that records represent time data consistently.
+
+The SMT converts the value of the specified field to the target timezone by using the `converted.timezone` configuration option.
+You can specify the target timezone as a geographic timezone, for example,  `America/New_York`, or as a UTC offset, such as `+02:00`.
+It is assumed that the fields of the record are in UTC.
+Along with the specified timezone, the SMT also provides configuration options to include or exclude specific fields from timezone conversion using the `include.list` and `exclude.list` configuration options.
+
+The SMT supports all {prodname} and Kafka Connect temporal and non-temporal types.
 
 [NOTE]
 ====
