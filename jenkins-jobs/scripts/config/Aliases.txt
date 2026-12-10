@@ -163,6 +163,7 @@ hauntingEcho,Matt Bear
 Henko,Henrik Schnell
 HenkvanDyk,Henk van Dyk
 henm,Matthias Hengel
+hjiang99,Hong Jiang
 Himanshu-LT,Himanshu Mishra
 hiscat,My Lang Pangzi
 Hisoka-X,Jia Fan
