@@ -240,6 +240,53 @@ public interface DebeziumEngine<R> extends Runnable, Closeable {
     }
 
     /**
+     * A {@link CommitParticipant} that writes its data in a transaction, in which the offset store can write the offsets too, so
+     * that the data and the offsets are stored together or not at all. The offset store must be able to join a transaction of
+     * {@link #transactionType()}, otherwise the engine fails to start. An engine accepts at most one transactional participant.
+     * <p>
+     * A commit with a transactional participant runs these steps, while the engine holds the lock that serializes the commits:
+     * <ol>
+     * <li>The engine calls {@link #prepare(long)} on each participant. The transactional one writes the data it received so far
+     * in its open transaction, without committing it.</li>
+     * <li>The offset store writes the offsets, with the checkpoints of the participants, in {@link #transaction(long)}.</li>
+     * <li>The engine calls {@link #commit(long)}, which commits the data and the offsets together.</li>
+     * <li>The engine tells the connector that the offsets are stored, and calls {@link #committed(CommittedOffsets)} on each
+     * participant.</li>
+     * </ol>
+     * If a step before {@link #commit(long)} fails, or {@code commit} fails, the engine calls {@link #aborted(long, Throwable)}, in
+     * which the participant aborts its transaction if it is still open. The data and the offsets of the transaction are then
+     * stored together or not at all, and the engine cannot tell which, so it does not commit again: it fails, and when it starts
+     * again, the connector resumes from the offsets that are stored.
+     *
+     * @param <T> the type of the transaction
+     */
+    @Incubating
+    interface TransactionalCommitParticipant<T> extends CommitParticipant {
+
+        /**
+         * @return the type of the transaction of the participant, which the offset store must be able to join
+         */
+        Class<T> transactionType();
+
+        /**
+         * Called after {@link #prepare(long)} returned.
+         *
+         * @param commitId the number of the commit
+         * @return the open transaction that holds the data written since the last commit, never null
+         */
+        T transaction(long commitId);
+
+        /**
+         * Commits the transaction, with the data and the offsets the offset store wrote in it. If it throws, the engine calls
+         * {@link #aborted(long, Throwable)}.
+         *
+         * @param commitId the number of the commit
+         * @throws Exception if the transaction could not be committed
+         */
+        void commit(long commitId) throws Exception;
+    }
+
+    /**
      * Contract passed to {@link ChangeConsumer}s, allowing them to commit single records as they have been processed
      * and to signal that offsets may be flushed eventually.
      */

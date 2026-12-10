@@ -24,7 +24,10 @@ import org.slf4j.LoggerFactory;
 import io.debezium.engine.DebeziumEngine.CommitParticipant;
 import io.debezium.engine.DebeziumEngine.CommittedOffsets;
 import io.debezium.engine.DebeziumEngine.ConnectorCallback;
+import io.debezium.engine.DebeziumEngine.TransactionalCommitParticipant;
 import io.debezium.spi.storage.OffsetStorageReader;
+import io.debezium.spi.storage.OffsetStore;
+import io.debezium.spi.storage.TransactionalOffsetStore;
 
 /**
  * The {@link CommitParticipant}s of the engine and the {@link ConnectorCallback} that each commit tells about its result.
@@ -33,6 +36,10 @@ import io.debezium.spi.storage.OffsetStorageReader;
  * progress, the last ones that a commit stored, and the ones read with the offset of each source partition at start. Every commit
  * writes the newest of these into the offset of each partition it stores, so that a commit for which a participant returns no
  * checkpoint, such as the one for records dropped by a transformation, does not remove the one stored before.
+ * <p>
+ * With a {@link TransactionalCommitParticipant}, the offset store writes the offsets in its transaction. Once a commit with it
+ * failed after the participant wrote data in its transaction, the engine cannot tell whether that data and its offsets were stored,
+ * so it makes no more commits.
  * <p>
  * Except for {@link #restoring(OffsetStorageReader)}, the methods are called while the engine holds the lock that serializes the
  * commits.
@@ -45,7 +52,10 @@ final class CommitParticipants {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-]+");
 
     private final List<CommitParticipant> participants;
+    private final TransactionalCommitParticipant<?> transactional;
     private final Optional<ConnectorCallback> connectorCallback;
+    // The failure of a commit with a transactional participant, after which the engine makes no more commits.
+    private volatile Throwable transactionFailure;
     // The checkpoints returned for the commit in progress, by participant.
     private final Map<String, Map<String, ?>> preparing = new HashMap<>();
     // The checkpoints of the last commit that stored one, by participant.
@@ -55,7 +65,15 @@ final class CommitParticipants {
 
     CommitParticipants(List<CommitParticipant> participants, Optional<ConnectorCallback> connectorCallback) {
         final Set<String> names = new LinkedHashSet<>();
+        TransactionalCommitParticipant<?> transactional = null;
         for (CommitParticipant participant : participants) {
+            if (participant instanceof TransactionalCommitParticipant<?> transactionalParticipant) {
+                if (transactional != null) {
+                    throw new IllegalArgumentException("An engine accepts only one transactional commit participant, but has "
+                            + transactional.name() + " and " + participant.name());
+                }
+                transactional = transactionalParticipant;
+            }
             final String name = participant.name();
             if (name == null || !NAME.matcher(name).matches()) {
                 throw new IllegalArgumentException("The name of a commit participant may contain only letters, digits, '_' and '-': " + name);
@@ -65,9 +83,72 @@ final class CommitParticipants {
             }
         }
         this.participants = List.copyOf(participants);
+        this.transactional = transactional;
         this.connectorCallback = connectorCallback;
         if (!names.isEmpty()) {
             LOGGER.info("The commits store the checkpoints of the commit participants {} with the offsets.", names);
+        }
+        if (transactional != null) {
+            LOGGER.info("The commits write the offsets in the transaction of the commit participant '{}'.", transactional.name());
+        }
+    }
+
+    /**
+     * Checks that the offset store can join the transaction of the transactional participant, if there is one.
+     *
+     * @throws IllegalArgumentException if it cannot
+     */
+    void checkOffsetStore(OffsetStore offsetStore) {
+        if (transactional == null) {
+            return;
+        }
+        if (!(offsetStore instanceof TransactionalOffsetStore<?> transactionalStore)) {
+            throw new IllegalArgumentException("The commit participant '" + transactional.name()
+                    + "' is transactional, but the offset store " + offsetStore.getClass().getName() + " cannot write the offsets in a transaction.");
+        }
+        final Class<?> transactionType = transactional.transactionType();
+        if (transactionType == null || !transactionalStore.transactionType().isAssignableFrom(transactionType)) {
+            throw new IllegalArgumentException("The offset store " + offsetStore.getClass().getName() + " can write the offsets in a transaction of type "
+                    + transactionalStore.transactionType().getName() + ", but the transaction of the commit participant '" + transactional.name()
+                    + "' is of type " + (transactionType == null ? null : transactionType.getName()) + ".");
+        }
+    }
+
+    /**
+     * @return {@code true} if the offsets are written in the transaction of a participant
+     */
+    boolean isTransactional() {
+        return transactional != null;
+    }
+
+    /**
+     * @return the open transaction of the transactional participant, for the commit
+     */
+    Object transaction(long commitId) {
+        final Object transaction = transactional.transaction(commitId);
+        if (transaction == null) {
+            throw new IllegalStateException("The commit participant '" + transactional.name() + "' returned no transaction.");
+        }
+        return transaction;
+    }
+
+    /**
+     * Commits the transaction of the transactional participant, with the data and the offsets written in it.
+     */
+    void commit(long commitId) throws Exception {
+        transactional.commit(commitId);
+    }
+
+    /**
+     * @return the failure of a commit after which the engine makes no more commits, or {@code null}
+     */
+    Throwable transactionFailure() {
+        return transactionFailure;
+    }
+
+    private void transactionFailed(Throwable cause) {
+        if (transactionFailure == null) {
+            transactionFailure = cause;
         }
     }
 
@@ -83,6 +164,10 @@ final class CommitParticipants {
                 checkpoint = participant.prepare(commitId);
             }
             catch (Exception e) {
+                if (participant == transactional) {
+                    // The data the participant wrote in its transaction may be incomplete.
+                    transactionFailed(e);
+                }
                 abort(prepared, commitId, e);
                 throw e;
             }
@@ -176,6 +261,10 @@ final class CommitParticipants {
 
     private void abort(List<CommitParticipant> prepared, long commitId, Throwable cause) {
         preparing.clear();
+        if (transactional != null && prepared.contains(transactional)) {
+            // The transactional participant aborts its transaction, with the data of the records marked as processed.
+            transactionFailed(cause);
+        }
         for (CommitParticipant participant : prepared) {
             try {
                 participant.aborted(commitId, cause);

@@ -28,6 +28,7 @@ import io.debezium.connector.simple.SimpleSourceConnector;
 import io.debezium.engine.DebeziumEngine;
 import io.debezium.spi.storage.OffsetStore;
 import io.debezium.storage.kafka.offset.KafkaFileOffsetProvider;
+import io.debezium.storage.kafka.offset.TransactionalFileOffsetStoreProvider.Transaction;
 
 /**
  * Utility classes and functions useful for testing implementations of {@link DebeziumEngine}.
@@ -224,8 +225,8 @@ public class DebeziumAsyncEngineTestUtils {
             Optional<Map<String, ?>> prepare(long commitId) throws Exception;
         }
 
-        private final String name;
-        private final List<String> calls;
+        protected final String name;
+        protected final List<String> calls;
         private final Prepare prepare;
         public final List<DebeziumEngine.CommittedOffsets> commits = new CopyOnWriteArrayList<>();
         public final Map<Map<String, ?>, Map<String, ?>> restored = new ConcurrentHashMap<>();
@@ -262,6 +263,63 @@ public class DebeziumAsyncEngineTestUtils {
         public void restored(Map<String, ?> sourcePartition, Map<String, ?> checkpoint) {
             calls.add("restored " + name);
             restored.put(sourcePartition, checkpoint);
+        }
+    }
+
+    /**
+     * A transactional participant that writes the records it receives in a {@link Transaction}, and records its calls as
+     * {@link RecordingCommitParticipant} does, with {@code "transaction <name> <commit id>"} and {@code "commit <name> <commit id>"}.
+     */
+    public static class RecordingTransactionalCommitParticipant extends RecordingCommitParticipant
+            implements DebeziumEngine.TransactionalCommitParticipant<Transaction> {
+
+        @FunctionalInterface
+        public interface Commit {
+            void commit(long commitId, Transaction transaction) throws Exception;
+        }
+
+        private final Commit commit;
+        private final List<Object> open = new ArrayList<>();
+        private Transaction transaction = new Transaction();
+        public final List<Object> committedData = new CopyOnWriteArrayList<>();
+        public final List<Transaction> aborted = new CopyOnWriteArrayList<>();
+
+        public RecordingTransactionalCommitParticipant(String name, List<String> calls, Prepare prepare, Commit commit) {
+            super(name, calls, prepare);
+            this.commit = commit;
+        }
+
+        public synchronized void write(Object data) {
+            open.add(data);
+        }
+
+        @Override
+        public Class<Transaction> transactionType() {
+            return Transaction.class;
+        }
+
+        @Override
+        public synchronized Transaction transaction(long commitId) {
+            calls.add("transaction " + name + " " + commitId);
+            return transaction;
+        }
+
+        @Override
+        public synchronized void commit(long commitId) throws Exception {
+            calls.add("commit " + name + " " + commitId);
+            commit.commit(commitId, transaction);
+            committedData.addAll(open);
+            open.clear();
+            transaction = new Transaction();
+        }
+
+        @Override
+        public synchronized void aborted(long commitId, Throwable cause) {
+            super.aborted(commitId, cause);
+            transaction.abort();
+            aborted.add(transaction);
+            open.clear();
+            transaction = new Transaction();
         }
     }
 }

@@ -975,6 +975,8 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
             LOGGER.debug("No ServiceLoader provider found for '{}', attempting direct instantiation of a Kafka OffsetBackingStore (legacy mode)", offsetStoreName);
             offsetStore = KafkaConnectOffsetUtil.createKafkaOffsetStoreWithAdapter(classLoader, offsetStoreName, connectorConfig);
         }
+        // Before the store starts, so that a store that cannot write the offsets in the transaction of a participant isn't started.
+        commitParticipants.checkOffsetStore(offsetStore);
 
         // Configure and start the offset store
         try {
@@ -1024,6 +1026,12 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
             return false;
         }
         try {
+            final Throwable transactionFailure = commitParticipants.transactionFailure();
+            if (transactionFailure != null) {
+                throw new DebeziumException("The offsets were not committed: a commit failed after the transactional commit participant "
+                        + "wrote data in its transaction, so the engine makes no more commits. It resumes from the stored offsets when it starts again.",
+                        transactionFailure);
+            }
             final long timeout = clock.currentTimeInMillis() + commitTimeout;
             // Taken before the participants are prepared, so the commit stores only the offsets of records marked before prepare().
             if (!offsetWriter.takePending()) {
@@ -1039,16 +1047,26 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                 if (e instanceof InterruptedException) {
                     throw (InterruptedException) e;
                 }
-                if (failOnError) {
+                if (failOnError || commitParticipants.transactionFailure() != null) {
                     throw new DebeziumException("A commit participant failed to prepare the commit, the offsets were not committed.", e);
                 }
                 LOGGER.warn("A commit participant failed to prepare the commit, the offsets were not committed.", e);
                 return false;
             }
             if (!offsetWriter.beginFlush(commitTimeout, TimeUnit.MILLISECONDS, commitParticipants::checkpointed)) {
-                commitParticipants.aborted(commitId, new DebeziumException("The flush of the offsets did not begin."));
+                final DebeziumException notBegun = new DebeziumException("The flush of the offsets did not begin.");
+                commitParticipants.aborted(commitId, notBegun);
+                if (commitParticipants.transactionFailure() != null) {
+                    throw new DebeziumException("The flush of the offsets did not begin, and the transactional commit participant aborted its transaction.",
+                            notBegun);
+                }
                 LOGGER.debug("The flush of the offsets did not begin, the offsets are kept for the next commit.");
                 return false;
+            }
+
+            if (commitParticipants.isTransactional()) {
+                commitInTransaction(offsetWriter, task, commitId, commitParticipants);
+                return true;
             }
 
             // A flush that could not start is handled after the try, so the catch below only sees the failures of the started flush.
@@ -1101,6 +1119,45 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
         finally {
             offsetCommitLock.unlock();
         }
+    }
+
+    /**
+     * The commit of {@link #commitOffsets} when the offsets are written in the transaction of a transactional commit participant: the
+     * store writes them in the transaction, and the participant commits the transaction. Called with the commit lock held, after the
+     * flush began.
+     *
+     * @throws DebeziumException if the offsets could not be written or the transaction could not be committed; the engine then makes
+     *             no more commits
+     */
+    private static void commitInTransaction(final CommitTrackingOffsetStorageWriter offsetWriter, final SourceTask task, final long commitId,
+                                            final CommitParticipants commitParticipants)
+            throws InterruptedException {
+        final long start = System.nanoTime();
+        try {
+            offsetWriter.doFlush(commitParticipants.transaction(commitId));
+            commitParticipants.commit(commitId);
+        }
+        catch (Exception e) {
+            offsetWriter.flushAborted();
+            commitParticipants.aborted(commitId, e);
+            if (e instanceof InterruptedException) {
+                throw (InterruptedException) e;
+            }
+            throw new DebeziumException("The transaction of commit " + commitId + " failed after "
+                    + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) + " ms, so its data and the offsets are stored together or not at all. "
+                    + "The engine makes no more commits, and resumes from the stored offsets when it starts again.", e);
+        }
+        offsetWriter.flushCommitted();
+        LOGGER.debug("Commit {} wrote the offsets in the transaction of the commit participant and committed it in {} ms.", commitId,
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+        // The source is told only now, since it may then discard what it would send again, as PostgreSQL does with its replication slot.
+        try {
+            task.commit();
+        }
+        catch (RuntimeException e) {
+            LOGGER.warn("The offsets were stored, but the task failed to commit them.", e);
+        }
+        commitParticipants.committed(offsetWriter.committed());
     }
 
     @Override

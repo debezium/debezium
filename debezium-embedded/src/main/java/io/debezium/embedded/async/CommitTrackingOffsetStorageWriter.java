@@ -16,6 +16,7 @@ import java.util.function.BiFunction;
 import io.debezium.engine.DebeziumEngine.CommittedOffsets;
 import io.debezium.spi.storage.OffsetStorageWriter;
 import io.debezium.spi.storage.OffsetStore;
+import io.debezium.spi.storage.TransactionalOffsetStorageWriter;
 
 /**
  * Wraps the {@link OffsetStorageWriter} of the offset store to know which offsets each commit stored.
@@ -98,6 +99,30 @@ final class CommitTrackingOffsetStorageWriter implements OffsetStorageWriter {
     @Override
     public Future<Void> doFlush(OffsetStore.Callback<Void> callback) {
         return delegate.doFlush(callback);
+    }
+
+    /**
+     * Writes the offsets of the flush in the transaction, with the writer of a transactional offset store.
+     */
+    @SuppressWarnings("unchecked")
+    void doFlush(Object transaction) throws Exception {
+        ((TransactionalOffsetStorageWriter<Object>) delegate).doFlush(transaction);
+    }
+
+    /**
+     * The transaction in which {@link #doFlush(Object)} wrote the offsets was committed.
+     */
+    void flushCommitted() {
+        ((TransactionalOffsetStorageWriter<?>) delegate).flushCommitted();
+    }
+
+    /**
+     * The transaction in which {@link #doFlush(Object)} wrote the offsets was aborted, or its end is unknown: the offsets are kept for
+     * the next flush.
+     */
+    void flushAborted() {
+        ((TransactionalOffsetStorageWriter<?>) delegate).flushAborted();
+        restoreFlushing();
     }
 
     /**
