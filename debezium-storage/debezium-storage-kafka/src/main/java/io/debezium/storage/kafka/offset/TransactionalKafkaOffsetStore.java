@@ -143,7 +143,7 @@ public class TransactionalKafkaOffsetStore extends KafkaConnectOffsetStoreAdapte
         }
 
         @Override
-        public void doFlush(Producer<byte[], byte[]> transaction) throws Exception {
+        public Future<Void> doFlush(Producer<byte[], byte[]> transaction) throws Exception {
             Objects.requireNonNull(transaction, "The transaction must not be null");
             final AtomicReference<Throwable> failure = new AtomicReference<>();
             final Future<Void> flush;
@@ -158,7 +158,8 @@ public class TransactionalKafkaOffsetStore extends KafkaConnectOffsetStoreAdapte
                 // Kafka Connect's writer returns no future when it cannot serialize the offsets.
                 throw new IllegalStateException("The offsets could not be serialized.", failure.get());
             }
-            flush.get();
+            // Completes when the producer acknowledged the sends; the transaction is still open.
+            return flush;
         }
 
         @Override

@@ -105,8 +105,8 @@ final class CommitTrackingOffsetStorageWriter implements OffsetStorageWriter {
      * Writes the offsets of the flush in the transaction, with the writer of a transactional offset store.
      */
     @SuppressWarnings("unchecked")
-    void doFlush(Object transaction) throws Exception {
-        ((TransactionalOffsetStorageWriter<Object>) delegate).doFlush(transaction);
+    Future<Void> doFlush(Object transaction) throws Exception {
+        return ((TransactionalOffsetStorageWriter<Object>) delegate).doFlush(transaction);
     }
 
     /**

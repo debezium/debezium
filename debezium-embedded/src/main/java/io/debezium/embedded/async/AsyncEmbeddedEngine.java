@@ -1069,7 +1069,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
             }
 
             if (commitParticipants.isTransactional()) {
-                commitInTransaction(offsetWriter, task, commitId, commitParticipants);
+                commitInTransaction(offsetWriter, task, commitId, commitParticipants, clock, timeout);
                 return true;
             }
 
@@ -1128,17 +1128,21 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
     /**
      * The commit of {@link #commitOffsets} when the offsets are written in the transaction of a transactional commit participant: the
      * store writes them in the transaction, and the participant commits the transaction. Called with the commit lock held, after the
-     * flush began.
+     * flush began. The store must hold the offsets in the transaction before the commit timeout; the participant bounds the
+     * commit of its transaction itself.
      *
-     * @throws DebeziumException if the offsets could not be written or the transaction could not be committed; the engine then makes
-     *             no more commits
+     * @param timeout the time by which the offsets must be written, as {@link io.debezium.util.Clock#currentTimeInMillis()}
+     * @throws DebeziumException if the offsets could not be written in time or the transaction could not be committed; the engine
+     *             then makes no more commits
      */
     private static void commitInTransaction(final CommitTrackingOffsetStorageWriter offsetWriter, final SourceTask task, final long commitId,
-                                            final CommitParticipants commitParticipants)
+                                            final CommitParticipants commitParticipants, final io.debezium.util.Clock clock,
+                                            final long timeout)
             throws InterruptedException {
         final long start = System.nanoTime();
         try {
-            offsetWriter.doFlush(commitParticipants.transaction(commitId));
+            offsetWriter.doFlush(commitParticipants.transaction(commitId))
+                    .get(Math.max(timeout - clock.currentTimeInMillis(), 0), TimeUnit.MILLISECONDS);
             commitParticipants.commit(commitId);
         }
         catch (Exception e) {
