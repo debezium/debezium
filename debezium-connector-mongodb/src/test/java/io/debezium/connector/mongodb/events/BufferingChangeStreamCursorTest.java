@@ -14,6 +14,8 @@ import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -31,14 +33,19 @@ import org.bson.codecs.DecoderContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 
 import com.mongodb.MongoClientSettings;
+import com.mongodb.MongoInterruptedException;
+import com.mongodb.client.ChangeStreamIterable;
+import com.mongodb.client.MongoChangeStreamCursor;
 import com.mongodb.client.model.changestream.ChangeStreamDocument;
 
 import io.debezium.DebeziumException;
 import io.debezium.connector.mongodb.events.BufferingChangeStreamCursor.EventFetcher;
 import io.debezium.connector.mongodb.events.BufferingChangeStreamCursor.EventFetcher.State;
 import io.debezium.connector.mongodb.events.BufferingChangeStreamCursor.ResumableChangeStreamEvent;
+import io.debezium.connector.mongodb.metrics.MongoDbStreamingChangeEventSourceMetrics;
 import io.debezium.doc.FixFor;
 import io.debezium.function.ThrowingRunnable;
 import io.debezium.junit.logging.LogInterceptor;
@@ -385,6 +392,51 @@ class BufferingChangeStreamCursorTest {
             assertThat(fixture.fetcher.hasError()).isFalse();
             assertThat(fixture.cursor.getCurrentServerAddress()).isEmpty();
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2809")
+    void shouldInterruptAFetcherBlockedInTheDriverWhenClosed() throws Exception {
+        final var polling = new CountDownLatch(1);
+        final var fetcherThread = new AtomicReference<Thread>();
+        @SuppressWarnings("unchecked")
+        final MongoChangeStreamCursor<ChangeStreamDocument<BsonDocument>> driverCursor = Mockito.mock(MongoChangeStreamCursor.class);
+        // Emulates a long getMore: blocks until interrupted and, like the driver, then reports a MongoInterruptedException.
+        Mockito.when(driverCursor.tryNext()).thenAnswer(invocation -> {
+            polling.countDown();
+            try {
+                new CountDownLatch(1).await();
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new MongoInterruptedException("Interrupted while waiting for getMore", e);
+            }
+            return null;
+        });
+        @SuppressWarnings("unchecked")
+        final ChangeStreamIterable<BsonDocument> stream = Mockito.mock(ChangeStreamIterable.class);
+        Mockito.when(stream.cursor()).thenReturn(driverCursor);
+
+        final var fetcher = new EventFetcher<>(stream, 4, 0, Mockito.mock(MongoDbStreamingChangeEventSourceMetrics.class), Clock.SYSTEM, Duration.ofMillis(1));
+        final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+            final var thread = new Thread(r, "replicator-fetcher-test");
+            fetcherThread.set(thread);
+            return thread;
+        });
+        // A short shutdown timeout keeps the test fast; only the wait before interrupting is shortened.
+        final var cursor = new BufferingChangeStreamCursor<>(fetcher, executor, POLL_INTERVAL, Duration.ofMillis(200));
+        final var logInterceptor = new LogInterceptor(BufferingChangeStreamCursor.class);
+
+        cursor.start();
+        assertThat(polling.await(TEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+
+        cursor.close();
+
+        assertThat(executor.isTerminated()).isTrue();
+        assertThat(fetcherThread.get().isAlive()).isFalse();
+        assertThat(fetcher.hasError()).isFalse();
+        assertThat(logInterceptor.containsErrorMessage("Fetcher thread has failed")).isFalse();
+        Mockito.verify(driverCursor).close();
     }
 
     @ParameterizedTest
