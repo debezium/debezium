@@ -5,11 +5,14 @@
  */
 package io.debezium.connector.jdbc;
 
+import static org.assertj.core.api.Assertions.as;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -17,11 +20,14 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.kafka.connect.errors.ConnectException;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.hibernate.cfg.AgroalSettings;
 import org.hibernate.cfg.AvailableSettings;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +39,7 @@ import io.debezium.connector.jdbc.naming.TemporaryBackwardCompatibleCollectionNa
 import io.debezium.connector.jdbc.util.DebeziumSinkRecordFactory;
 import io.debezium.doc.FixFor;
 import io.debezium.junit.logging.LogInterceptor;
+import io.debezium.sink.SinkConnectorConfig.BufferMode;
 import io.debezium.sink.SinkConnectorConfig.PrimaryKeyMode;
 import io.debezium.sink.naming.CollectionNamingStrategy;
 
@@ -227,6 +234,67 @@ public class JdbcSinkConnectorConfigTest extends AbstractBaseJdbcSinkTest {
 
         final JdbcSinkConnectorConfig config = new JdbcSinkConnectorConfig(properties);
         assertThat(config.validateAndRecord(List.of(JdbcSinkConnectorConfig.STARROCKS_CATALOG_NAME_FIELD), LOGGER::error)).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3202")
+    public void testDefaultBufferModeIsAccepted() {
+        final JdbcSinkConnectorConfig config = new JdbcSinkConnectorConfig(connectionProperties());
+
+        assertThat(config.validateAndRecord(List.of(JdbcSinkConnectorConfig.BUFFER_MODE_FIELD), LOGGER::error)).isTrue();
+        assertThat(config.getBufferMode()).isEqualTo(BufferMode.DEDUPLICATION);
+    }
+
+    @ParameterizedTest
+    @FixFor("debezium/dbz#3202")
+    @EnumSource(value = BufferMode.class, names = { "DEDUPLICATION", "PASSTHROUGH" })
+    public void testSupportedBufferModeIsAccepted(BufferMode bufferMode) {
+        final Map<String, String> properties = connectionProperties();
+        properties.put(JdbcSinkConnectorConfig.BUFFER_MODE, bufferMode.getValue());
+
+        final JdbcSinkConnectorConfig config = new JdbcSinkConnectorConfig(properties);
+
+        assertThat(config.validateAndRecord(List.of(JdbcSinkConnectorConfig.BUFFER_MODE_FIELD), LOGGER::error)).isTrue();
+        assertThat(config.getBufferMode()).isEqualTo(bufferMode);
+    }
+
+    @ParameterizedTest
+    @FixFor("debezium/dbz#3202")
+    @ValueSource(strings = { "deduplication_append", "DEDUPLICATION_APPEND", " deduplication_append " })
+    public void testDeduplicationAppendBufferModeIsRejected(String bufferMode) {
+        final Map<String, String> properties = connectionProperties();
+        properties.put(JdbcSinkConnectorConfig.BUFFER_MODE, bufferMode);
+        final List<String> problems = new ArrayList<>();
+
+        final JdbcSinkConnectorConfig config = new JdbcSinkConnectorConfig(properties);
+
+        assertThat(config.validateAndRecord(List.of(JdbcSinkConnectorConfig.BUFFER_MODE_FIELD), problems::add)).isFalse();
+        assertThat(problems).singleElement(as(InstanceOfAssertFactories.STRING))
+                .contains("'buffer.mode'", "does not support the 'deduplication_append' buffer mode", "foreign key", "'deduplication' or 'passthrough'");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3202")
+    public void testBufferModeDescriptionDoesNotOfferDeduplicationAppend() {
+        final String documentation = JdbcSinkConnectorConfig.configDef().configKeys().get(JdbcSinkConnectorConfig.BUFFER_MODE).documentation;
+
+        assertThat(documentation)
+                .isEqualTo(JdbcSinkConnectorConfig.BUFFER_MODE_FIELD.description())
+                .contains("'deduplication' (default)", "'passthrough'")
+                .doesNotContain(BufferMode.DEDUPLICATION_APPEND.getValue());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3202")
+    public void testValidationFailsForDeduplicationAppendBufferMode() {
+        final Map<String, String> properties = connectionProperties();
+        properties.put(JdbcSinkConnectorConfig.BUFFER_MODE, "deduplication_append");
+        final LogInterceptor logInterceptor = new LogInterceptor(JdbcSinkConnectorTask.class);
+
+        final JdbcSinkConnectorConfig config = new JdbcSinkConnectorConfig(properties);
+
+        assertThatThrownBy(config::validate).isInstanceOf(ConnectException.class);
+        assertThat(logInterceptor.containsErrorMessage("does not support the 'deduplication_append' buffer mode")).isTrue();
     }
 
     private static Map<String, String> connectionProperties() {

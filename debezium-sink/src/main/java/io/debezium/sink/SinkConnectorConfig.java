@@ -111,8 +111,18 @@ public interface SinkConnectorConfig {
 
         /**
          * Records with the same key are deduplicated within a batch (last-write-wins).
+         * The newer record replaces the buffered one in place, so the entry keeps the position
+         * at which its key was first buffered.
          */
-        DEDUPLICATION("deduplication");
+        DEDUPLICATION("deduplication"),
+
+        /**
+         * Records with the same key are deduplicated within a batch (last-write-wins).
+         * The buffered record is removed and the newer record is appended at the end of the buffer,
+         * so entries stay ordered by the offset of each key's most recent event within a topic
+         * partition. The intermediate events of a key are dropped by the deduplication.
+         */
+        DEDUPLICATION_APPEND("deduplication_append");
 
         private final String mode;
 
@@ -259,7 +269,10 @@ public interface SinkConnectorConfig {
             .withWidth(ConfigDef.Width.SHORT)
             .withImportance(ConfigDef.Importance.MEDIUM)
             .withDescription("Controls how keyed records are handled by the buffer. "
-                    + "'deduplication' (default) deduplicates records by key within a batch (last-write-wins). "
+                    + "'deduplication' (default) deduplicates records by key within a batch (last-write-wins), "
+                    + "keeping the record at the position of the key's first occurrence. "
+                    + "'deduplication_append' deduplicates records by key within a batch (last-write-wins) and moves "
+                    + "the record to the end of the buffer, so records stay ordered by each key's latest event. "
                     + "'passthrough' preserves all events and splits batches at duplicate-key boundaries.");
 
     String PRIMARY_KEY_FIELDS = "primary.key.fields";
@@ -299,7 +312,7 @@ public interface SinkConnectorConfig {
 
     /**
      * Returns the keyed message batch mode.
-     * Either 'deduplication' (default) or 'passthrough'.
+     * Either 'deduplication' (default), 'deduplication_append' or 'passthrough'.
      * @see BufferMode
      */
     BufferMode getBufferMode();
