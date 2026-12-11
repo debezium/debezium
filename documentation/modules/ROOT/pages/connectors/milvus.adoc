@@ -506,35 +506,35 @@ The {prodname} Milvus connector supports the {prodname} properties that are comm
 |===
 |Property |Default |Description
 
-|`name`
+|[[milvus-property-name]]<<milvus-property-name, `+name+`>>
 |No default
 |A unique name for the connector. Attempting to register again with the same name fails.
 
-|`connector.class`
+|[[milvus-property-connector-class]]<<milvus-property-connector-class, `+connector.class+`>>
 |No default
 |The name of the Java class for the connector. Always specify `io.debezium.connector.milvus.MilvusConnector`.
 
-|`topic.prefix`
+|[[milvus-property-topic-prefix]]<<milvus-property-topic-prefix, `+topic.prefix+`>>
 |No default
 |A prefix that names the Milvus cluster from which the connector captures changes. The connector prepends this value to the name of every topic that it produces. The prefix must be unique across all connectors.
 
-|`milvus.uri`
+|[[milvus-property-milvus-uri]]<<milvus-property-milvus-uri, `+milvus.uri+`>>
 |No default
 |The gRPC URI of the Milvus cluster, for example, `http://localhost:19530`.
 
-|`milvus.kafka.bootstrap.servers`
+|[[milvus-property-milvus-kafka-bootstrap-servers]]<<milvus-property-milvus-kafka-bootstrap-servers, `+milvus.kafka.bootstrap.servers+`>>
 |No default
 |A comma-separated list of the bootstrap servers of the Kafka cluster that the Milvus deployment uses as its message queue backend.
 
-|`milvus.etcd.endpoints`
+|[[milvus-property-milvus-etcd-endpoints]]<<milvus-property-milvus-etcd-endpoints, `+milvus.etcd.endpoints+`>>
 |`http://localhost:2379`
 |A comma-separated list of the endpoints of the etcd cluster that backs the Milvus deployment.
 
-|`milvus.pchannel.name`
+|[[milvus-property-milvus-pchannel-name]]<<milvus-property-milvus-pchannel-name, `+milvus.pchannel.name+`>>
 |`by-dev-rootcoord-dml_0`
 |The name of the Milvus physical channel (pchannel) topic that the connector consumes.
 
-|`tasks.max`
+|[[milvus-property-tasks-max]]<<milvus-property-tasks-max, `+tasks.max+`>>
 |`1`
 |The connector supports a single task. If you set a higher value, the connector logs a warning and ignores it.
 |===
@@ -544,49 +544,49 @@ The {prodname} Milvus connector supports the {prodname} properties that are comm
 |===
 |Property |Default |Description
 
-|`milvus.token`
+|[[milvus-property-milvus-token]]<<milvus-property-milvus-token, `+milvus.token+`>>
 |No default
 |The authentication token that the connector uses to connect to Milvus. Optional.
 Specify the token in the form `_username_:_password_`, or as an API key if the deployment is a managed offering, such as Zilliz Cloud, that issues API keys.
 
-|`milvus.database`
+|[[milvus-property-milvus-database]]<<milvus-property-milvus-database, `+milvus.database+`>>
 |`default`
 |The name of the Milvus database from which the connector captures changes.
 
-|`milvus.etcd.root.path`
+|[[milvus-property-milvus-etcd-root-path]]<<milvus-property-milvus-etcd-root-path, `+milvus.etcd.root.path+`>>
 |`by-dev`
 |The root path prefix that the Milvus deployment uses in etcd. This value must match the `etcd.rootPath` property of the Milvus configuration.
 
-|`milvus.etcd.checkpoint.path`
+|[[milvus-property-milvus-etcd-checkpoint-path]]<<milvus-property-milvus-etcd-checkpoint-path, `+milvus.etcd.checkpoint.path+`>>
 |No default
 |An optional override for the etcd key path of the channel checkpoint. The value must contain a `%s` placeholder for the pchannel name. If you do not set this property, the connector uses the path `_{milvus.etcd.root.path}_/data-coord/checkpoint/binlog/channel/_{pchannel}_`.
 
-|`milvus.collection.include.list`
+|[[milvus-property-milvus-collection-include-list]]<<milvus-property-milvus-collection-include-list, `+milvus.collection.include.list+`>>
 |No default
 |An optional, comma-separated list of regular expressions or literal names that match the collections for which you want to capture changes. If you do not set this property, the connector captures all collections. Do not set this property and the `milvus.collection.exclude.list` property at the same time.
 
-|`milvus.collection.exclude.list`
+|[[milvus-property-milvus-collection-exclude-list]]<<milvus-property-milvus-collection-exclude-list, `+milvus.collection.exclude.list+`>>
 |No default
 |An optional, comma-separated list of regular expressions or literal names that match the collections for which you do not want to capture changes. Do not set this property and the `milvus.collection.include.list` property at the same time.
 
-|`milvus.kafka.consumer.group.id`
+|[[milvus-property-milvus-kafka-consumer-group-id]]<<milvus-property-milvus-kafka-consumer-group-id, `+milvus.kafka.consumer.group.id+`>>
 |`debezium-milvus`
 |The Kafka consumer group identifier for the connector's Kafka consumer.
 The connector manually assigns partitions and stores its position in {prodname} offsets, so it doesn't use consumer-group rebalancing or broker-stored group offsets; the group ID is for identification, monitoring, and quota purposes only.
 
-|`milvus.kafka.partition.index`
+|[[milvus-property-milvus-kafka-partition-index]]<<milvus-property-milvus-kafka-partition-index, `+milvus.kafka.partition.index+`>>
 |`0`
 |The index of the partition of the pchannel topic that the connector consumes.
 
-|`milvus.kafka.max.poll.interval.ms`
+|[[milvus-property-milvus-kafka-max-poll-interval-ms]]<<milvus-property-milvus-kafka-max-poll-interval-ms, `+milvus.kafka.max.poll.interval.ms+`>>
 |`300000`
 |The maximum interval, in milliseconds, between polls before the consumer is considered dead.
 
-|`milvus.kafka.key.deserializer`
+|[[milvus-property-milvus-kafka-key-deserializer]]<<milvus-property-milvus-kafka-key-deserializer, `+milvus.kafka.key.deserializer+`>>
 |`org.apache.kafka.common.serialization.ByteArrayDeserializer`
 |The deserializer class that the connector uses for the keys of MQ messages.
 
-|`milvus.kafka.value.deserializer`
+|[[milvus-property-milvus-kafka-value-deserializer]]<<milvus-property-milvus-kafka-value-deserializer, `+milvus.kafka.value.deserializer+`>>
 |`org.apache.kafka.common.serialization.ByteArrayDeserializer`
 |The deserializer class that the connector uses for the values of MQ messages.
 |===
@@ -596,15 +596,15 @@ The connector manually assigns partitions and stores its position in {prodname} 
 |===
 |Property |Default |Description
 
-|`snapshot.mode`
+|[[milvus-property-snapshot-mode]]<<milvus-property-snapshot-mode, `+snapshot.mode+`>>
 |`initial`
 |Specifies the criteria for running a snapshot when the connector starts. Set one of the following values: `initial`, `never`, or `when_needed`.
 
-|`milvus.snapshot.batch.size`
+|[[milvus-property-milvus-snapshot-batch-size]]<<milvus-property-milvus-snapshot-batch-size, `+milvus.snapshot.batch.size+`>>
 |`1000`
 |The number of rows that the connector fetches in each snapshot query.
 
-|`milvus.wire.format`
+|[[milvus-property-milvus-wire-format]]<<milvus-property-milvus-wire-format, `+milvus.wire.format+`>>
 |`auto`
 |The wire format of the Milvus MQ payloads. Set one of the following values: `auto`, `msgpack_batch`, or `proto_single`. The default value, `auto`, causes the connector to detect the format from the channel.
 
@@ -612,27 +612,27 @@ The connector manually assigns partitions and stores its position in {prodname} 
 // |`passthrough`
 // |Specifies how the connector represents Milvus upsert operations. Set one of the following values: `passthrough` or `correlate`.
 
-|`milvus.timetick.stall.timeout.ms`
+|[[milvus-property-milvus-timetick-stall-timeout-ms]]<<milvus-property-milvus-timetick-stall-timeout-ms, `+milvus.timetick.stall.timeout.ms+`>>
 |`30000`
 |The interval, in milliseconds, that a virtual channel can fail to advance its timetick before the connector force-flushes the events that it buffered for that channel.
 
-|`milvus.buffer.max.events`
+|[[milvus-property-milvus-buffer-max-events]]<<milvus-property-milvus-buffer-max-events, `+milvus.buffer.max.events+`>>
 |`10000`
 |The maximum number of events that the timetick ordering engine buffers before it applies backpressure.
 
-|`milvus.buffer.max.bytes`
+|[[milvus-property-milvus-buffer-max-bytes]]<<milvus-property-milvus-buffer-max-bytes, `+milvus.buffer.max.bytes+`>>
 |`67108864`
 |The maximum number of bytes, approximately, that the timetick ordering engine buffers before it applies backpressure. The default value is 64 MB.
 
-|`milvus.metadata.timeout.ms`
+|[[milvus-property-milvus-metadata-timeout-ms]]<<milvus-property-milvus-metadata-timeout-ms, `+milvus.metadata.timeout.ms+`>>
 |`5000`
 |The timeout, in milliseconds, for calls to the Milvus metadata API.
 
-|`milvus.startup.validation.enabled`
+|[[milvus-property-milvus-startup-validation-enabled]]<<milvus-property-milvus-startup-validation-enabled, `+milvus.startup.validation.enabled+`>>
 |`true`
 |Specifies whether the connector validates its configuration and connectivity when it starts.
 
-|`decimal.handling.mode`
+|[[milvus-property-decimal-handling-mode]]<<milvus-property-decimal-handling-mode, `+decimal.handling.mode+`>>
 |`double`
 |Specifies how the connector represents Milvus `Float` and `Double` values. Set one of the following values: `double`, `precise`, or `string`. Unlike relational connectors, the Milvus connector defaults to `double`, because Milvus floating-point fields are IEEE-754 values rather than SQL decimals.
 |===
