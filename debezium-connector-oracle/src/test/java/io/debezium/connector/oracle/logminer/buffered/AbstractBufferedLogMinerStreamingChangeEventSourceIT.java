@@ -1525,6 +1525,131 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
         }
     }
 
+    @Test
+    @FixFor("debezium/dbz#2785")
+    public void shouldRollbackInsertsIntoHeapIndexOrganizedAndLobTables() throws Exception {
+        SourceRecords records = executeWithIndexOrganizedTable(2, new String[]{
+                "INSERT INTO DBZ2785_HEAP VALUES (90, 'keep')",
+                "SAVEPOINT s1",
+                "INSERT INTO DBZ2785_HEAP VALUES (2, 'undone')",
+                "INSERT INTO DBZ2785_IOT VALUES (2, 'undone')",
+                "INSERT INTO DBZ2785_LOB VALUES (2, 'undone', EMPTY_CLOB())",
+                "UPDATE DBZ2785_LOB SET VAL = 'upd' WHERE ID = 2",
+                "ROLLBACK TO SAVEPOINT s1",
+                "INSERT INTO DBZ2785_HEAP VALUES (91, 'keep')", });
+        assertThat(records.recordsForTopic("server1.DEBEZIUM.DBZ2785_HEAP").stream()
+                .map(record -> ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER).get("ID")).toList()).containsExactly(90, 91);
+        assertThat(records.recordsForTopic("server1.DEBEZIUM.DBZ2785_IOT")).isNull();
+        assertThat(records.recordsForTopic("server1.DEBEZIUM.DBZ2785_LOB")).isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2785")
+    public void shouldRollbackInsertIntoIndexOrganizedTable() throws Exception {
+        SourceRecords records = executeWithIndexOrganizedTable(2, new String[]{
+                "INSERT INTO DBZ2785_IOT VALUES (1, 'keep')",
+                "SAVEPOINT s1",
+                "INSERT INTO DBZ2785_IOT VALUES (2, 'undone')",
+                "ROLLBACK TO SAVEPOINT s1",
+                "INSERT INTO DBZ2785_HEAP VALUES (91, 'keep')", });
+        assertThat(records.recordsForTopic("server1.DEBEZIUM.DBZ2785_HEAP").stream()
+                .map(record -> ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER).get("ID")).toList()).containsExactly(91);
+        assertThat(records.recordsForTopic("server1.DEBEZIUM.DBZ2785_IOT").stream().map(record -> ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER).get("ID"))
+                .toList()).containsExactly(1);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2785")
+    public void shouldRollbackDeleteAndInsertOnIndexOrganizedTable() throws Exception {
+        SourceRecords records = executeWithIndexOrganizedTable(3, new String[]{
+                "INSERT INTO DBZ2785_IOT VALUES (1, 'keep')",
+                "INSERT INTO DBZ2785_IOT VALUES (3, 'keep')",
+                "SAVEPOINT s1",
+                "DELETE FROM DBZ2785_IOT WHERE ID = 1",
+                "INSERT INTO DBZ2785_IOT VALUES (2, 'undone')",
+                "ROLLBACK TO SAVEPOINT s1",
+                "INSERT INTO DBZ2785_HEAP VALUES (91, 'keep')", });
+        assertThat(records.recordsForTopic("server1.DEBEZIUM.DBZ2785_HEAP").stream()
+                .map(record -> ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER).get("ID")).toList()).containsExactly(91);
+        assertThat(records.recordsForTopic("server1.DEBEZIUM.DBZ2785_IOT").stream().map(record -> ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER).get("ID"))
+                .toList()).containsExactly(1, 3);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2785")
+    public void shouldRollbackUpdateOnIndexOrganizedTableWithHeapInsert() throws Exception {
+        SourceRecords records = executeWithIndexOrganizedTable(2, new String[]{
+                "INSERT INTO DBZ2785_IOT VALUES (1, 'keep')",
+                "SAVEPOINT s1",
+                "INSERT INTO DBZ2785_HEAP VALUES (2, 'undone')",
+                "UPDATE DBZ2785_IOT SET VAL = 'undone' WHERE ID = 1",
+                "ROLLBACK TO SAVEPOINT s1",
+                "INSERT INTO DBZ2785_HEAP VALUES (91, 'keep')", });
+        assertThat(records.recordsForTopic("server1.DEBEZIUM.DBZ2785_HEAP").stream()
+                .map(record -> ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER).get("ID")).toList()).containsExactly(91);
+        assertThat(records.recordsForTopic("server1.DEBEZIUM.DBZ2785_IOT").stream().map(record -> ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER).get("ID"))
+                .toList()).containsExactly(1);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2785")
+    public void shouldRollbackUpdateOnIndexOrganizedTableBetweenNestedSavepoints() throws Exception {
+        SourceRecords records = executeWithIndexOrganizedTable(2, new String[]{
+                "INSERT INTO DBZ2785_IOT VALUES (1, 'keep')",
+                "SAVEPOINT s1",
+                "INSERT INTO DBZ2785_HEAP VALUES (2, 'undone')",
+                "SAVEPOINT s2",
+                "INSERT INTO DBZ2785_HEAP VALUES (3, 'undone')",
+                "ROLLBACK TO SAVEPOINT s2",
+                "UPDATE DBZ2785_IOT SET VAL = 'undone' WHERE ID = 1",
+                "ROLLBACK TO SAVEPOINT s1",
+                "INSERT INTO DBZ2785_HEAP VALUES (91, 'keep')", });
+        assertThat(records.recordsForTopic("server1.DEBEZIUM.DBZ2785_HEAP").stream()
+                .map(record -> ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER).get("ID")).toList()).containsExactly(91);
+        assertThat(records.recordsForTopic("server1.DEBEZIUM.DBZ2785_IOT").stream().map(record -> ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER).get("ID"))
+                .toList()).containsExactly(1);
+    }
+
+    /**
+     * Runs the statements in one transaction against a heap table {@code DBZ2785_HEAP}, an index-organized table
+     * {@code DBZ2785_IOT} and a heap table with a CLOB column {@code DBZ2785_LOB}, with LOB columns not mined.
+     */
+    private SourceRecords executeWithIndexOrganizedTable(int numRecords, String[] statements) throws Exception {
+        final String[] tableNames = { "DBZ2785_HEAP", "DBZ2785_IOT", "DBZ2785_LOB" };
+        for (String tableName : tableNames) {
+            TestHelper.dropTable(connection, tableName);
+        }
+        try {
+            connection.execute("CREATE TABLE DBZ2785_HEAP (ID NUMBER(9,0) PRIMARY KEY, VAL VARCHAR2(20))");
+            connection.execute("CREATE TABLE DBZ2785_IOT (ID NUMBER(9,0) PRIMARY KEY, VAL VARCHAR2(20)) ORGANIZATION INDEX");
+            connection.execute("CREATE TABLE DBZ2785_LOB (ID NUMBER(9,0) PRIMARY KEY, VAL VARCHAR2(20), DSCR CLOB)");
+            for (String tableName : tableNames) {
+                TestHelper.streamTable(connection, tableName);
+            }
+
+            Configuration config = getBufferImplementationConfig()
+                    .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.DBZ2785_.*")
+                    .with(OracleConnectorConfig.LOB_ENABLED, "false")
+                    .build();
+
+            start(OracleConnector.class, config);
+            assertConnectorIsRunning();
+
+            waitForStreamingRunning(TestHelper.CONNECTOR_NAME, TestHelper.SERVER_NAME);
+
+            connection.execute(statements);
+
+            SourceRecords records = consumeRecordsByTopic(numRecords);
+            assertNoRecordsToConsume();
+            return records;
+        }
+        finally {
+            for (String tableName : tableNames) {
+                TestHelper.dropTable(connection, tableName);
+            }
+        }
+    }
+
     private List<SourceRecord> execute(String tableName, String tableSpec, boolean includeInternalEvents, int numRecords, String[] statements)
             throws Exception {
         return execute(tableName, tableSpec, true, includeInternalEvents, numRecords, statements);
