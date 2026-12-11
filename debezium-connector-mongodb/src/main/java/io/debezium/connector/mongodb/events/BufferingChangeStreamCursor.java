@@ -26,6 +26,7 @@ import org.bson.BsonDocument;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.mongodb.MongoInterruptedException;
 import com.mongodb.ServerAddress;
 import com.mongodb.ServerCursor;
 import com.mongodb.client.ChangeStreamIterable;
@@ -58,10 +59,12 @@ public class BufferingChangeStreamCursor<TResult> implements MongoChangeStreamCu
     private static final Logger LOGGER = LoggerFactory.getLogger(BufferingChangeStreamCursor.class);
     public static final int THROTTLE_NO_MESSAGE_BEFORE_PAUSE = 5;
     public static final int FETCHER_SHUTDOWN_TIMEOUT = 30;
+    private static final Duration FETCHER_INTERRUPT_TIMEOUT = Duration.ofSeconds(5);
 
     private final EventFetcher<TResult> fetcher;
     private final ExecutorService executor;
     private final long maxSleepMillis;
+    private final Duration shutdownTimeout;
     private BsonDocument lastResumeToken = null;
 
     /**
@@ -388,8 +391,18 @@ public class BufferingChangeStreamCursor<TResult> implements MongoChangeStreamCu
                 Thread.currentThread().interrupt();
             }
             catch (Throwable e) {
-                error.set(e);
-                LOGGER.error("Fetcher thread has failed", e);
+                if (isClosed()) {
+                    // The cursor was closed while the fetcher was blocked in the driver, typically
+                    // interrupted by BufferingChangeStreamCursor#close(). This is a regular stop.
+                    LOGGER.debug("Fetcher thread stopped after being closed", e);
+                    if (e instanceof MongoInterruptedException) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                else {
+                    error.set(e);
+                    LOGGER.error("Fetcher thread has failed", e);
+                }
             }
             finally {
                 cursorRef.set(null);
@@ -515,7 +528,20 @@ public class BufferingChangeStreamCursor<TResult> implements MongoChangeStreamCu
      * @param throttleMaxSleep maximum duration of an individual wait for a buffered event
      */
     public BufferingChangeStreamCursor(EventFetcher<TResult> fetcher, ExecutorService executor, Duration throttleMaxSleep) {
+        this(fetcher, executor, throttleMaxSleep, Duration.ofSeconds(FETCHER_SHUTDOWN_TIMEOUT));
+    }
+
+    /**
+     * Creates new prefetching cursor
+     *
+     * @param fetcher MongoDB change event fetcher
+     * @param executor executor used to dispatch buffering thread
+     * @param throttleMaxSleep maximum duration of an individual wait for a buffered event
+     * @param shutdownTimeout how long {@link #close()} waits for the fetcher to stop before interrupting it
+     */
+    BufferingChangeStreamCursor(EventFetcher<TResult> fetcher, ExecutorService executor, Duration throttleMaxSleep, Duration shutdownTimeout) {
         this.fetcher = fetcher;
+        this.shutdownTimeout = shutdownTimeout;
         this.executor = executor;
         this.maxSleepMillis = throttleMaxSleep.toMillis();
         if (maxSleepMillis <= 1) {
@@ -655,9 +681,17 @@ public class BufferingChangeStreamCursor<TResult> implements MongoChangeStreamCu
         executor.shutdown();
         try {
             LOGGER.info("Awaiting fetcher thread termination");
-            executor.awaitTermination(FETCHER_SHUTDOWN_TIMEOUT, TimeUnit.SECONDS);
+            if (!executor.awaitTermination(shutdownTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                // The fetcher may be blocked in the driver (e.g. a long getMore) and never observes the closed state.
+                LOGGER.warn("Fetcher thread did not terminate within {}, interrupting it", Strings.duration(shutdownTimeout.toMillis()));
+                executor.shutdownNow();
+                if (!executor.awaitTermination(FETCHER_INTERRUPT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
+                    LOGGER.warn("Fetcher thread still running {} after being interrupted", Strings.duration(FETCHER_INTERRUPT_TIMEOUT.toMillis()));
+                }
+            }
         }
         catch (InterruptedException e) {
+            executor.shutdownNow();
             Thread.currentThread().interrupt();
             LOGGER.warn("Interrupted while waiting for fetcher thread shutdown");
         }
