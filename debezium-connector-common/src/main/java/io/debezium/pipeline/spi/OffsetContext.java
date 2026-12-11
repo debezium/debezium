@@ -118,4 +118,23 @@ public interface OffsetContext {
     default IncrementalSnapshotContext<?> getIncrementalSnapshotContext() {
         return null;
     };
+
+    /**
+     * The position in the source of the streaming change event this offset describes, which consumers use to recognize the
+     * events they already processed when the connector sends them again after a restart.
+     * <p>
+     * The position must stay the same when the connector reads the event again after a restart from any offset it stored
+     * earlier, and two events that the connector can send apart after a restart must have different positions. So it includes
+     * the values that the connector uses to resume after an event in the middle of a group of events that share a log position,
+     * such as a counter of the events of a transaction, and it leaves out the values that only tell where the connector resumes
+     * reading, which can differ when the same event is read again.
+     * <p>
+     * The value is opaque: consumers only compare it for equality. The source partition is added to it by the dispatcher.
+     *
+     * @return the position of the current streaming event, or empty if the connector cannot tell a position that stays the
+     *         same when the event is read again
+     */
+    default Optional<String> getEventPosition() {
+        return Optional.empty();
+    }
 }

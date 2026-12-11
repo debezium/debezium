@@ -333,6 +333,21 @@ Set one of the following options:
 
 
 
+[id="{context}-property-event-position-enabled"]
+xref:{context}-property-event-position-enabled[`event.position.enabled`]::
+
+Default value::: `false`
+
+Description:::
+Specifies whether {prodname} adds to each streaming change event the `__debezium.event.position` header, which identifies the event in the source and stays the same when the connector sends the event again after a restart.
+For more information, see xref:configuration/eos.adoc#event-positions[Event positions].
++
+The position of an event is made of the GTID of its transaction, when the server uses GTIDs, the binlog file and the position of the event in it, and the number of the row in the event.
+After a failover to another server, the same event has another position, so a consumer that relies on the positions writes it again.
+Events that a snapshot reads get no position, and neither do the events of a binary log that does not report the position of its events, such as the InnoDB-based binary log of MariaDB.
+
+
+
 [id="{context}-property-event-processing-failure-handling-mode"]
 xref:{context}-property-event-processing-failure-handling-mode[`event.processing.failure.handling.mode`]::
 

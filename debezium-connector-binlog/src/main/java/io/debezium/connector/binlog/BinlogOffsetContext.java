@@ -8,6 +8,7 @@ package io.debezium.connector.binlog;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import org.apache.kafka.connect.data.Schema;
@@ -79,6 +80,27 @@ public class BinlogOffsetContext<T extends BinlogSourceInfo> extends CommonOffse
     @Override
     public Schema getSourceInfoSchema() {
         return sourceInfoSchema;
+    }
+
+    /**
+     * The position of the event in the binary log file and the number of the row in the event, which never change for an
+     * event of a server's binary log, and the GTID of its transaction when the server uses GTIDs. The values that tell where
+     * the connector resumes, the position of the transaction and the events and rows to skip in it, are left out.
+     * <p>
+     * After a failover to another server, the same event has another position, so the connector sends it again as another
+     * event; the GTID keeps an event of the new server from having the position of another event of the former one.
+     * <p>
+     * The InnoDB-based binary log of MariaDB 12.3 and later reports the position of every event as 0, so the events of a
+     * transaction can't be told apart: there is no position then.
+     */
+    @Override
+    public Optional<String> getEventPosition() {
+        if (sourceInfo.isSnapshot() || sourceInfo.binlogFilename() == null || sourceInfo.binlogPosition() <= 0) {
+            return Optional.empty();
+        }
+        final String gtid = sourceInfo.getCurrentGtid();
+        return Optional.of("binlog1:" + (gtid == null ? "" : "gtid=" + gtid + ";") + "file=" + sourceInfo.binlogFilename()
+                + ";pos=" + sourceInfo.binlogPosition() + ";row=" + sourceInfo.getCurrentRowNumber());
     }
 
     @Override
