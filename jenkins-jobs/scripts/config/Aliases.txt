@@ -37,6 +37,7 @@ antonio0,Antonio Marino
 aqhil07,Mohammad Akhil
 archiedx,Archie David
 ARepin,Anton Repin
+arkhipovantony-java,Anton Arkhipov
 arosenber,Aaron Rosenberg
 ArtDu,Artyom Dubinin
 ArthurLR,Arthur Le Ray
