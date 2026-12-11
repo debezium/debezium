@@ -5,6 +5,7 @@
  */
 package io.debezium.connector.oracle.logminer.buffered;
 
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
@@ -84,8 +85,17 @@ public final class PartialRollbackFilter implements IntPredicate {
     // How far the rollback rows of a multi-row insert have reverted its rows
     private final MultiRowInsertCursor multiRowInsert = new MultiRowInsertCursor();
 
+    // The runs of rollback rows resolved so far, which a walk steps back over at once
+    private final RollbackRuns runs = new RollbackRuns();
+
+    // The event that the walk of the rollback row being resolved found before its run of rollback rows
+    private int beforeRun;
+
     // The rollback rows resolved by a walk rather than by the cursor
     private int walks;
+
+    // The events that the walks looked at while stepping back to the change of a rollback row
+    private int steps;
 
     private PartialRollbackFilter(String transactionId, OracleEventFormat metadata, IntFunction<LogMinerEvent> eventLoader) {
         this.transactionId = transactionId;
@@ -343,6 +353,14 @@ public final class PartialRollbackFilter implements IntPredicate {
     }
 
     /**
+     * @return the number of events that the walks looked at while stepping back to the change of a rollback row
+     */
+    @VisibleForTesting
+    int steps() {
+        return steps;
+    }
+
+    /**
      * Marks the events that the rollback row at {@code markerId} undoes, from the matched change up to, and
      * excluding, the first rollback row of the run that ends at it.
      */
@@ -355,10 +373,13 @@ public final class PartialRollbackFilter implements IntPredicate {
         rolledBackEntry = NONE;
         lobStartEntry = NONE;
         lobStmt = false;
+        beforeRun = NONE;
 
         final int row = multiRowInsert.next(markerId);
         if (row != NONE) {
             skipped.set(row);
+            // The rollback row directly follows the one that reverted the row before, so it joins its run
+            runs.extendTo(multiRowInsert.rollback, markerId);
             multiRowInsert.moveTo(row, markerId);
             return;
         }
@@ -368,6 +389,9 @@ public final class PartialRollbackFilter implements IntPredicate {
         if (findChangeOfRow() && extendOverStatement()) {
             skipRolledBackStatement();
         }
+
+        // The walk stepped back over every rollback row between the first of the run and this one
+        runs.push(end, markerId, beforeRun == NONE ? end - 1 : beforeRun);
     }
 
     /**
@@ -381,12 +405,25 @@ public final class PartialRollbackFilter implements IntPredicate {
             final int entry = cursor;
             cursor = previousLive(cursor);
 
+            steps++;
             final EventType eventType = tx.eventType(entry);
             if (tx.isRollback(entry)) {
-                end = entry;
+                if (runs.endsAt(entry)) {
+                    // The rollback rows of a resolved run are stepped over at once, a walk per rollback row over
+                    // all the rollback rows before it would make a run of n rollback rows quadratic
+                    end = runs.start();
+                    cursor = skipped.previousClearBit(runs.before());
+                    runs.pop();
+                }
+                else {
+                    runs.clear();
+                    end = entry;
+                }
                 continue;
             }
-            else if (isOtherTable(entry)) {
+            beforeRun = entry;
+
+            if (isOtherTable(entry)) {
                 logCannotApplyRollbackToSavepointWarning("TABLE_NAME", tx.tableId(entry));
                 return false;
             }
@@ -654,6 +691,82 @@ public final class PartialRollbackFilter implements IntPredicate {
             marker = eventLoader.apply(rollbackEvent);
         }
         return marker;
+    }
+
+    /**
+     * The runs of rollback rows that have been resolved, in the order of their positions.
+     * <p>
+     * A run is a sequence of rollback rows with no live event between them. The walk of a rollback row first steps back
+     * over the rollback rows before it, which are a run that the walks of those rows have already stepped over. Each
+     * run keeps the position of its first rollback row, where the events that its rows undo end, and the position of
+     * the event that was found before it, so the next walk steps over the whole run at once.
+     * <p>
+     * The events between two runs can all be undone later, which leaves the two as one run. The events a walk marks
+     * always end at the run of its rollback row, so only the last two runs can become one, and the walk that steps over
+     * the last run then reaches the last rollback row of the one before it.
+     */
+    private final class RollbackRuns {
+
+        private int[] starts = new int[8];
+        private int[] ends = new int[8];
+        private int[] befores = new int[8];
+        private int size;
+
+        /**
+         * @param position the position of a rollback row
+         * @return whether the last run ends at the rollback row and its first rollback row is still live
+         */
+        boolean endsAt(int position) {
+            return size > 0 && ends[size - 1] == position && !skipped.get(starts[size - 1]);
+        }
+
+        /**
+         * @return the position of the first rollback row of the last run
+         */
+        int start() {
+            return starts[size - 1];
+        }
+
+        /**
+         * @return a position at or after the nearest live event before the last run, with only skipped events and
+         *         the run's own rollback rows between them
+         */
+        int before() {
+            return befores[size - 1];
+        }
+
+        void pop() {
+            size--;
+        }
+
+        void clear() {
+            size = 0;
+        }
+
+        void push(int start, int end, int before) {
+            if (size == starts.length) {
+                starts = Arrays.copyOf(starts, size * 2);
+                ends = Arrays.copyOf(ends, size * 2);
+                befores = Arrays.copyOf(befores, size * 2);
+            }
+            starts[size] = start;
+            ends[size] = end;
+            befores[size] = before;
+            size++;
+        }
+
+        /**
+         * Adds a rollback row to the last run if it ends at the rollback row directly before it, or starts a new run.
+         */
+        void extendTo(int previousRollback, int rollback) {
+            if (endsAt(previousRollback)) {
+                ends[size - 1] = rollback;
+            }
+            else {
+                clear();
+                push(rollback, rollback, rollback - 1);
+            }
+        }
     }
 
     /**
