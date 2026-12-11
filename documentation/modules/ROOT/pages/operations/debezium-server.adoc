@@ -481,20 +481,20 @@ ifdef::community[]
 |
 |(Optional)  If using Redis to store offsets, define the hash key in redis. If the `redis.key` configuration is not supplied, and the default value is `metadata:debezium:offsets`
 
-|[[debezium-source-offset-redis-wait-enabled]]<<redis-wait-enabled, `debezium.source.offset.storage.redis.wait.enabled`>>
+|[[debezium-source-offset-redis-wait-enabled]]<<debezium-source-offset-redis-wait-enabled, `debezium.source.offset.storage.redis.wait.enabled`>>
 |`false`
 |If using Redis to store offsets, enables wait for replica. In case Redis is configured with a replica shard, this allows to verify that the data has been written to the replica.
 For more information see Redis https://redis.io/commands/wait/[WAIT] command.
 
-|[[debezium-source-offset-redis-wait-timeout-ms]]<<redis-wait-timeout-ms, `debezium.source.offset.storage.redis.wait.timeout.ms`>>
+|[[debezium-source-offset-redis-wait-timeout-ms]]<<debezium-source-offset-redis-wait-timeout-ms, `debezium.source.offset.storage.redis.wait.timeout.ms`>>
 |`1000`
 |If using Redis to store offsets, defines the timeout in milliseconds when waiting for replica. Must have a positive value.
 
-|[[debezium-source-offset-redis-wait-retry-enabled]]<<redis-wait-retry-enabled, `debezium.source.offset.storage.redis.wait.retry.enabled`>>
+|[[debezium-source-offset-redis-wait-retry-enabled]]<<debezium-source-offset-redis-wait-retry-enabled, `debezium.source.offset.storage.redis.wait.retry.enabled`>>
 |`false`
 |If using Redis to store offsets, enables retry on wait for replica failure.
 
-|[[debezium-source-offset-redis-wait-retry-delay]]<<redis-wait-retry-delay, `debezium.source.offset.storage.redis.wait.retry.delay.ms`>>
+|[[debezium-source-offset-redis-wait-retry-delay]]<<debezium-source-offset-redis-wait-retry-delay, `debezium.source.offset.storage.redis.wait.retry.delay.ms`>>
 |`1000`
 |If using Redis to store offsets, defines the delay of retry on wait for replica failure.
 
@@ -591,20 +591,20 @@ ifdef::community[]
 |
 |Socket timeout of Redis client if using `RedisSchemaHistory`. Default: 2000 (ms)
 
-|[[debezium-source-database-history-redis-wait-enabled]]<<redis-wait-enabled, `debezium.source.schema.history.internal.redis.wait.enabled`>>
+|[[debezium-source-database-history-redis-wait-enabled]]<<debezium-source-database-history-redis-wait-enabled, `debezium.source.schema.history.internal.redis.wait.enabled`>>
 |`false`
 |If using Redis to store schema history, enables wait for replica. In case Redis is configured with a replica shard, this allows to verify that the data has been written to the replica.
 For more information see Redis https://redis.io/commands/wait/[WAIT] command.
 
-|[[debezium-source-database-history-redis-wait-timeout-ms]]<<redis-wait-timeout-ms, `debezium.source.schema.history.internal.redis.wait.timeout.ms`>>
+|[[debezium-source-database-history-redis-wait-timeout-ms]]<<debezium-source-database-history-redis-wait-timeout-ms, `debezium.source.schema.history.internal.redis.wait.timeout.ms`>>
 |`1000`
 |If using Redis to store schema history, defines the timeout in milliseconds when waiting for replica. Must have a positive value.
 
-|[[debezium-source-database-history-redis-wait-retry-enabled]]<<redis-wait-retry-enabled, `debezium.source.schema.history.internal.redis.wait.retry.enabled`>>
+|[[debezium-source-database-history-redis-wait-retry-enabled]]<<debezium-source-database-history-redis-wait-retry-enabled, `debezium.source.schema.history.internal.redis.wait.retry.enabled`>>
 |`false`
 |If using Redis to store schema history, enables retry on wait for replica failure.
 
-|[[debezium-source-database-history-redis-wait-retry-delay]]<<redis-wait-retry-delay, `debezium.source.schema.history.internal.redis.wait.retry.delay.ms`>>
+|[[debezium-source-database-history-redis-wait-retry-delay]]<<debezium-source-database-history-redis-wait-retry-delay, `debezium.source.schema.history.internal.redis.wait.retry.delay.ms`>>
 |`1000`
 |If using Redis to store schema history, defines the delay of retry on wait for replica failure.
 
@@ -1259,7 +1259,7 @@ This feature can be disabled.
 |Tables without primary key sends messages with `null` key.
 This is not supported by Pub/Sub so a surrogate key must be used.
 
-|[[batch-delay-threshold-ms]]<<pubsub-null-key, `debezium.sink.pubsub.batch.delay.threshold.ms`>>
+|[[batch-delay-threshold-ms]]<<batch-delay-threshold-ms, `debezium.sink.pubsub.batch.delay.threshold.ms`>>
 |`100`
 |The maximum amount of time to wait to reach element count or request bytes threshold before publishing outstanding messages to Pub/Sub.
 
@@ -1304,7 +1304,7 @@ i.e. after this value is reached, the wait time will not increase further by the
 |`10000`
 |Controls the timeout for the initial Remote Procedure Call
 
-|[[retry-rpc-timeout-multiplier]]<<retry-initial-rpc-timeout-ms, `debezium.sink.pubsub.retry.rpc.timeout.multiplier`>>
+|[[retry-rpc-timeout-multiplier]]<<retry-rpc-timeout-multiplier, `debezium.sink.pubsub.retry.rpc.timeout.multiplier`>>
 |`2.0`
 |The previous RPC timeout is multiplied by this multipler to come up with the next RPC timeout value, until the max is reached
 
@@ -2200,11 +2200,11 @@ When the alternative implementations are not available then the default ones are
 |CDI classifier
 |Description
 
-|[[jetstream_connection]]<<streaming_connection, `io.nats.client.JetStream`>>
+|[[jetstream_connection]]<<jetstream_connection, `io.nats.client.JetStream`>>
 |`@CustomConsumerBuilder`
 |Custom configured instance of a `JetStream` used to publish messages to target subjects.
 
-|[[jetstream-ext-stream-name-mapper]]<<nats-streaming-ext-stream-name-mapper, `io.debezium.server.StreamNameMapper`>>
+|[[jetstream-ext-stream-name-mapper]]<<jetstream-ext-stream-name-mapper, `io.debezium.server.StreamNameMapper`>>
 |
 |Custom implementation maps the planned destination (topic) name into a physical NATS JetStream subject name.
 By default the same name is used.
