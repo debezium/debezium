@@ -168,6 +168,14 @@ public final class OracleEventFormat implements EventFormat<LogMinerRedoEvent> {
         return rowIdHigh[first] == rowIdHigh[second] && rowIdLow[first] == rowIdLow[second];
     }
 
+    /**
+     * @return a hash of the event's row id, equal for the events that {@link #sameRowId} holds for
+     */
+    public int rowIdHash(int id) {
+        final long hash = (rowIdHigh[id] ^ Long.rotateLeft(rowIdLow[id], 32)) * 0x9E3779B97F4A7C15L;
+        return (int) (hash >>> 32);
+    }
+
     public boolean hasEmptyRowId(int id) {
         return rowIdHigh[id] == RowIdCodec.EMPTY_ROW_ID.high() && rowIdLow[id] == RowIdCodec.EMPTY_ROW_ID.low();
     }
@@ -188,6 +196,13 @@ public final class OracleEventFormat implements EventFormat<LogMinerRedoEvent> {
             return Objects.equals(rsId(first), rsId(second));
         }
         return rsIdBlockSequence[first] == rsIdBlockSequence[second] && rsIdOffset[first] == rsIdOffset[second];
+    }
+
+    /**
+     * @return whether the event has an RS_ID, without decoding it
+     */
+    public boolean hasRsId(int id) {
+        return rsIdBlockSequence[id] != NULL_RS_ID;
     }
 
     public String rsId(int id) {
