@@ -15,6 +15,7 @@ import java.util.OptionalLong;
 
 import org.junit.jupiter.api.Test;
 
+import io.debezium.doc.FixFor;
 import io.debezium.relational.TableId;
 
 public class SignalBasedIncrementalSnapshotContextTest {
@@ -97,6 +98,35 @@ public class SignalBasedIncrementalSnapshotContextTest {
         assertThat(restored.getDataCollections())
                 .extracting(dataCollection -> dataCollection.getId().identifier())
                 .containsExactly("public.a", "public.b");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3279")
+    public void shouldKeepThePositionWhenTheConnectorStopsAgainBeforeTheSnapshotEmitsARow() {
+        final SignalBasedIncrementalSnapshotContext<TableId> context = new SignalBasedIncrementalSnapshotContext<>();
+        context.addDataCollectionNamesToSnapshot("signal-1", List.of("public.a"), List.of(), "");
+        context.maximumKey(new Object[]{ 100 });
+        context.sendEvent(new Object[]{ 40 });
+
+        final IncrementalSnapshotContext<TableId> restarted = SignalBasedIncrementalSnapshotContext.load(context.store(new HashMap<>()));
+        assertThat(restarted.chunkEndPosititon()).containsExactly(40);
+
+        final IncrementalSnapshotContext<TableId> restartedAgain = SignalBasedIncrementalSnapshotContext.load(restarted.store(new HashMap<>()));
+        assertThat(restartedAgain.chunkEndPosititon()).containsExactly(40);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3279")
+    public void shouldKeepPositionOnRevertChunkBeforeFirstRowAfterRestart() {
+        final SignalBasedIncrementalSnapshotContext<TableId> context = new SignalBasedIncrementalSnapshotContext<>();
+        context.addDataCollectionNamesToSnapshot("signal-1", List.of("public.a"), List.of(), "");
+        context.sendEvent(new Object[]{ 40 });
+
+        final IncrementalSnapshotContext<TableId> restarted = SignalBasedIncrementalSnapshotContext
+                .load(context.store(new HashMap<>()));
+        restarted.revertChunk();
+
+        assertThat(restarted.chunkEndPosititon()).containsExactly(40);
     }
 
     @Test
