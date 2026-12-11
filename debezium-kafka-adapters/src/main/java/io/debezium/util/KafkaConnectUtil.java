@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.Config;
 import org.apache.kafka.connect.runtime.AbstractHerder;
 import org.apache.kafka.connect.runtime.rest.entities.ConfigInfo;
@@ -30,6 +31,7 @@ import io.debezium.storage.kafka.KafkaConnectStorageAdapter;
  *
  * @author Debezium Authors
  */
+@SuppressKafkaInternalApiUsage("AbstractHerder can be inlined, ConfigValue.errorMessages is public")
 public class KafkaConnectUtil {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(KafkaConnectUtil.class);

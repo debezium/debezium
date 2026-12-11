@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.runtime.standalone.StandaloneConfig;
 import org.apache.kafka.connect.storage.FileOffsetBackingStore;
 import org.apache.kafka.connect.util.Callback;
@@ -250,6 +251,7 @@ public class DebeziumEngineIT {
 
     private static final AtomicInteger offsetStoreSetCalls = new AtomicInteger();
 
+    @SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
     public static class TestOffsetStore extends FileOffsetBackingStore {
 
         public TestOffsetStore() {

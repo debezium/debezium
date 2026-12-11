@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.TimeZone;
 import java.util.regex.Pattern;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.components.Versioned;
 import org.apache.kafka.connect.connector.ConnectRecord;
@@ -54,6 +55,7 @@ import io.debezium.time.ZonedTimestamp;
  *
  */
 
+@SuppressKafkaInternalApiUsage("Requirements can be inlined")
 public class TimezoneConverter<R extends ConnectRecord<R>> implements Transformation<R>, Versioned, ConfigDescriptor {
     private static final Logger LOGGER = LoggerFactory.getLogger(TimezoneConverter.class);
 

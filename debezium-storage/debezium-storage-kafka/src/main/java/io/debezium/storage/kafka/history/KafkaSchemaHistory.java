@@ -41,6 +41,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef.Importance;
 import org.apache.kafka.common.config.ConfigDef.Type;
 import org.apache.kafka.common.config.ConfigDef.Width;
@@ -86,6 +87,7 @@ import io.debezium.util.Threads;
  * @author Randall Hauch
  */
 @NotThreadSafe
+@SuppressKafkaInternalApiUsage("OffsetResetStrategy can be inlined")
 public class KafkaSchemaHistory extends AbstractSchemaHistory {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(KafkaSchemaHistory.class);

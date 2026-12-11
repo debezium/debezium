@@ -23,6 +23,7 @@ import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.connect.data.SchemaAndValue;
 import org.apache.kafka.connect.json.JsonConverter;
@@ -47,6 +48,7 @@ import io.debezium.testing.testcontainers.ConnectorConfiguration;
  *
  * @author Chris Cranford
  */
+@SuppressKafkaInternalApiUsage("JsonConverter cannot be inlined, remove once public")
 public abstract class AbstractJdbcSinkIT extends AbstractBaseJdbcSinkTest {
 
     protected static final Logger LOGGER = LoggerFactory.getLogger(AbstractJdbcSinkIT.class);

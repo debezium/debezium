@@ -10,6 +10,7 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.concurrent.Future;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.runtime.WorkerConfig;
 import org.apache.kafka.connect.storage.Converter;
 
@@ -26,6 +27,7 @@ import io.debezium.spi.storage.OffsetStore;
  *
  * @author Debezium Authors
  */
+@SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
 public class KafkaConnectOffsetStoreAdapter implements OffsetStore, KafkaConnectStorageAdapter.OffsetBackingStore {
 
     private final org.apache.kafka.connect.storage.OffsetBackingStore delegate;

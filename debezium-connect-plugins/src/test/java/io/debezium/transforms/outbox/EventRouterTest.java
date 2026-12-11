@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
@@ -39,6 +40,7 @@ import io.debezium.time.Timestamp;
  *
  * @author Renato mefi (gh@mefi.in)
  */
+@SuppressKafkaInternalApiUsage("Requirements can be inlined")
 public class EventRouterTest {
 
     @Test
