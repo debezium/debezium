@@ -140,6 +140,8 @@ public final class PartialRollbackFilter implements IntPredicate {
             }
         }
 
+        // The filter is kept while the events are dispatched, and from here on it only reads the marked positions
+        filter.runs.release();
         filter.multiRowInsertRows.release();
         return filter;
     }
@@ -764,6 +766,13 @@ public final class PartialRollbackFilter implements IntPredicate {
 
         void clear() {
             size = 0;
+        }
+
+        void release() {
+            size = 0;
+            starts = null;
+            ends = null;
+            befores = null;
         }
 
         void push(int start, int end, int before) {
