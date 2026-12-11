@@ -923,6 +923,24 @@ The following table maps {prodname} logical types to dialect-specific column typ
 |`blob`
 |`varbinary(n)`
 
+|io.debezium.data.BitArray
+|n/a
+|n/a
+|`bit varying(n)`
+
+`bit(n)`^1^
+|n/a
+|n/a
+
+|io.debezium.data.BitString
+|n/a
+|n/a
+|`bit varying(n)`
+
+`bit(n)`^1^
+|n/a
+|n/a
+
 |io.debezium.data.Enum
 |n/a
 |`enum`

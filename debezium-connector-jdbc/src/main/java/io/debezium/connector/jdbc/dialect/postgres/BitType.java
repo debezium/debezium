@@ -15,6 +15,8 @@ import org.apache.kafka.connect.data.Schema;
 import io.debezium.connector.jdbc.type.AbstractType;
 import io.debezium.connector.jdbc.type.JdbcType;
 import io.debezium.connector.jdbc.util.ByteArrayUtils;
+import io.debezium.data.BitArray;
+import io.debezium.data.BitString;
 import io.debezium.data.Bits;
 import io.debezium.sink.column.ColumnDescriptor;
 import io.debezium.sink.valuebinding.ValueBindDescriptor;
@@ -30,7 +32,7 @@ class BitType extends AbstractType {
 
     @Override
     public String[] getRegistrationKeys() {
-        return new String[]{ Bits.LOGICAL_NAME, "BIT", "VARBIT" };
+        return new String[]{ Bits.LOGICAL_NAME, BitString.LOGICAL_NAME, BitArray.LOGICAL_NAME, "BIT", "VARBIT" };
     }
 
     @Override
@@ -70,6 +72,11 @@ class BitType extends AbstractType {
             return String.format("bit varying(%d)", bitSize);
         }
 
+        if (!Bits.LOGICAL_NAME.equals(schema.name()) && !"BIT".equals(columnType.orElse(null))) {
+            // BitString and BitArray keep the actual length, which bit(n) rejects when it is shorter than n
+            return String.format("bit varying(%d)", bitSize);
+        }
+
         return String.format("bit(%d)", bitSize);
     }
 
@@ -82,6 +89,17 @@ class BitType extends AbstractType {
 
         if (isBitOne(schema) && (value instanceof Boolean)) {
             return List.of(new ValueBindDescriptor(index, ((boolean) value) ? '1' : '0'));
+        }
+
+        if (BitString.LOGICAL_NAME.equals(schema.name())) {
+            return List.of(new ValueBindDescriptor(index, value));
+        }
+
+        if (BitArray.LOGICAL_NAME.equals(schema.name())) {
+            final List<?> bits = (List<?>) value;
+            final StringBuilder builder = new StringBuilder(bits.size());
+            bits.forEach(bit -> builder.append(Boolean.TRUE.equals(bit) ? '1' : '0'));
+            return List.of(new ValueBindDescriptor(index, builder.toString()));
         }
 
         final int length = Integer.parseInt(schema.parameters().get(Bits.LENGTH_FIELD));
