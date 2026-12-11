@@ -151,7 +151,8 @@ public final class TimestampUtils {
     }
 
     private static boolean hasEra(String value) {
-        return value.endsWith(" AD") || value.endsWith(" BC");
+        final String upperCaseValue = value.toUpperCase(Locale.ENGLISH);
+        return upperCaseValue.endsWith(" AD") || upperCaseValue.endsWith(" BC");
     }
 
     private TimestampUtils() {

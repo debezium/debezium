@@ -41,6 +41,16 @@ public class TimestampUtilsTest {
     }
 
     @Test
+    public void shouldParseEraSuffixCaseInsensitively() {
+        assertThat(TimestampUtils.convertTimestampStringNoZoneToLocalDateTime(
+                "TO_TIMESTAMP('2024-01-01 00:00:00.000000000 ad')"))
+                .isEqualTo(LocalDateTime.of(2024, 1, 1, 0, 0));
+        assertThat(TimestampUtils.convertTimestampStringNoZoneToLocalDateTime(
+                "TO_TIMESTAMP('0001-01-01 00:00:00.000000000 bc')"))
+                .isEqualTo(LocalDateTime.of(0, 1, 1, 0, 0));
+    }
+
+    @Test
     public void shouldKeepExistingTimestampFunctionWithExplicitFormat() {
         String value = "TO_TIMESTAMP('2018-03-27 12:34:56.125456789', 'YYYY-MM-DD HH24:MI:SS.FF9')";
         assertThat(TimestampUtils.toSqlCompliantFunctionCall(value)).isEqualTo(value);

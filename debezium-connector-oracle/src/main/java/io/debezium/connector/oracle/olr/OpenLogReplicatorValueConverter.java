@@ -8,6 +8,7 @@ package io.debezium.connector.oracle.olr;
 import java.math.BigInteger;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -83,6 +84,14 @@ public class OpenLogReplicatorValueConverter extends OracleValueConverters {
             value = convertTimestampValue(column, value);
         }
         return super.convertTimestampToEpochNanos(column, fieldDefn, value);
+    }
+
+    @Override
+    protected Object convertTimestampToString(Column column, Field fieldDefn, Object value) {
+        if (value instanceof Number) {
+            value = convertEpochNanosToLocalDateTime((Number) value);
+        }
+        return super.convertTimestampToString(column, fieldDefn, value);
     }
 
     @Override
@@ -168,6 +177,22 @@ public class OpenLogReplicatorValueConverter extends OracleValueConverters {
             value = Instant.ofEpochSecond(0, ((Number) value).longValue());
         }
         return value;
+    }
+
+    private LocalDateTime convertEpochNanosToLocalDateTime(Number value) {
+        final BigInteger epochNanos = value instanceof BigInteger
+                ? (BigInteger) value
+                : BigInteger.valueOf(value.longValue());
+        final BigInteger[] secondsAndNanos = epochNanos.divideAndRemainder(BigInteger.valueOf(1_000_000_000L));
+        BigInteger epochSecond = secondsAndNanos[0];
+        BigInteger nanoAdjustment = secondsAndNanos[1];
+        if (nanoAdjustment.signum() < 0) {
+            epochSecond = epochSecond.subtract(BigInteger.ONE);
+            nanoAdjustment = nanoAdjustment.add(BigInteger.valueOf(1_000_000_000L));
+        }
+        return LocalDateTime.ofInstant(
+                Instant.ofEpochSecond(epochSecond.longValueExact(), nanoAdjustment.longValueExact()),
+                ZoneOffset.UTC);
     }
 
     private ZoneId getZoneIdFromTimeZone(String timeZone) {
