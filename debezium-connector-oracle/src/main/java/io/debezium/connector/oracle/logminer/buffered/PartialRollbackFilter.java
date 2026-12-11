@@ -7,8 +7,6 @@ package io.debezium.connector.oracle.logminer.buffered;
 
 import java.util.Arrays;
 import java.util.BitSet;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
 
@@ -18,7 +16,6 @@ import org.slf4j.LoggerFactory;
 import io.debezium.annotation.VisibleForTesting;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
-import io.debezium.connector.oracle.logminer.events.RowIdCodec;
 import io.debezium.util.Loggings;
 
 /**
@@ -507,7 +504,7 @@ public final class PartialRollbackFilter implements IntPredicate {
      * @return the position of the reverted row, or {@link #NONE} if it is not a row of the statement
      */
     private int findRowOfMultiRowInsert(int last) {
-        if (tx.rsId(last) == null) {
+        if (!tx.hasRsId(last)) {
             return NONE;
         }
 
@@ -804,12 +801,19 @@ public final class PartialRollbackFilter implements IntPredicate {
      * not collected is then not a row of the statement. A collected row can have been marked since, and so can the
      * last row of the statement, which leaves a row before it as the last one; a row that is no longer one a search
      * would look at is {@link #STALE}, and the rows are collected again.
+     * <p>
+     * The rows are kept as a hash table of their positions alone, since the row ids are read from the fields of the
+     * transaction's events. A row id is found by probing from the slot of its hash to the first empty one.
      */
     private final class MultiRowInsertRows {
 
         static final int STALE = -2;
 
-        private Map<RowIdCodec.Packed, Integer> rows;
+        private static final int INITIAL_CAPACITY = 16;
+
+        // The positions of the rows, NONE in an empty slot; the length is a power of two and at least twice the rows
+        private int[] slots;
+        private int count;
         // The last row of the statement when its rows were collected, and the event that ended the collection
         private int last = NONE;
         private int stop = NONE;
@@ -821,10 +825,10 @@ public final class PartialRollbackFilter implements IntPredicate {
          * @return whether the collected rows are the ones a search from that row would look at
          */
         boolean covers(int last) {
-            if (rows == null || last > this.last || (stop != NONE && skipped.get(stop)) || !tx.sameTable(this.last, rollbackEvent)) {
+            if (slots == null || last > this.last || (stop != NONE && skipped.get(stop)) || !tx.sameTable(this.last, rollbackEvent)) {
                 return false;
             }
-            return last == this.last || Integer.valueOf(last).equals(rows.get(tx.rowId(last)));
+            return last == this.last || slots[slotOf(last)] == last;
         }
 
         /**
@@ -844,8 +848,8 @@ public final class PartialRollbackFilter implements IntPredicate {
          *         statement, or {@link #STALE} if the rows have to be collected again
          */
         int find(int last) {
-            final Integer row = rows.get(tx.rowId(rollbackEvent));
-            if (row == null) {
+            final int row = slots[slotOf(rollbackEvent)];
+            if (row == NONE) {
                 return NONE;
             }
             // A row id that is collected twice is kept for the row nearest to the rollback row, as a search finds it
@@ -853,19 +857,53 @@ public final class PartialRollbackFilter implements IntPredicate {
         }
 
         void collect(int last) {
-            rows = new HashMap<>();
+            slots = new int[INITIAL_CAPACITY];
+            Arrays.fill(slots, NONE);
+            count = 0;
             this.last = last;
             int entry = previousLive(last);
             while (entry >= 0 && isRowOfMultiRowInsert(entry, last)) {
                 steps++;
-                rows.putIfAbsent(tx.rowId(entry), entry);
+                add(entry);
                 entry = previousLive(entry);
             }
             stop = entry;
         }
 
         void release() {
-            rows = null;
+            slots = null;
+        }
+
+        private void add(int row) {
+            final int slot = slotOf(row);
+            if (slots[slot] != NONE) {
+                // The row id of a row nearer to the rollback row
+                return;
+            }
+            slots[slot] = row;
+            if (++count * 2 > slots.length) {
+                final int[] rows = slots;
+                slots = new int[rows.length * 2];
+                Arrays.fill(slots, NONE);
+                for (int collected : rows) {
+                    if (collected != NONE) {
+                        slots[slotOf(collected)] = collected;
+                    }
+                }
+            }
+        }
+
+        /**
+         * @param id the position of an event
+         * @return the slot that holds the row with the row id of the event, or the empty slot where it would be
+         */
+        private int slotOf(int id) {
+            final int mask = slots.length - 1;
+            int slot = tx.rowIdHash(id) & mask;
+            while (slots[slot] != NONE && !tx.sameRowId(slots[slot], id)) {
+                slot = (slot + 1) & mask;
+            }
+            return slot;
         }
     }
 
