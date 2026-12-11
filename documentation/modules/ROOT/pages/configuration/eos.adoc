@@ -86,3 +86,20 @@ exactly.once.support=required
 
 An additional setting, `transaction.boundary`, must be set to `poll` for all {prodname} source connectors.
 However, since `poll` is the default value, this setting does not need to be explicitly included in the configuration unless being overridden.
+
+[[event-positions]]
+== Event positions
+
+Outside of Kafka Connect, a consumer that writes the change events to a system of its own can avoid writing an event twice when it recognizes the events that the connector sends again after a crash.
+For that, a connector that supports it can tell the position of each streaming change event in the source.
+
+When the `event.position.enabled` connector property is `true`, the connector adds to each streaming change event the `__debezium.event.position` header.
+The header holds a string that identifies the event in the source and stays the same when the connector sends the event again after a restart.
+Two events that the connector can send apart after a restart have different positions.
+
+* The value is opaque. Compare it only for equality, and do not parse it: its format can change in a later {prodname} release, which then makes a consumer take the events it already processed for new ones, but never the other way round.
+* Events that a snapshot reads get no position, because a snapshot can read the rows again in another order or with other values.
+* A transformation that removes headers, or that builds a new record without them, also removes the position.
+* The `event.position.enabled` property is `false` by default, so the events of connectors that do not set it keep their headers unchanged.
+
+With the {prodname} engine, `ChangeEvent#eventPosition()` returns the position of an event, and `io.debezium.embedded.EventPositions.of(record)` returns the position of a `SourceRecord`.
