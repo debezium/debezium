@@ -466,62 +466,62 @@ The following configuration properties are _required_ unless a default value is 
 |Default
 |Description
 
-|`name`
+|[[engine-property-name]]<<engine-property-name, `+name+`>>
 |
 |Unique name for the connector instance.
 
-|`connector.class`
+|[[engine-property-connector-class]]<<engine-property-connector-class, `+connector.class+`>>
 |
 |The name of the Java class for the connector, e.g  `<...>.MySqlConnector` for the MySQL connector.
 
-|`offset.storage`
+|[[engine-property-offset-storage]]<<engine-property-offset-storage, `+offset.storage+`>>
 |`<...>.FileOffsetBackingStore`
 |The name of the Java class that is responsible for persistence of connector offsets.
 It must implement `<...>.OffsetBackingStore` interface.
 
-|`offset.storage.file.filename`
+|[[engine-property-offset-storage-file-filename]]<<engine-property-offset-storage-file-filename, `+offset.storage.file.filename+`>>
 |`""`
 |Path to file where offsets are to be stored.
 Required when `offset.storage` is set to the `<...>.FileOffsetBackingStore`.
 
-|`offset.storage.topic`
+|[[engine-property-offset-storage-topic]]<<engine-property-offset-storage-topic, `+offset.storage.topic+`>>
 |`""`
 |The name of the Kafka topic where offsets are to be stored.
 Required when `offset.storage` is set to the `<...>.KafkaOffsetBackingStore`.
 
-|`offset.storage.partitions`
+|[[engine-property-offset-storage-partitions]]<<engine-property-offset-storage-partitions, `+offset.storage.partitions+`>>
 |`""`
 |The number of partitions used when creating the offset storage topic.
 Required when `offset.storage` is set to the `<...>.KafkaOffsetBackingStore`.
 
-|`offset.storage.replication.factor`
+|[[engine-property-offset-storage-replication-factor]]<<engine-property-offset-storage-replication-factor, `+offset.storage.replication.factor+`>>
 |`""`
 |Replication factor used when creating the offset storage topic.
 Required when `offset.storage` is set to the `<...>.KafkaOffsetBackingStore`.
 
-|`offset.commit.policy`
+|[[engine-property-offset-commit-policy]]<<engine-property-offset-commit-policy, `+offset.commit.policy+`>>
 |`<...>.PeriodicCommitOffsetPolicy`
 |The name of the Java class of the commit policy.
 It defines when offsets commit has to be triggered based on the number of events processed and the time elapsed since the last commit. This class must implement the interface `<...>.OffsetCommitPolicy`.
 The default is a periodic commity policy based upon time intervals.
 
-|`offset.flush.interval.ms`
+|[[engine-property-offset-flush-interval-ms]]<<engine-property-offset-flush-interval-ms, `+offset.flush.interval.ms+`>>
 |`60000`
 |Interval at which to try committing offsets. The default is 1 minute.
 
-|`offset.flush.timeout.ms`
+|[[engine-property-offset-flush-timeout-ms]]<<engine-property-offset-flush-timeout-ms, `+offset.flush.timeout.ms+`>>
 |`5000`
 |Maximum number of milliseconds to wait for records to flush and partition offset data to be committed to offset storage before cancelling the process and restoring the offset data to be committed in a future attempt. The default is 5 seconds.
 
-|`errors.max.retries`
+|[[engine-property-errors-max-retries]]<<engine-property-errors-max-retries, `+errors.max.retries+`>>
 |`-1`
 |The maximum number of retries on connection errors before failing (-1 = no limit, 0 = disabled, > 0 = num of retries).
 
-|`errors.retry.delay.initial.ms`
+|[[engine-property-errors-retry-delay-initial-ms]]<<engine-property-errors-retry-delay-initial-ms, `+errors.retry.delay.initial.ms+`>>
 |`300`
 |Initial delay (in ms) for retries when encountering connection errors. This value will be doubled upon every retry but won't exceed `errors.retry.delay.max.ms`.
 
-|`errors.retry.delay.max.ms`
+|[[engine-property-errors-retry-delay-max-ms]]<<engine-property-errors-retry-delay-max-ms, `+errors.retry.delay.max.ms+`>>
 |`10000`
 |Max delay (in ms) between retries when encountering connection errors.
 |===
@@ -535,7 +535,7 @@ The default is a periodic commity policy based upon time intervals.
 |Default
 |Description
 
-|`record.processing.threads`
+|[[engine-property-record-processing-threads]]<<engine-property-record-processing-threads, `+record.processing.threads+`>>
 |Threads allocated on demand, based on the workload and the number of available CPU cores.
 |The number of threads that are available to process change event records.
 If no value is specified (the default), the engine uses the Java https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/concurrent/ThreadPoolExecutor.html[ThreadPoolExecutor] to dynamically adjust the number of threads, based on the current workload.
@@ -543,11 +543,11 @@ Maximum number of threads is number of CPU cores on given machine.
 If a value is specified, the engine uses the Java https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/concurrent/Executors.html#newFixedThreadPool(int)[fixed thread pool] method to create a thread pool with the specified number of threads.
 To use all available cores on given machine, set the placeholder value, `AVAILABLE_CORES`.
 
-|`record.processing.shutdown.timeout.ms`
+|[[engine-property-record-processing-shutdown-timeout-ms]]<<engine-property-record-processing-shutdown-timeout-ms, `+record.processing.shutdown.timeout.ms+`>>
 |1000
 |Maximum time in milliseconds to wait for processing submitted records after a task shutdown is called.
 
-|`record.processing.order`
+|[[engine-property-record-processing-order]]<<engine-property-record-processing-order, `+record.processing.order+`>>
 |`ORDERED`
 |Determines how the records should be produced.
 
@@ -557,12 +557,12 @@ To use all available cores on given machine, set the placeholder value, `AVAILAB
 The non-sequential processing of the `UNORDERED` option results in better throughput, because records are produced immediately after any SMT processing and message serialization is complete, without waiting for other records.
 This option doesn't have any effect when the `ChangeConsumer` method is provided to the engine.
 
-|`record.processing.with.serial.consumer`
+|[[engine-property-record-processing-with-serial-consumer]]<<engine-property-record-processing-with-serial-consumer, `+record.processing.with.serial.consumer+`>>
 |`false`
 |Specifies whether the default `ChangeConsumer` should be created from the provided `Consumer`, resulting in serial `Consumer` processing.
 This option has no effect if you specified the `ChangeConsumer` interface when you used the API to create the engine.
 
-|`task.management.timeout.ms`
+|[[engine-property-task-management-timeout-ms]]<<engine-property-task-management-timeout-ms, `+task.management.timeout.ms+`>>
 |180,000 (3 min)
 |Time, in milliseconds, that the engine waits for a task's lifecycle management operations (starting and stopping) to complete.
 |===
@@ -587,22 +587,22 @@ For other deployments, a file-based database schema history storage implementati
 |Default
 |Description
 
-|`schema.history.internal`
+|[[engine-property-schema-history-internal]]<<engine-property-schema-history-internal, `+schema.history.internal+`>>
 |`<...>.KafkaSchemaHistory`
 |The name of the Java class that is responsible for persistence of the database schema history. +
 It must implement `<...>.SchemaHistory` interface.
 
-|`schema.history.internal.file.filename`
+|[[engine-property-schema-history-internal-file-filename]]<<engine-property-schema-history-internal-file-filename, `+schema.history.internal.file.filename+`>>
 |`""`
 |Path to a file where the database schema history is stored. +
 Required when `schema.history.internal` is set to the `<...>.FileSchemaHistory`.
 
-|`schema.history.internal.kafka.topic`
+|[[engine-property-schema-history-internal-kafka-topic]]<<engine-property-schema-history-internal-kafka-topic, `+schema.history.internal.kafka.topic+`>>
 |`""`
 |The Kafka topic where the database schema history is stored. +
 Required when `schema.history.internal` is set to the `<...>.KafkaSchemaHistory`.
 
-|`schema.history.internal.kafka.bootstrap.servers`
+|[[engine-property-schema-history-internal-kafka-bootstrap-servers]]<<engine-property-schema-history-internal-kafka-bootstrap-servers, `+schema.history.internal.kafka.bootstrap.servers+`>>
 |`""`
 |The initial list of Kafka cluster servers to connect to.
 The cluster provides the topic to store the database schema history. +
