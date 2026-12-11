@@ -300,7 +300,7 @@ Because CUD events are serialized as JSON, values with no direct JSON representa
 |`String`
 |Stored as a JSON string.
 
-|`org.apache.kafka.connect.data.Decimal`, `io.debezium.data.VariableScaleDecimal`
+|`org.apache.kafka.connect.data.Decimal`, `io.debezium.data.VariableScaleDecimal`, `io.debezium.data.Decimal`
 |`Double` or `String`
 |Depends on the source connector's `decimal.handling.mode`. See xref:neo4j-cud-converter-decimal-handling[Decimal handling].
 
@@ -349,6 +349,9 @@ When `decimal.handling.mode` is left at its default (`precise`), the value reach
 Rather than silently converting to a `Double` (risking precision loss) or failing the record, the SMT serializes the value to its exact string representation.
 A precise decimal therefore materializes as a Neo4j `String`.
 Users who want a numeric `Double` property should explicitly set `decimal.handling.mode=double`.
+
+When `decimal.handling.mode` is set to `precise_special`, the value reaches the SMT as an `io.debezium.data.Decimal`.
+A finite value is serialized to its exact string representation, as in the `precise` mode, and a special value is serialized to its name: `NAN`, `POSITIVE_INFINITY` or `NEGATIVE_INFINITY`.
 
 [[neo4j-cud-converter-configuration-options]]
 == Configuration options

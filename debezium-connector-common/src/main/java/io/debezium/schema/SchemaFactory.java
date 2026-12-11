@@ -16,6 +16,7 @@ import io.debezium.config.CommonConnectorConfig;
 import io.debezium.connector.AbstractSourceInfo;
 import io.debezium.connector.SnapshotRecord;
 import io.debezium.data.Bits;
+import io.debezium.data.Decimal;
 import io.debezium.data.Enum;
 import io.debezium.data.EnumSet;
 import io.debezium.data.Envelope;
@@ -387,6 +388,16 @@ public class SchemaFactory {
                 .doc("Variable scaled decimal")
                 .field(VariableScaleDecimal.SCALE_FIELD, Schema.INT32_SCHEMA)
                 .field(VariableScaleDecimal.VALUE_FIELD, Schema.BYTES_SCHEMA);
+    }
+
+    public SchemaBuilder datatypeDecimalSchema() {
+        return SchemaBuilder.struct()
+                .name(Decimal.LOGICAL_NAME)
+                .version(Decimal.SCHEMA_VERSION)
+                .doc("Variable scaled decimal that can represent special values")
+                .field(Decimal.SCALE_FIELD, Schema.OPTIONAL_INT32_SCHEMA)
+                .field(Decimal.VALUE_FIELD, Schema.OPTIONAL_BYTES_SCHEMA)
+                .field(Decimal.SPECIAL_FIELD, Schema.OPTIONAL_STRING_SCHEMA);
     }
 
     public SchemaBuilder datatypeXmlSchema() {

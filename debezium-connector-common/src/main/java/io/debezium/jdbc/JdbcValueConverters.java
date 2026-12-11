@@ -85,6 +85,7 @@ public class JdbcValueConverters implements ValueConverterProvider {
 
     public enum DecimalMode {
         PRECISE,
+        PRECISE_SPECIAL,
         DOUBLE,
         STRING;
     }
@@ -1251,11 +1252,11 @@ public class JdbcValueConverters implements ValueConverterProvider {
      */
     protected Object convertDecimal(Column column, Field fieldDefn, Object data) {
         if (data instanceof SpecialValueDecimal) {
-            return SpecialValueDecimal.fromLogical((SpecialValueDecimal) data, decimalMode, column.name());
+            return SpecialValueDecimal.fromLogical((SpecialValueDecimal) data, fieldDefn.schema(), decimalMode, column.name());
         }
         Object decimal = toBigDecimal(column, fieldDefn, data);
         if (decimal instanceof BigDecimal) {
-            return SpecialValueDecimal.fromLogical(new SpecialValueDecimal((BigDecimal) decimal), decimalMode, column.name());
+            return SpecialValueDecimal.fromLogical(new SpecialValueDecimal((BigDecimal) decimal), fieldDefn.schema(), decimalMode, column.name());
         }
         return decimal;
     }

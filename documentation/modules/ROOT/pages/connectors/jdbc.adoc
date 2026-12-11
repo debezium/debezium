@@ -893,6 +893,9 @@ The following table maps {prodname} logical types to their corresponding JDBC SQ
 |io.debezium.data.VariableScaleDecimal
 |Types.DOUBLE
 
+|io.debezium.data.Decimal
+|Types.DOUBLE
+
 |===
 
 [IMPORTANT]

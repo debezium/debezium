@@ -11,6 +11,7 @@ import java.math.BigDecimal;
 import java.util.Optional;
 
 import org.apache.kafka.connect.data.Decimal;
+import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.errors.ConnectException;
 
@@ -68,6 +69,14 @@ public class SpecialValueDecimal implements Serializable, ValueWrapper<BigDecima
      */
     public Optional<BigDecimal> getDecimalValue() {
         return Optional.ofNullable(decimalValue);
+    }
+
+    /**
+     *
+     * @return the name of the special value if available
+     */
+    public Optional<String> getSpecialValue() {
+        return Optional.ofNullable(specialValue).map(value -> value.name());
     }
 
     /**
@@ -159,6 +168,8 @@ public class SpecialValueDecimal implements Serializable, ValueWrapper<BigDecima
             case PRECISE:
                 return Decimal.builder(scale)
                         .parameter(PRECISION_PARAMETER_KEY, String.valueOf(precision));
+            case PRECISE_SPECIAL:
+                return io.debezium.data.Decimal.builder();
             case STRING:
                 return SchemaBuilder.string();
         }
@@ -172,6 +183,8 @@ public class SpecialValueDecimal implements Serializable, ValueWrapper<BigDecima
                     return value.getDecimalValue().get().doubleValue();
                 case PRECISE:
                     return value.getDecimalValue().get();
+                case PRECISE_SPECIAL:
+                    throw new IllegalArgumentException("Decimal mode 'precise_special' requires the field schema");
                 case STRING:
                     return value.getDecimalValue().get().toPlainString();
             }
@@ -184,10 +197,28 @@ public class SpecialValueDecimal implements Serializable, ValueWrapper<BigDecima
                 return value.toString();
             case DOUBLE:
                 return value.toDouble();
+            case PRECISE_SPECIAL:
+                throw new IllegalArgumentException("Decimal mode 'precise_special' requires the field schema");
             default:
                 throw new ConnectException("Got a special value (NaN/Infinity) for Decimal type in column " + columnName + " but current mode does not handle it. "
                         + "If you need to support it then set decimal handling mode to 'string'.");
         }
+    }
+
+    /**
+     * Converts a value from its logical format to the encoded format of the given schema.
+     *
+     * @param value the decimal value
+     * @param schema the schema of the encoded value
+     * @param mode the mode in which the number should be encoded
+     * @param columnName the name of the source column
+     * @return the encoded value
+     */
+    public static Object fromLogical(SpecialValueDecimal value, Schema schema, DecimalMode mode, String columnName) {
+        if (mode == DecimalMode.PRECISE_SPECIAL) {
+            return io.debezium.data.Decimal.fromLogical(schema, value);
+        }
+        return fromLogical(value, mode, columnName);
     }
 
     @Override

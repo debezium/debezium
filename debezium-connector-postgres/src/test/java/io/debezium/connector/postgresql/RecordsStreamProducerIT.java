@@ -1188,6 +1188,49 @@ public class RecordsStreamProducerIT extends AbstractRecordsProducerTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3196")
+    @SkipWhenDatabaseVersion(check = LESS_THAN, major = 14, reason = "Infinity support for numeric type was added in Postgres 14")
+    void shouldStreamSpecialNumericValuesInPreciseSpecialMode() throws Exception {
+        TestHelper.execute("CREATE TABLE numeric_probe (id NUMERIC(5,2) PRIMARY KEY, n NUMERIC);");
+
+        startConnector(config -> config
+                .with(PostgresConnectorConfig.DECIMAL_HANDLING_MODE, DecimalHandlingMode.PRECISE_SPECIAL)
+                .with(PostgresConnectorConfig.SNAPSHOT_MODE, SnapshotMode.NO_DATA)
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "public.numeric_probe"),
+                false);
+        waitForStreamingToStart();
+
+        assertNumericProbeRecord("1.25", "1.25", SpecialValueDecimal.valueOf("1.25"));
+        assertNumericProbeRecord("2.50", "'NaN'", SpecialValueDecimal.NOT_A_NUMBER);
+        assertNumericProbeRecord("3.75", "'Infinity'", SpecialValueDecimal.POSITIVE_INF);
+        assertNumericProbeRecord("4.00", "'-Infinity'", SpecialValueDecimal.NEGATIVE_INF);
+        assertNumericProbeRecord("5.35", "NULL", null);
+    }
+
+    private void assertNumericProbeRecord(String id, String value, SpecialValueDecimal expectedValue) throws Exception {
+        consumer = testConsumer(1);
+        executeAndWait("INSERT INTO numeric_probe (id, n) VALUES (" + id + ", " + value + ");");
+
+        final SourceRecord record = consumer.remove();
+
+        assertThat(record.key()).isInstanceOf(Struct.class);
+        final Struct key = (Struct) record.key();
+        assertThat(key.schema().field("id").schema().name()).isEqualTo(io.debezium.data.Decimal.LOGICAL_NAME);
+        assertThat(io.debezium.data.Decimal.toLogical(key.getStruct("id"))).isEqualTo(SpecialValueDecimal.valueOf(id));
+
+        final Struct after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(after.schema().field("n").schema().name()).isEqualTo(io.debezium.data.Decimal.LOGICAL_NAME);
+        if (expectedValue == null) {
+            assertThat(after.get("n")).isNull();
+        }
+        else {
+            assertThat(io.debezium.data.Decimal.toLogical(after.getStruct("n"))).isEqualTo(expectedValue);
+        }
+
+        assertThat(consumer.isEmpty()).isTrue();
+    }
+
+    @Test
     void shouldReceiveChangesForDeletes() throws Exception {
         // add a new entry and remove both
         String statements = "INSERT INTO test_table (text) VALUES ('insert2');" +
@@ -4186,6 +4229,38 @@ public class RecordsStreamProducerIT extends AbstractRecordsProducerTest {
 
         assertRecordSchemaAndValues(expected, rec, Envelope.FieldName.AFTER);
         assertThat(consumer.isEmpty()).isTrue();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3196")
+    public void testStreamMoneyInPreciseSpecialMode() throws Exception {
+        TestHelper.execute("CREATE TABLE salary (pk SERIAL, name VARCHAR(50), salary money, PRIMARY KEY(pk));");
+
+        startConnector(config -> config
+                .with(PostgresConnectorConfig.DECIMAL_HANDLING_MODE, DecimalHandlingMode.PRECISE_SPECIAL)
+                .with(PostgresConnectorConfig.SNAPSHOT_MODE, SnapshotMode.INITIAL)
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "public.salary"),
+                false);
+
+        waitForStreamingToStart();
+
+        // MONEY has no special values, so it keeps the representation of the precise mode
+        final String[][] inserts = {
+                { "'Joe'", "123.45", "123.45" },
+                { "'Jane'", "'-92233720368547758.08'::money", "-92233720368547758.08" },
+                { "'Jim'", "NULL", null } };
+        for (int i = 0; i < inserts.length; i++) {
+            consumer = testConsumer(1);
+            executeAndWait("INSERT INTO salary (name, salary) values (" + inserts[i][0] + ", " + inserts[i][1] + ");");
+
+            final SourceRecord rec = assertRecordInserted("public.salary", PK_FIELD, i + 1);
+            final List<SchemaAndValueField> expected = Arrays.asList(
+                    new SchemaAndValueField("salary", Decimal.builder(2).optional().build(),
+                            inserts[i][2] == null ? null : new BigDecimal(inserts[i][2])));
+
+            assertRecordSchemaAndValues(expected, rec, Envelope.FieldName.AFTER);
+            assertThat(consumer.isEmpty()).isTrue();
+        }
     }
 
     @Test

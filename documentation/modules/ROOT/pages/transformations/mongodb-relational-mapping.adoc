@@ -205,6 +205,7 @@ All output schemas are optional.
 |`bytes` |BSON binary data, without the binary subtype.
 |`org.apache.kafka.connect.data.Decimal` |Exact decimal conversion. Requires non-negative `scale`; optional positive `precision` must be at least scale. Rounding and precision overflow are rejected.
 |`io.debezium.data.VariableScaleDecimal` |Exact decimal value with its own scale.
+|`io.debezium.data.Decimal` |Exact decimal value with its own scale. BSON `NaN`, `Infinity` and `-Infinity` double or decimal values are preserved as the special values `NAN`, `POSITIVE_INFINITY` and `NEGATIVE_INFINITY`.
 |`io.debezium.data.Json` |JSON representation of the selected value, controlled by `json.output.mode`.
 |`io.debezium.data.Uuid` |Canonical UUID string or standard UUID binary subtype 4. Legacy UUID binary representations are not inferred.
 |`io.debezium.data.Bits` |Binary value interpreted with Debezium's little-endian bit representation. Requires a positive `length` in bits.

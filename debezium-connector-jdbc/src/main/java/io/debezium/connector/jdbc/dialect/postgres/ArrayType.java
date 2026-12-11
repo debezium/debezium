@@ -56,9 +56,9 @@ public class ArrayType extends AbstractType {
         if (nativeElementType != null) {
             return nativeElementType;
         }
-        if (SchemaUtils.isVariableScaleDecimal(schema.valueSchema())) {
-            // The scalar handler maps VariableScaleDecimal to double precision, which would round the
-            // exact values of a numeric[] away.
+        if (SchemaUtils.isDebeziumDecimal(schema.valueSchema())) {
+            // The scalar handlers map VariableScaleDecimal and Decimal to double precision, which would
+            // round the exact values of a numeric[] away.
             return "numeric";
         }
         JdbcType elementJdbcType = dialect.getSchemaType(schema.valueSchema());
