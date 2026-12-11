@@ -588,6 +588,7 @@ public final class Field {
     private final Type type;
     private final Importance importance;
     private final List<String> dependents;
+    private final java.util.Set<String> excludes;
     private final Map<Object, List<String>> valueDependants;
     private final Map<Object, List<DependentFieldMatcher>> valueDependantMatchers;
     private final Recommender recommender;
@@ -630,6 +631,17 @@ public final class Field {
                     Supplier<Object> defaultValueGenerator, Validator validator,
                     Recommender recommender, boolean isRequired, GroupEntry group, java.util.Set<?> allowedValues,
                     java.util.Set<String> deprecatedAliases) {
+        this(name, displayName, type, width, description, importance, dependents, valueDependants, valueDependantMatchers,
+                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases,
+                Collections.emptySet());
+    }
+
+    protected Field(String name, String displayName, Type type, Width width, String description, Importance importance,
+                    List<String> dependents, Map<Object, List<String>> valueDependants,
+                    Map<Object, List<DependentFieldMatcher>> valueDependantMatchers,
+                    Supplier<Object> defaultValueGenerator, Validator validator,
+                    Recommender recommender, boolean isRequired, GroupEntry group, java.util.Set<?> allowedValues,
+                    java.util.Set<String> deprecatedAliases, java.util.Set<String> excludes) {
         Objects.requireNonNull(name, "The field name is required");
         this.name = name;
         this.displayName = displayName;
@@ -647,6 +659,7 @@ public final class Field {
         this.group = group;
         this.allowedValues = allowedValues;
         this.deprecatedAliases = deprecatedAliases;
+        this.excludes = excludes != null ? excludes : Collections.emptySet();
         this.enableKafkaValidation = false;
         assert this.name != null;
     }
@@ -722,6 +735,15 @@ public final class Field {
      */
     public List<String> dependents() {
         return dependents;
+    }
+
+    /**
+     * Get the names of the fields that cannot be configured together with this field.
+     *
+     * @return the names of mutually exclusive fields; never null but possibly empty
+     */
+    public java.util.Set<String> excludes() {
+        return excludes;
     }
 
     /**
@@ -872,7 +894,7 @@ public final class Field {
      */
     public Field withDescription(String description) {
         return new Field(name(), displayName, type(), width, description, importance(), dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -883,7 +905,7 @@ public final class Field {
      */
     public Field withDisplayName(String displayName) {
         return new Field(name(), displayName, type(), width, description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -893,7 +915,7 @@ public final class Field {
      */
     public Field withWidth(Width width) {
         return new Field(name(), displayName(), type(), width, description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -903,7 +925,7 @@ public final class Field {
      */
     public Field withType(Type type) {
         return new Field(name(), displayName(), type, width(), description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -939,23 +961,23 @@ public final class Field {
 
     public Field required() {
         return new Field(name(), displayName(), type(), width(), description(), importance, dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, validator, recommender, true, group, allowedValues, deprecatedAliases)
+                defaultValueGenerator, validator, recommender, true, group, allowedValues, deprecatedAliases, excludes)
                 .withValidation(Field::isRequired);
     }
 
     public Field optional() {
         return new Field(name(), displayName(), type(), width(), description(), importance, dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, validator, recommender, false, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, validator, recommender, false, group, allowedValues, deprecatedAliases, excludes);
     }
 
     public Field withGroup(GroupEntry group) {
         return new Field(name(), displayName(), type(), width(), description(), importance, dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     public Field withAllowedValues(java.util.Set<?> allowedValues) {
         return new Field(name(), displayName(), type(), width(), description(), importance, dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -965,7 +987,7 @@ public final class Field {
      */
     public Field withImportance(Importance importance) {
         return new Field(name(), displayName(), type(), width(), description(), importance, dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -976,7 +998,7 @@ public final class Field {
     public Field withDependents(List<String> dependents) {
         return new Field(name(), displayName(), type(), width, description(), importance(),
                 dependents, valueDependants, valueDependantMatchers, defaultValueGenerator, validator, recommender, isRequired, group, allowedValues,
-                deprecatedAliases);
+                deprecatedAliases, excludes);
     }
 
     /**
@@ -986,6 +1008,19 @@ public final class Field {
      */
     public Field withDependents(String dependent) {
         return withDependents(List.of(dependent));
+    }
+
+    /**
+     * Create and return a new Field instance that is a copy of this field but declared as mutually
+     * exclusive with the given fields: only one of them may be configured at a time.
+     *
+     * @param names the names of the fields that must not be set together with this field
+     * @return the new field; never null
+     */
+    public Field withExcludes(String... names) {
+        return new Field(name(), displayName(), type(), width, description(), importance(),
+                dependents, valueDependants, valueDependantMatchers, defaultValueGenerator, validator, recommender, isRequired, group, allowedValues,
+                deprecatedAliases, Collections.unmodifiableSet(new java.util.LinkedHashSet<>(Arrays.asList(names))));
     }
 
     /**
@@ -1019,7 +1054,8 @@ public final class Field {
             updatedMatchers.put(value.toLowerCase(), matcherList);
         }
         return new Field(name(), displayName(), type(), width, description(), importance(),
-                dependents, valueDependants, updatedMatchers, defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                dependents, valueDependants, updatedMatchers, defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases,
+                excludes);
     }
 
     /**
@@ -1029,7 +1065,7 @@ public final class Field {
      */
     public Field withDefault(String defaultValue) {
         return new Field(name(), displayName(), type(), width, description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                () -> defaultValue, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                () -> defaultValue, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -1040,7 +1076,7 @@ public final class Field {
      */
     public Field withDefault(boolean defaultValue) {
         return new Field(name(), displayName(), type(), width, description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                () -> Boolean.valueOf(defaultValue), validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                () -> Boolean.valueOf(defaultValue), validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -1050,7 +1086,7 @@ public final class Field {
      */
     public Field withDefault(int defaultValue) {
         return new Field(name(), displayName(), type(), width, description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                () -> defaultValue, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                () -> defaultValue, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -1061,7 +1097,7 @@ public final class Field {
      */
     public Field withDefault(long defaultValue) {
         return new Field(name(), displayName(), type(), width, description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                () -> defaultValue, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                () -> defaultValue, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -1073,7 +1109,7 @@ public final class Field {
      */
     public Field withDefault(BooleanSupplier defaultValueGenerator) {
         return new Field(name(), displayName(), type(), width, description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator::getAsBoolean, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator::getAsBoolean, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -1085,7 +1121,7 @@ public final class Field {
      */
     public Field withDefault(IntSupplier defaultValueGenerator) {
         return new Field(name(), displayName(), type(), width, description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator::getAsInt, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator::getAsInt, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -1097,7 +1133,7 @@ public final class Field {
      */
     public Field withDefault(LongSupplier defaultValueGenerator) {
         return new Field(name(), displayName(), type(), width, description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator::getAsLong, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator::getAsLong, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -1108,7 +1144,7 @@ public final class Field {
      */
     public Field withRecommender(Recommender recommender) {
         return new Field(name(), displayName(), type(), width, description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     public Field withInvisibleRecommender() {
@@ -1122,7 +1158,7 @@ public final class Field {
      */
     public Field withNoValidation() {
         return new Field(name(), displayName(), type(), width, description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, null, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, null, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     /**
@@ -1140,7 +1176,7 @@ public final class Field {
             }
         }
         return new Field(name(), displayName(), type(), width(), description(), importance(), dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, actualValidator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, actualValidator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     public Field withDeprecatedAliases(String... deprecatedAliases) {
@@ -1153,7 +1189,7 @@ public final class Field {
             actualValidator = validator.and(Field::deprecatedFieldWarning);
         }
         return new Field(name(), displayName(), type(), width(), description(), importance(), dependents(), valueDependants, valueDependantMatchers,
-                defaultValueGenerator, actualValidator, recommender, isRequired, group, allowedValues, aliases);
+                defaultValueGenerator, actualValidator, recommender, isRequired, group, allowedValues, aliases, excludes);
     }
 
     /**
@@ -1169,7 +1205,7 @@ public final class Field {
     public Field withConfigDefValidation() {
         Field copy = new Field(name(), displayName(), type(), width(), description(), importance(),
                 dependents, valueDependants, valueDependantMatchers,
-                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                defaultValueGenerator, validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
         copy.enableKafkaValidation = true;
         return copy;
     }
@@ -1207,7 +1243,7 @@ public final class Field {
         // Return new field with resolved dependents
         return new Field(name(), displayName(), type(), width(), description(), importance(),
                 dependents, resolvedDependants, valueDependantMatchers, defaultValueGenerator,
-                validator, recommender, isRequired, group, allowedValues, deprecatedAliases);
+                validator, recommender, isRequired, group, allowedValues, deprecatedAliases, excludes);
     }
 
     @Override

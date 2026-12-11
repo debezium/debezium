@@ -17,7 +17,7 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
  */
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
-@JsonPropertyOrder({ "name", "type", "required", "default", "display", "validation", "valueDependants" })
+@JsonPropertyOrder({ "name", "type", "required", "default", "display", "validation", "valueDependants", "excludes" })
 public record Property(
         @JsonProperty("name") String name,
         @JsonProperty("type") String type,
@@ -25,5 +25,6 @@ public record Property(
         @JsonProperty("default") String defaultValue,
         @JsonProperty("display") Display display,
         @JsonProperty("validation") List<Validation> validation,
-        @JsonProperty("valueDependants") List<ValueDependant> valueDependants) {
+        @JsonProperty("valueDependants") List<ValueDependant> valueDependants,
+        @JsonProperty("excludes") List<String> excludes) {
 }

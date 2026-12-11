@@ -175,6 +175,7 @@ public interface SinkConnectorConfig {
             .withWidth(ConfigDef.Width.LONG)
             .withImportance(ConfigDef.Importance.MEDIUM)
             .withValidation(Field::isListOfRegex)
+            .withExcludes("field.exclude.list")
             .withDescription("A comma-separated list of regular expressions matching fully-qualified names of value fields that "
                     + "should be included in change events. The field names must be delimited by the format <topic>:<field> ");
 
@@ -186,6 +187,7 @@ public interface SinkConnectorConfig {
             .withWidth(ConfigDef.Width.LONG)
             .withImportance(ConfigDef.Importance.MEDIUM)
             .withValidation(Field::isListOfRegex, SinkConnectorConfig::validateFieldFilters)
+            .withExcludes(FIELD_INCLUDE_LIST)
             .withDescription("A comma-separated list of regular expressions matching fully-qualified names of value fields that "
                     + "should be excluded from change events. The field names must be delimited by the format <topic>:<field> ");
 
