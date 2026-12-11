@@ -639,4 +639,8 @@ public class IncrementalSnapshotIT extends AbstractIncrementalSnapshotTest<Postg
         }
     }
 
+    @Override
+    protected boolean supportsIncrementalSnapshotStatePreservation() {
+        return true;
+    }
 }

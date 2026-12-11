@@ -81,6 +81,15 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
         return Optional.empty();
     }
 
+    /**
+     * Whether the connector carries a pending incremental snapshot across a startup snapshot when
+     * {@code incremental.snapshot.preserve.state} is enabled. Connectors opt in once their snapshot
+     * source supports it.
+     */
+    protected boolean supportsIncrementalSnapshotStatePreservation() {
+        return false;
+    }
+
     protected void sendAdHocSnapshotStopSignal(String... dataCollectionIds) throws SQLException {
         String collections = "";
         if (dataCollectionIds.length > 0) {
@@ -1511,6 +1520,8 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
     @Test
     @FixFor("debezium/dbz#2325")
     public void preservesPendingIncrementalSnapshotAcrossConfigurationBasedStartupSnapshot() throws Exception {
+        Assumptions.assumeTrue(supportsIncrementalSnapshotStatePreservation(),
+                "The connector does not preserve the incremental snapshot state across a startup snapshot");
         // Testing.Print.enable();
 
         // Three times the usual table: PostgreSQL drained 1000 rows in 40 windows in 166 ms, faster than the
