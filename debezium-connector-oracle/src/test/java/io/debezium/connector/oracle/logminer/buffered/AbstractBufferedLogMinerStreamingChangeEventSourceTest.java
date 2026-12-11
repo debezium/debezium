@@ -184,6 +184,27 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
+    @FixFor("debezium/dbz#2683")
+    public void testNoPendingTransactionWhenDeferredStartEventHasAllZeroTransactionId() throws Exception {
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, true).build();
+        try (var source = getChangeEventSource(config)) {
+            source.processEvent(getStartLogMinerEventRow(1, ZERO_TXN_ID));
+
+            assertThat(source.getPendingTransactions()).isEmpty();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2683")
+    public void testCacheIsEmptyWhenEventHasAllZeroTransactionId() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getInsertLogMinerEventRow(1, ZERO_TXN_ID));
+
+            assertThat(source.getTransactionCache().isEmpty()).isTrue();
+        }
+    }
+
+    @Test
     @FixFor("DBZ-7473")
     public void testCacheIsNotEmptyWhenTransactionIsAddedAndStartEventIsNotHandled() throws Exception {
         try (var source = getChangeEventSource(getConfig().build())) {

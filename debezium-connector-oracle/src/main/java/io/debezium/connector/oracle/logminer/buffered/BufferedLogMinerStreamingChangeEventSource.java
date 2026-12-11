@@ -1266,7 +1266,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     protected void enqueueEvent(LogMinerEventRow event, LogMinerEvent dispatchedEvent) throws InterruptedException {
         final String transactionId = event.getTransactionId();
         if (isNoTransactionId(transactionId)) {
-            LOGGER.debug("Skipping {} event at SCN {} that has no transaction identifier.", event.getEventType(), event.getScn());
+            LOGGER.warn("Skipping {} event for table {} at SCN {} that has no transaction identifier, the change is not captured.",
+                    event.getEventType(), event.getTableId(), event.getScn());
             return;
         }
 
