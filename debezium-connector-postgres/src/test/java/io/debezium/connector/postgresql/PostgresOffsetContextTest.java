@@ -61,4 +61,26 @@ public class PostgresOffsetContextTest {
                 tx -> offsetContext.getOffset(),
                 offset -> loader.load(offset).getTransactionContext());
     }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldTellTheSameEventPositionWhenTheEventIsReadAgain() throws Exception {
+        final Map<String, Object> offsetValues = new HashMap<>();
+        offsetValues.put(SourceInfo.LSN_KEY, 1000L);
+        offsetValues.put(PostgresOffsetContext.LAST_COMPLETELY_PROCESSED_LSN_KEY, 900L);
+        offsetValues.put(PostgresOffsetContext.LAST_COMMIT_LSN_KEY, 900L);
+        offsetValues.put(PostgresOffsetContext.LSN_EVENTS_PROCESSED_KEY, 2L);
+        offsetValues.put(SourceInfo.XMIN_KEY, 10L);
+
+        // The connector stopped after the second event of LSN 1000; the third one is read after the restart.
+        final PostgresOffsetContext offsetContext = (PostgresOffsetContext) offsetLoader.load(offsetValues);
+        offsetContext.incrementLsnEventsProcessed(Lsn.valueOf(1000L));
+        offsetContext.updateWalPosition(Lsn.valueOf(1000L), Lsn.valueOf(900L), null, 5L, 20L, null, null);
+        assertThat(offsetContext.getEventPosition()).contains("pg1:lsn=1000;n=3");
+
+        // Another xmin, the next event at another LSN.
+        offsetContext.incrementLsnEventsProcessed(Lsn.valueOf(1100L));
+        offsetContext.updateWalPosition(Lsn.valueOf(1100L), Lsn.valueOf(1000L), null, 5L, 30L, null, null);
+        assertThat(offsetContext.getEventPosition()).contains("pg1:lsn=1100;n=1");
+    }
 }

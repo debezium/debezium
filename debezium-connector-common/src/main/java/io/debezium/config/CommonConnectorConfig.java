@@ -44,6 +44,7 @@ import io.debezium.bean.spi.BeanRegistry;
 import io.debezium.config.Field.ValidationOutput;
 import io.debezium.connector.AbstractSourceInfo;
 import io.debezium.connector.SourceInfoStructMaker;
+import io.debezium.connector.common.DebeziumHeaders;
 import io.debezium.data.Envelope;
 import io.debezium.data.Envelope.Operation;
 import io.debezium.heartbeat.Heartbeat;
@@ -91,6 +92,7 @@ public abstract class CommonConnectorConfig {
     protected final boolean isLogPositionCheckEnabled;
     protected final boolean isAdvancedMetricsEnabled;
     private final boolean isExtendedHeadersEnabled;
+    private final boolean isEventPositionEnabled;
     protected final int guardrailCollectionsMax;
     protected final GuardrailCollectionsLimitAction guardrailCollectionsLimitAction;
     protected final boolean isStatisticsMetricsEnabled;
@@ -1545,6 +1547,19 @@ public abstract class CommonConnectorConfig {
             .withDescription(
                     "Enable/Disable Debezium context headers that provides essential metadata for tracking and identifying the source of CDC events in downstream processing systems.");
 
+    public static final Field EVENT_POSITION_ENABLED = Field.create("event.position.enabled")
+            .withDisplayName("Add the event position header")
+            .withGroup(Field.createGroupEntry(Field.Group.ADVANCED))
+            .withType(Type.BOOLEAN)
+            .withWidth(Width.SHORT)
+            .withDefault(false)
+            .withImportance(ConfigDef.Importance.LOW)
+            .withValidation(Field::isBoolean)
+            .withDescription("Whether to add to each streaming change event the '" + DebeziumHeaders.DEBEZIUM_EVENT_POSITION_HEADER
+                    + "' header: an opaque value that identifies the event in the source and stays the same when the connector reads "
+                    + "the event again after a restart, so that a consumer can recognize the events it already processed. Events "
+                    + "that a snapshot reads, and events of connectors that do not support it, get no header.");
+
     public static final Field GUARDRAIL_COLLECTIONS_MAX = Field.create("guardrail.collections.max")
             .withDisplayName("Maximum number of collections or tables")
             .withType(Type.INT)
@@ -1598,7 +1613,8 @@ public abstract class CommonConnectorConfig {
                     EVENT_PROCESSING_FAILURE_HANDLING_MODE, SKIPPED_OPERATIONS, MAX_RETRIES_ON_ERROR, LOG_POSITION_CHECK_ENABLED, ADVANCED_METRICS_ENABLE,
                     CONNECTION_VALIDATION_TIMEOUT_MS, EXECUTOR_SHUTDOWN_TIMEOUT_MS, OPEN_LINEAGE_INTEGRATION_ENABLED, OPEN_LINEAGE_INTEGRATION_CONFIG_FILE_PATH,
                     OPEN_LINEAGE_INTEGRATION_JOB_NAMESPACE, OPEN_LINEAGE_INTEGRATION_JOB_DESCRIPTION, OPEN_LINEAGE_INTEGRATION_JOB_TAGS,
-                    OPEN_LINEAGE_INTEGRATION_JOB_OWNERS, OPEN_LINEAGE_INTEGRATION_DATASET_KAFKA_BOOTSTRAP_SERVER, EXTENDED_HEADERS_ENABLED, GUARDRAIL_COLLECTIONS_MAX,
+                    OPEN_LINEAGE_INTEGRATION_JOB_OWNERS, OPEN_LINEAGE_INTEGRATION_DATASET_KAFKA_BOOTSTRAP_SERVER, EXTENDED_HEADERS_ENABLED, EVENT_POSITION_ENABLED,
+                    GUARDRAIL_COLLECTIONS_MAX,
                     GUARDRAIL_COLLECTIONS_LIMIT_ACTION, CUSTOM_SANITIZE_PATTERN, SIGNAL_EMIT_FAILURE_MAX_RETRIES, SIGNAL_EMIT_FAILURE_BACKOFF_INTERVAL_MS,
                     STATISTICS_METRICS_ENABLED, OFFSET_ACTIVITY_MONITOR_INTERVAL_MS, CUSTOM_METRIC_TAGS, SIGNAL_SYNCHRONOUS_BATCH_SIZE,
                     SIGNAL_PROCESSOR_SEMAPHORE_WAIT_MS)
@@ -1730,6 +1746,7 @@ public abstract class CommonConnectorConfig {
         this.isLogPositionCheckEnabled = config.getBoolean(LOG_POSITION_CHECK_ENABLED);
         this.isAdvancedMetricsEnabled = config.getBoolean(ADVANCED_METRICS_ENABLE);
         this.isExtendedHeadersEnabled = config.getBoolean(EXTENDED_HEADERS_ENABLED);
+        this.isEventPositionEnabled = config.getBoolean(EVENT_POSITION_ENABLED);
         this.guardrailCollectionsMax = config.getInteger(GUARDRAIL_COLLECTIONS_MAX);
         this.guardrailCollectionsLimitAction = GuardrailCollectionsLimitAction.parse(config.getString(GUARDRAIL_COLLECTIONS_LIMIT_ACTION));
         this.isStatisticsMetricsEnabled = config.getBoolean(STATISTICS_METRICS_ENABLED);
@@ -2322,6 +2339,10 @@ public abstract class CommonConnectorConfig {
 
     public boolean isExtendedHeadersEnabled() {
         return isExtendedHeadersEnabled;
+    }
+
+    public boolean isEventPositionEnabled() {
+        return isEventPositionEnabled;
     }
 
     public Duration getConnectionValidationTimeout() {

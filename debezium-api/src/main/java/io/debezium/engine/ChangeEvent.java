@@ -7,6 +7,7 @@ package io.debezium.engine;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * A data change event with key, value, and headers.
@@ -33,4 +34,15 @@ public interface ChangeEvent<K, V> {
      * @return The partition number for the event. Can be null.
      */
     Integer partition();
+
+    /**
+     * @return the position of the event in the source, which stays the same when the connector sends the event again after a
+     *         restart, so that a consumer can recognize the events it already processed. Connectors that support it tell it for
+     *         the streaming events when {@code event.position.enabled} is set. Empty for the other events, and for an event whose
+     *         {@code __debezium.event.position} header a transformation removed. The value is opaque: compare it only for
+     *         equality.
+     */
+    default Optional<String> eventPosition() {
+        return Optional.empty();
+    }
 }

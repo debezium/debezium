@@ -4941,6 +4941,14 @@ The property adds following headers:
 `__debezium.context.connectorLogicalName`:: The logical name of the {prodname} connector.
 `__debezium.context.taskId`:: The unique identifier of the connector task.
 `__debezium.context.connectorName`::  The name of the {prodname} connector.
+
+|[[postgresql-property-event-position-enabled]]<<postgresql-property-event-position-enabled, `event.position.enabled`>>
+|false
+|Specifies whether {prodname} adds to each streaming change event the `__debezium.event.position` header, which identifies the event in the source and stays the same when the connector sends the event again after a restart.
+For more information, see xref:configuration/eos.adoc#event-positions[Event positions].
+
+The position of a PostgreSQL event is made of the LSN of the event and of its number among the events with that LSN, the `lsn_events_processed` value of the offset.
+Events that a snapshot reads get no position.
 |===
 
 [id="debezium-postgresql-connector-pass-through-properties"]

@@ -22,6 +22,7 @@ import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.header.ConnectHeaders;
+import org.apache.kafka.connect.header.Header;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -539,6 +540,8 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
 
     private final class StreamingChangeRecordReceiver implements ChangeRecordEmitter.Receiver<P> {
 
+        private final EventPositionHeaders eventPositions = new EventPositionHeaders();
+
         @Override
         public void changeRecord(P partition,
                                  DataCollectionSchema dataCollectionSchema,
@@ -561,6 +564,9 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
             doPostProcessing(key, value);
 
             var extendedHeaders = getExtendedHeaders(headers);
+            if (connectorConfig.isEventPositionEnabled()) {
+                extendedHeaders = eventPositions.addTo(extendedHeaders, partition.getSourcePartition(), offsetContext);
+            }
 
             SourceRecord record = new SourceRecord(partition.getSourcePartition(),
                     offsetContext.getOffset(),
@@ -574,6 +580,10 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
             queue.enqueue(changeEventCreator.createDataChangeEvent(record));
 
             if (emitTombstonesOnDelete && operation == Operation.DELETE) {
+                // The tombstone has the position of the delete, so it gets the next one of the records at that position.
+                final Iterable<Header> tombstoneHeaders = connectorConfig.isEventPositionEnabled()
+                        ? eventPositions.addTo(new ConnectHeaders(record.headers()), partition.getSourcePartition(), offsetContext)
+                        : record.headers();
                 SourceRecord tombStone = record.newRecord(
                         record.topic(),
                         record.kafkaPartition(),
@@ -582,7 +592,7 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
                         null, // value schema
                         null, // value
                         record.timestamp(),
-                        record.headers());
+                        tombstoneHeaders);
 
                 queue.enqueue(changeEventCreator.createDataChangeEvent(tombStone));
             }
