@@ -572,6 +572,11 @@ public class PostgresStreamingChangeEventSource implements StreamingChangeEventS
                         DatabaseHeartbeatImpl.HEARTBEAT_ACTION_QUERY_PROPERTY_NAME);
             }
 
+            else if (resumeLsn.get() == null && progressTracker.shouldLogProgress()) {
+                LOGGER.info("Still searching for the WAL resume position after {} ms; latest received LSN is '{}'",
+                        progressTracker.elapsed().toMillis(), progressTracker.lastReceivedLsn());
+            }
+
             if (receivedMessage) {
                 noMessageIterations = 0;
             }

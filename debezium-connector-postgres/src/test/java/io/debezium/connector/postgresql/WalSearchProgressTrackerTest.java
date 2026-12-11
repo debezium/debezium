@@ -107,7 +107,31 @@ class WalSearchProgressTrackerTest {
         assertThat(tracker.shouldWarn()).isFalse();
     }
 
+    @Test
+    void shouldReportProgressDuringAnAdvancingWalSearch() {
+        final var tracker = new WalSearchProgressTracker(clock, INTERVAL);
+        tracker.lsnReceived(Lsn.valueOf(100L));
+
+        advance(Duration.ofSeconds(5));
+        tracker.lsnReceived(Lsn.valueOf(200L));
+        assertThat(tracker.shouldLogProgress()).isFalse();
+
+        advance(Duration.ofSeconds(5));
+        tracker.lsnReceived(Lsn.valueOf(300L));
+        assertThat(tracker.shouldWarn()).isFalse();
+        assertThat(tracker.shouldLogProgress()).isTrue();
+        assertThat(tracker.shouldLogProgress()).isFalse();
+        advance(Duration.ofSeconds(10));
+        assertThat(tracker.shouldLogProgress()).isFalse();
+        tracker.lsnReceived(Lsn.valueOf(400L));
+        assertThat(tracker.shouldLogProgress()).isTrue();
+    }
+
     private void advance(Duration duration) {
         now.addAndGet(duration.toMillis());
+    }
+
+    boolean shouldLogProgress() {
+        return false;
     }
 }
