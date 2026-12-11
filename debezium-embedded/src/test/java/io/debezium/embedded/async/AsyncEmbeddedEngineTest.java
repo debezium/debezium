@@ -5,14 +5,18 @@
  */
 package io.debezium.embedded.async;
 
+import static io.debezium.embedded.async.DebeziumAsyncEngineTestUtils.storedOffset;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -26,6 +30,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.LongStream;
 
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.connector.Task;
@@ -53,6 +58,7 @@ import io.debezium.embedded.EmbeddedEngineChangeEvent;
 import io.debezium.embedded.EmbeddedEngineConfig;
 import io.debezium.embedded.EmbeddedEngineHeader;
 import io.debezium.embedded.async.DebeziumAsyncEngineTestUtils.OffsetTrackingTask;
+import io.debezium.embedded.async.DebeziumAsyncEngineTestUtils.RecordingCommitParticipant;
 import io.debezium.engine.ChangeEvent;
 import io.debezium.engine.DebeziumEngine;
 import io.debezium.engine.StopEngineException;
@@ -927,6 +933,294 @@ public class AsyncEmbeddedEngineTest {
         completionCallbackLatch.await(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS);
         assertThat(completionCallbackLatch.getCount()).isEqualTo(0);
         assertThat(connectorCallbackCalled.get()).isTrue();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testOffsetsCommittedCallbackIsCalledAfterTheOffsetsAreStored() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+
+        final CountDownLatch recordsLatch = new CountDownLatch(NUMBER_OF_LINES);
+        final AtomicInteger commits = new AtomicInteger();
+        final List<Integer> commitsDuringBatchFinished = new CopyOnWriteArrayList<>();
+        final List<Boolean> offsetsStoredWhenCalled = new CopyOnWriteArrayList<>();
+        final List<DebeziumEngine.CommittedOffsets> committed = new CopyOnWriteArrayList<>();
+        final AtomicReference<SourceRecord> lastMarked = new AtomicReference<>();
+
+        engine = new AsyncEmbeddedEngine.AsyncEngineBuilder<SourceRecord>()
+                .using(offsetsCommittedProperties())
+                .notifying((records, committer) -> {
+                    for (SourceRecord r : records) {
+                        committer.markProcessed(r);
+                        lastMarked.set(r);
+                        recordsLatch.countDown();
+                    }
+                    final int before = commits.get();
+                    committer.markBatchFinished();
+                    // With offset.flush.interval.ms=0 every batch commits, and the callback runs before markBatchFinished() returns.
+                    commitsDuringBatchFinished.add(commits.get() - before);
+                })
+                .using(new DebeziumEngine.ConnectorCallback() {
+                    @Override
+                    public void taskStarted() {
+                        runningTasks.incrementAndGet();
+                    }
+
+                    @Override
+                    public void offsetsCommitted(DebeziumEngine.CommittedOffsets commit) {
+                        offsetsStoredWhenCalled.add(Files.exists(OFFSET_STORE_PATH));
+                        committed.add(commit);
+                        commits.incrementAndGet();
+                    }
+                }).build();
+
+        engineExecSrv.submit(() -> {
+            LoggingContext.forConnector(getClass().getSimpleName(), "", "engine");
+            engine.run();
+        });
+        waitForTasksToStart(1);
+        recordsLatch.await(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS);
+        assertThat(recordsLatch.getCount()).isZero();
+        engine.close();
+
+        assertThat(commitsDuringBatchFinished).isNotEmpty().containsOnly(1);
+        assertThat(offsetsStoredWhenCalled).isNotEmpty().containsOnly(true);
+        // The commits are numbered in order, and each one tells the offset it stored for the partition of the file.
+        assertThat(committed).extracting(DebeziumEngine.CommittedOffsets::id)
+                .containsExactlyElementsOf(LongStream.rangeClosed(1, committed.size()).boxed().toList());
+        assertThat(committed).allSatisfy(commit -> assertThat(commit.offsets()).containsOnlyKeys(lastMarked.get().sourcePartition()));
+        assertThat(committed.get(committed.size() - 1).offsets()).containsEntry(lastMarked.get().sourcePartition(),
+                lastMarked.get().sourceOffset());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testFailingOffsetsCommittedCallbackDoesNotFailTheCommit() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+
+        final CountDownLatch recordsLatch = new CountDownLatch(NUMBER_OF_LINES);
+        final CountDownLatch completionLatch = new CountDownLatch(1);
+        final AtomicInteger callbackCalls = new AtomicInteger();
+        final AtomicBoolean completedSuccessfully = new AtomicBoolean(false);
+
+        engine = new AsyncEmbeddedEngine.AsyncEngineBuilder<SourceRecord>()
+                .using(offsetsCommittedProperties())
+                .using((success, message, error) -> {
+                    completedSuccessfully.set(success && error == null);
+                    completionLatch.countDown();
+                })
+                .notifying((records, committer) -> {
+                    for (SourceRecord r : records) {
+                        committer.markProcessed(r);
+                        recordsLatch.countDown();
+                    }
+                    committer.markBatchFinished();
+                })
+                .using(new DebeziumEngine.ConnectorCallback() {
+                    @Override
+                    public void taskStarted() {
+                        runningTasks.incrementAndGet();
+                    }
+
+                    @Override
+                    public void offsetsCommitted(DebeziumEngine.CommittedOffsets commit) {
+                        callbackCalls.incrementAndGet();
+                        throw new IllegalStateException("Failure of the offsetsCommitted() callback");
+                    }
+                }).build();
+
+        engineExecSrv.submit(() -> {
+            LoggingContext.forConnector(getClass().getSimpleName(), "", "engine");
+            engine.run();
+        });
+        waitForTasksToStart(1);
+        recordsLatch.await(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS);
+        assertThat(recordsLatch.getCount()).isZero();
+        engine.close();
+        completionLatch.await(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS);
+
+        assertThat(callbackCalls.get()).isPositive();
+        assertThat(completedSuccessfully.get()).isTrue();
+        assertThat(OFFSET_STORE_PATH).exists();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testOffsetsCommittedCallbackTellsTheOffsetsOfAllTasksInTheOrderOfTheCommits() throws Exception {
+        final int numberOfTasks = 3;
+        final Properties props = new Properties();
+        props.put(EmbeddedEngineConfig.ENGINE_NAME.name(), "testing-connector");
+        props.setProperty(CommonConnectorConfig.TASKS_MAX.name(), String.valueOf(numberOfTasks));
+        props.put(EmbeddedEngineConfig.CONNECTOR_CLASS.name(), DebeziumAsyncEngineTestUtils.MultiPartitionSimpleSourceConnector.class.getName());
+        props.put(StandaloneConfig.OFFSET_STORAGE_FILE_FILENAME_CONFIG, OFFSET_STORE_PATH.toAbsolutePath().toString());
+        props.setProperty(WorkerConfig.OFFSET_COMMIT_INTERVAL_MS_CONFIG, "0");
+        props.setProperty(SimpleSourceConnector.BATCH_COUNT, "5");
+
+        final AtomicInteger recordsRead = new AtomicInteger();
+        final List<DebeziumEngine.CommittedOffsets> commits = new CopyOnWriteArrayList<>();
+        engine = new AsyncEmbeddedEngine.AsyncEngineBuilder<SourceRecord>()
+                .using(props)
+                .notifying((records, committer) -> {
+                    for (SourceRecord record : records) {
+                        committer.markProcessed(record);
+                        recordsRead.incrementAndGet();
+                    }
+                    committer.markBatchFinished();
+                })
+                .using(new DebeziumEngine.ConnectorCallback() {
+                    @Override
+                    public void offsetsCommitted(DebeziumEngine.CommittedOffsets commit) {
+                        commits.add(commit);
+                    }
+                })
+                .using(this.getClass().getClassLoader())
+                .build();
+
+        engineExecSrv.submit(() -> {
+            LoggingContext.forConnector(getClass().getSimpleName(), "", "engine");
+            engine.run();
+        });
+        Awaitility.await()
+                .alias("Haven't read all the records in time")
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .atMost(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS)
+                .until(() -> recordsRead.get() == numberOfTasks * 5 * SimpleSourceConnector.DEFAULT_RECORD_COUNT_PER_BATCH);
+        stopEngine();
+
+        // The tasks commit from their own threads, and the callback is called under the commit lock, so in the order of the commits.
+        assertThat(commits).isNotEmpty().extracting(DebeziumEngine.CommittedOffsets::id)
+                .containsExactlyElementsOf(LongStream.rangeClosed(1, commits.size()).boxed().toList());
+        // Whichever task committed, the commits told the offsets that every task stored, up to the last record of each.
+        final Map<Map<String, ?>, Map<String, ?>> lastStored = new HashMap<>();
+        commits.forEach(commit -> lastStored.putAll(commit.offsets()));
+        final Map<Map<String, ?>, Map<String, ?>> expected = new HashMap<>();
+        for (int task = 1; task <= numberOfTasks; task++) {
+            expected.put(Map.of("source", "task-" + task), Map.of("id", 5));
+        }
+        assertThat(lastStored).isEqualTo(expected);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testCommitParticipantCheckpointIsStoredWithTheOffsetsAndRestoredAfterARestart() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        final List<SourceRecord> delivered = new CopyOnWriteArrayList<>();
+        // The sink stores how many records it has written.
+        final RecordingCommitParticipant sink = new RecordingCommitParticipant("sink", calls,
+                id -> Optional.of(Map.of("written", (long) delivered.size())));
+        runEngineWithParticipants(offsetsCommittedProperties(), calls, delivered, () -> delivered.size() == NUMBER_OF_LINES,
+                sink, new RecordingCommitParticipant("other", calls, id -> Optional.empty()));
+
+        // Each commit prepares the participants in order, stores the offsets, and tells the participants, then the callback.
+        assertThat(calls).isNotEmpty().hasSize(5 * sink.commits.size());
+        for (int i = 0; i < calls.size(); i += 5) {
+            final long id = i / 5 + 1;
+            assertThat(calls.subList(i, i + 5)).containsExactly("prepare sink " + id, "prepare other " + id,
+                    "committed sink " + id, "committed other " + id, "callback " + id);
+        }
+        final SourceRecord last = delivered.get(delivered.size() - 1);
+        final Map<String, ?> partition = last.sourcePartition();
+        assertThat(sink.commits.get(sink.commits.size() - 1).offsets()).isEqualTo(Map.of(partition, last.sourceOffset()));
+        assertThat(storedOffset(OFFSET_STORE_PATH, "debezium-engine", partition))
+                .isEqualTo(Map.of("position", last.sourceOffset().get("position"), "__debezium.commit.sink.written", (long) NUMBER_OF_LINES));
+
+        // After the restart, every record is dropped and the sink returns no checkpoint: the commits of the dropped records
+        // store the checkpoint read at start with the new offsets.
+        calls.clear();
+        SwitchableDropTransform.reset(true);
+        appendLinesToSource(NUMBER_OF_LINES);
+        final Properties props = offsetsCommittedProperties();
+        props.setProperty("transforms", "drop");
+        props.setProperty("transforms.drop.type", "io.debezium.embedded.async.AsyncEmbeddedEngineTest$SwitchableDropTransform");
+        final RecordingCommitParticipant restarted = new RecordingCommitParticipant("sink", calls, id -> Optional.empty());
+        final long endOfFile = Files.size(TEST_FILE_PATH);
+        runEngineWithParticipants(props, calls, delivered, () -> restarted.commits.stream()
+                .anyMatch(commit -> Map.of("position", endOfFile).equals(commit.offsets().get(partition))), restarted);
+
+        assertThat(calls.get(0)).isEqualTo("restored sink");
+        assertThat(restarted.restored).isEqualTo(Map.of(partition, Map.of("written", (long) NUMBER_OF_LINES)));
+        // The connector resumed after the stored offset.
+        assertThat(SwitchableDropTransform.applied.get()).isEqualTo(NUMBER_OF_LINES);
+        assertThat(storedOffset(OFFSET_STORE_PATH, "debezium-engine", partition))
+                .isEqualTo(Map.of("position", endOfFile, "__debezium.commit.sink.written", (long) NUMBER_OF_LINES));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3265")
+    void testCommitIsAbortedWhenAParticipantFailsToPrepareOrTheFlushFails() throws Exception {
+        appendLinesToSource(NUMBER_OF_LINES);
+        final Properties props = offsetsCommittedProperties();
+        // The first write of the offsets fails.
+        props.setProperty(EmbeddedEngineConfig.OFFSET_STORAGE.name(), KafkaFailureEmulatingOffsetStoreProvider.NAME);
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        final List<SourceRecord> delivered = new CopyOnWriteArrayList<>();
+        final AtomicBoolean failed = new AtomicBoolean();
+        runEngineWithParticipants(props, calls, delivered, () -> delivered.size() == NUMBER_OF_LINES && calls.contains("callback 1"),
+                new RecordingCommitParticipant("first", calls, id -> Optional.of(Map.of("commit", id))),
+                new RecordingCommitParticipant("failing", calls, id -> {
+                    if (failed.compareAndSet(false, true)) {
+                        throw new IllegalStateException("Cannot prepare the commit");
+                    }
+                    return Optional.empty();
+                }));
+
+        // A failed prepare() aborts only the participants already prepared; a failed flush aborts all of them. The commit that
+        // succeeds keeps the number of the failed ones.
+        assertThat(calls).startsWith(
+                "prepare first 1", "prepare failing 1", "aborted first 1",
+                "prepare first 1", "prepare failing 1", "aborted first 1", "aborted failing 1",
+                "prepare first 1", "prepare failing 1", "committed first 1", "committed failing 1", "callback 1");
+        assertThat(FailureEmulatingOffsetBackingStore.counter.get()).isGreaterThan(1);
+        // The offsets of the failed commits are stored by the next ones.
+        final SourceRecord last = delivered.get(delivered.size() - 1);
+        assertThat(storedOffset(OFFSET_STORE_PATH, "debezium-engine", last.sourcePartition()))
+                .containsEntry("position", last.sourceOffset().get("position"))
+                .containsKey("__debezium.commit.first.commit");
+    }
+
+    private void runEngineWithParticipants(Properties props, List<String> calls, List<SourceRecord> delivered, Supplier<Boolean> until,
+                                           DebeziumEngine.CommitParticipant... participants)
+            throws Exception {
+        final DebeziumEngine.Builder<SourceRecord> builder = new AsyncEmbeddedEngine.AsyncEngineBuilder<>();
+        for (DebeziumEngine.CommitParticipant participant : participants) {
+            builder.using(participant);
+        }
+        final DebeziumEngine<SourceRecord> testEngine = builder
+                .using(props)
+                .using(new TestEngineConnectorCallback() {
+                    @Override
+                    public void offsetsCommitted(DebeziumEngine.CommittedOffsets committed) {
+                        calls.add("callback " + committed.id());
+                    }
+                })
+                .notifying((records, committer) -> {
+                    for (SourceRecord r : records) {
+                        delivered.add(r);
+                        committer.markProcessed(r);
+                    }
+                    committer.markBatchFinished();
+                }).build();
+
+        engineExecSrv.submit(() -> {
+            LoggingContext.forConnector(getClass().getSimpleName(), "", "engine");
+            testEngine.run();
+        });
+        Awaitility.await().atMost(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS).until(until::get);
+        testEngine.close();
+        Awaitility.await().atMost(AbstractConnectorTest.waitTimeForEngine(), TimeUnit.SECONDS).until(() -> !isEngineRunning.get());
+    }
+
+    private Properties offsetsCommittedProperties() {
+        final Properties props = new Properties();
+        props.setProperty(ConnectorConfig.NAME_CONFIG, "debezium-engine");
+        props.setProperty(CommonConnectorConfig.TASKS_MAX.name(), "1");
+        props.setProperty(ConnectorConfig.CONNECTOR_CLASS_CONFIG, FileStreamSourceConnector.class.getName());
+        props.setProperty(StandaloneConfig.OFFSET_STORAGE_FILE_FILENAME_CONFIG, OFFSET_STORE_PATH.toAbsolutePath().toString());
+        props.setProperty(WorkerConfig.OFFSET_COMMIT_INTERVAL_MS_CONFIG, "0");
+        props.setProperty(FileStreamSourceConnector.FILE_CONFIG, TEST_FILE_PATH.toAbsolutePath().toString());
+        props.setProperty(FileStreamSourceConnector.TOPIC_CONFIG, "testTopic");
+        return props;
     }
 
     @Test

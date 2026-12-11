@@ -628,3 +628,98 @@ However, this dramatically increases the overhead and decreases the throughput o
 
 The bottom line is that when using embedded connectors, applications will receive each source record exactly once during normal operation (including restart after a graceful shutdown), but do need to be tolerant of receiving duplicate events immediately following a restart after a crash or improper shutdown.
 If applications need more rigorous exactly-once behavior, then they should use the full {prodname} platform that can provide exactly-once guarantees (even after crashes and restarts).
+
+[[engine-offsets-committed]]
+=== Knowing when the offsets are committed
+
+An application that keeps its own state for the records it processed, for example to recognize the records that the source sends again after a crash, can learn from the engine which offsets were stored.
+The engine calls `ConnectorCallback#offsetsCommitted(CommittedOffsets)` after each commit that stored offsets: the commits in `RecordCommitter#markBatchFinished()`, as the offset commit policy decides, and the final commit when the engine stops.
+It is not called when there was nothing to commit or the commit failed.
+
+`CommittedOffsets` tells:
+
+* `id()`: the number of the commit, from 1 in the order of the commits of the engine. The numbering starts again when the engine starts.
+* `offsets()`: for each source partition, the offset that the commit stored, which is the offset of the last record marked as processed before the commit started.
+
+After a restart, the connector resumes after the stored offset of each partition, so the records up to that offset are not sent again.
+The tasks of a connector share the offsets to commit: a commit stores the offsets that every task marked before it started, whichever task triggered it, and the offsets marked while it runs are stored by the next commit.
+
+[source,java,indent=0]
+----
+DebeziumEngine<ChangeEvent<String, String>> engine = DebeziumEngine.create(Json.class)
+        .using(props)
+        .notifying(new JsonChangeConsumer())
+        .using(new DebeziumEngine.ConnectorCallback() {
+            @Override
+            public void offsetsCommitted(DebeziumEngine.CommittedOffsets committed) {
+                // Forget the state of the records up to committed.offsets() ...
+            }
+        })
+        .build();
+----
+
+The engine calls the method while it holds the lock that serializes the commits, so the calls follow the order of the commits, and the next commit waits for the call to return.
+Keep the method short.
+An exception thrown by the method is logged and does not fail the commit, because the offsets are already stored.
+
+[[engine-commit-participants]]
+=== Storing a checkpoint with the offsets
+
+An application can store a small checkpoint of its own together with the offsets, so that after a restart it gets back the checkpoint that belongs to the offsets from which the connector resumes.
+To do so, it registers a `DebeziumEngine.CommitParticipant` with `Builder#using(CommitParticipant)`, once for each participant.
+
+Every commit of the engine runs these steps, while it holds the lock that serializes the commits:
+
+. If no record was marked as processed since the last commit, the commit stops.
+. The engine calls `prepare(commitId)` on each participant, in the order they were registered.
+The participant completes the writes of the records it received so far, and returns the checkpoint to store, or an empty `Optional` to store again the one stored before.
+If a participant fails, the engine calls `aborted(commitId, cause)` on the participants it already prepared, and stores nothing.
+. The engine writes the checkpoint of each participant in the offset of every source partition that the commit stores, under keys that start with `+__debezium.commit.<name>.+`.
+Writing one offset is atomic in every offset store, so the checkpoint and the offsets are stored together.
+. The engine stores the offsets.
+If that fails, it calls `aborted(commitId, cause)` on each participant, and stores the offsets with the next commit.
+. The engine calls `committed(committed)` on each participant, and then `ConnectorCallback#offsetsCommitted(committed)`.
+`committed.offsets()` tells the offsets without the checkpoints.
+
+The commits that the engine makes on its own, for the records dropped by a transformation, for polls that return no records, and when the engine stops, run the same steps.
+So, when a participant returns no checkpoint, the engine stores the last one again, and a commit never removes it.
+
+When the engine starts, the connector reads the offsets without the checkpoints.
+The engine calls `restored(sourcePartition, checkpoint)` when the connector reads the offset of a source partition that has a checkpoint of the participant, before the records of the partition reach the consumer.
+
+[source,java,indent=0]
+----
+DebeziumEngine<ChangeEvent<String, String>> engine = DebeziumEngine.create(Json.class)
+        .using(props)
+        .notifying(new JsonChangeConsumer())
+        .using(new DebeziumEngine.CommitParticipant() {
+            @Override
+            public String name() {
+                return "my-sink";
+            }
+
+            @Override
+            public Optional<Map<String, ?>> prepare(long commitId) throws Exception {
+                // Complete the pending writes, then return the checkpoint ...
+                return Optional.of(Map.of("written", written));
+            }
+
+            @Override
+            public void committed(DebeziumEngine.CommittedOffsets committed) {
+            }
+
+            @Override
+            public void aborted(long commitId, Throwable cause) {
+            }
+
+            @Override
+            public void restored(Map<String, ?> sourcePartition, Map<String, ?> checkpoint) {
+                // Restore the state of the sink from the checkpoint ...
+            }
+        })
+        .build();
+----
+
+The name of a participant may contain letters, digits, `_` and `-`, and must not change, because it is part of the keys in the stored offsets.
+The values of a checkpoint must be strings, numbers or booleans.
+The next commit waits for the methods of the participants to return, so keep them short.
