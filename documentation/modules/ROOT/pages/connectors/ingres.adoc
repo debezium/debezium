@@ -1024,23 +1024,23 @@ Set the xref:ingres-property-snapshot-mode-custom-name[`snapshot.mode.custom.nam
 
 For more information, see xref:connector-custom-snapshot[custom snapshotter SPI].
 
-|[[ingres-property-snapshot-mode-configuration-based-snapshot-data]]<<ingres-property-configuration-based-snapshot-data, `+snapshot.mode.configuration.based.snapshot.data+`>>
+|[[ingres-property-snapshot-mode-configuration-based-snapshot-data]]<<ingres-property-snapshot-mode-configuration-based-snapshot-data, `+snapshot.mode.configuration.based.snapshot.data+`>>
 |false
 |If the `snapshot.mode` is set to `configuration_based`, set this property to specify whether the connector includes table data when it performs a snapshot.
 
-|[[ingres-property-snapshot-mode-configuration-based-snapshot-schema]]<<ingres-property-configuration-based-snapshot-schema, `+snapshot.mode.configuration.based.snapshot.schema+`>>
+|[[ingres-property-snapshot-mode-configuration-based-snapshot-schema]]<<ingres-property-snapshot-mode-configuration-based-snapshot-schema, `+snapshot.mode.configuration.based.snapshot.schema+`>>
 |false
 |If the `snapshot.mode` is set to `configuration_based`, set this property to specify whether the connector includes the table schema when it performs a snapshot.
 
-|[[ingres-property-snapshot-mode-configuration-based-start-stream]]<<ingres-property-configuration-based-start-stream, `+snapshot.mode.configuration.based.start.stream+`>>
+|[[ingres-property-snapshot-mode-configuration-based-start-stream]]<<ingres-property-snapshot-mode-configuration-based-start-stream, `+snapshot.mode.configuration.based.start.stream+`>>
 |false
 |If the `snapshot.mode` is set to `configuration_based`, set this property to specify whether the connector begins to stream change events after a snapshot completes.
 
-|[[ingres-property-snapshot-mode-configuration-based-snapshot-on-schema-error]]<<ingres-property-configuration-based-snapshot-on-schema-error, `+snapshot.mode.configuration.based.snapshot.on.schema.error+`>>
+|[[ingres-property-snapshot-mode-configuration-based-snapshot-on-schema-error]]<<ingres-property-snapshot-mode-configuration-based-snapshot-on-schema-error, `+snapshot.mode.configuration.based.snapshot.on.schema.error+`>>
 |false
 |If the `snapshot.mode` is set to `configuration_based`, set this property to specify whether the connector includes table schema in a snapshot if the schema history topic is not available.
 
-|[[ingres-property-snapshot-mode-configuration-based-snapshot-on-data-error]]<<ingres-property-configuration-based-snapshot-on-data-error, `+snapshot.mode.configuration.based.snapshot.on.data.error+`>>
+|[[ingres-property-snapshot-mode-configuration-based-snapshot-on-data-error]]<<ingres-property-snapshot-mode-configuration-based-snapshot-on-data-error, `+snapshot.mode.configuration.based.snapshot.on.data.error+`>>
 |false
 |If the `snapshot.mode` is set to `configuration_based`, this property specifies whether the connector attempts to snapshot table data if it does not find the last committed offset in the transaction log.
 
@@ -1086,11 +1086,11 @@ Set one of the following options:
 
 `select_all`:: The connector performs a `select all` query by default, optionally adjusting the columns selected based on the column include and exclude list configurations.
 
-`custom`:: The connector performs a snapshot query according to the implementation specified by the xref:ingres-property-snapshot-snapshot-query-mode-custom-name[`snapshot.query.mode.custom.name`] property, which defines a custom implementation of the `io.debezium.spi.snapshot.SnapshotQuery` interface.
+`custom`:: The connector performs a snapshot query according to the implementation specified by the xref:ingres-property-snapshot-query-mode-custom-name[`snapshot.query.mode.custom.name`] property, which defines a custom implementation of the `io.debezium.spi.snapshot.SnapshotQuery` interface.
 
 This setting enables you to manage snapshot content in a more flexible manner compared to using the xref:ingres-property-snapshot-select-statement-overrides[`snapshot.select.statement.overrides`] property.
 
-|[[ingres-property-snapshot-snapshot-query-mode-custom-name]]<<ingres-property-snapshot-query-mode-custom-name, `+snapshot.query.mode.custom.name+`>>
+|[[ingres-property-snapshot-query-mode-custom-name]]<<ingres-property-snapshot-query-mode-custom-name, `+snapshot.query.mode.custom.name+`>>
 |No default
 | When xref:ingres-property-snapshot-query-mode[`snapshot.query.mode`] is set to `custom`, use this setting to specify the name of the custom query implementation provided in the `name()` method that is defined by the `io.debezium.spi.snapshot.SnapshotQuery` interface.
 

@@ -1028,11 +1028,11 @@ The values will incorporate any differences between the clocks on the machines w
 |`long`
 |The current low watermark of the connector task. The low watermark describes the time T at which the connector is guaranteed to have streamed out all events with timestamp < T.
 
-|[[connectors-strm-metric-millisecondslowwatermark]]<<connectors-strm-metric-lowwatermark, `+MilliSecondsLowWatermark+`>>
+|[[connectors-strm-metric-millisecondslowwatermark]]<<connectors-strm-metric-millisecondslowwatermark, `+MilliSecondsLowWatermark+`>>
 |`long`
 |The current low watermark of the connector task in milliseconds. The low watermark describes the time T at which the connector is guaranteed to have streamed out all events with timestamp < T.
 
-|[[connectors-strm-metric-millisecondslowwatermarklag]]<<connectors-strm-metric-lowwatermarklag, `+MilliSecondsLowWatermarkLag+`>>
+|[[connectors-strm-metric-millisecondslowwatermarklag]]<<connectors-strm-metric-millisecondslowwatermarklag, `+MilliSecondsLowWatermarkLag+`>>
 |`long`
 |The lag of the low watermark behind the current time in milliseconds. The low watermark describes the time T at which the connector is guaranteed to have streamed out all events with timestamp < T.
 

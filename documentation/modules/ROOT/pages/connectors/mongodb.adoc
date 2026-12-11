@@ -1971,31 +1971,31 @@ For more information, see xref:connector-custom-snapshot[custom snapshotter SPI]
 endif::community[]
 
 ifdef::community[]
-|[[mongodb-property-snapshot-mode-configuration-based-snapshot-data]]<<mongodb-property-configuration-based-snapshot-data, `+snapshot.mode.configuration.based.snapshot.data+`>>
+|[[mongodb-property-snapshot-mode-configuration-based-snapshot-data]]<<mongodb-property-snapshot-mode-configuration-based-snapshot-data, `+snapshot.mode.configuration.based.snapshot.data+`>>
 |false
 |If the `snapshot.mode` is set to `configuration_based`, set this property to specify whether the connector includes table data when it performs a snapshot.
 endif::community[]
 
 ifdef::community[]
-|[[mongodb-property-snapshot-mode-configuration-based-snapshot-schema]]<<mongodb-property-configuration-based-snapshot-schema, `+snapshot.mode.configuration.based.snapshot.schema+`>>
+|[[mongodb-property-snapshot-mode-configuration-based-snapshot-schema]]<<mongodb-property-snapshot-mode-configuration-based-snapshot-schema, `+snapshot.mode.configuration.based.snapshot.schema+`>>
 |false
 |If the `snapshot.mode` is set to `configuration_based`, set this property to specify whether the connector includes the table schema when it performs a snapshot.
 endif::community[]
 
 ifdef::community[]
-|[[mongodb-property-snapshot-mode-configuration-based-start-stream]]<<mongodb-property-configuration-based-start-stream, `+snapshot.mode.configuration.based.start.stream+`>>
+|[[mongodb-property-snapshot-mode-configuration-based-start-stream]]<<mongodb-property-snapshot-mode-configuration-based-start-stream, `+snapshot.mode.configuration.based.start.stream+`>>
 |false
 |If the `snapshot.mode` is set to `configuration_based`, set this property to specify whether the connector begins to stream change events after a snapshot completes.
 endif::community[]
 
 ifdef::community[]
-|[[mongodb-property-snapshot-mode-configuration-based-snapshot-on-schema-error]]<<mongodb-property-configuration-based-snapshot-on-schema-error, `+snapshot.mode.configuration.based.snapshot.on.schema.error+`>>
+|[[mongodb-property-snapshot-mode-configuration-based-snapshot-on-schema-error]]<<mongodb-property-snapshot-mode-configuration-based-snapshot-on-schema-error, `+snapshot.mode.configuration.based.snapshot.on.schema.error+`>>
 |false
 |If the `snapshot.mode` is set to `configuration_based`, set this property to specify whether the connector includes table schema in a snapshot if the schema history topic is not available.
 endif::community[]
 
 ifdef::community[]
-|[[mongodb-property-snapshot-mode-configuration-based-snapshot-on-data-error]]<<mongodb-property-configuration-based-snapshot-on-data-error, `+snapshot.mode.configuration.based.snapshot.on.data.error+`>>
+|[[mongodb-property-snapshot-mode-configuration-based-snapshot-on-data-error]]<<mongodb-property-snapshot-mode-configuration-based-snapshot-on-data-error, `+snapshot.mode.configuration.based.snapshot.on.data.error+`>>
 |false
 |If the `snapshot.mode` is set to `configuration_based`, this property specifies whether the connector attempts to snapshot table data if it does not find the last committed offset in the transaction log.
 
