@@ -48,6 +48,12 @@ public class VectorToJsonConverterTest {
             .field("vec6", sparseDoubleVectorSchema(true))
             .build();
 
+    private static final Schema DEFAULTS_RECORD_SCHEMA = SchemaBuilder.struct().optional()
+            .field("id", Schema.INT32_SCHEMA)
+            .field("qty", SchemaBuilder.int32().optional().defaultValue(5).build())
+            .field("vec", DoubleVector.builder().optional().build())
+            .build();
+
     private final VectorToJsonConverter<SourceRecord> converter = new VectorToJsonConverter<>();
 
     @Test
@@ -137,6 +143,71 @@ public class VectorToJsonConverterTest {
         assertThat(transformedAfter.get("vec4")).isNull();
         assertThat(transformedAfter.get("vec5")).isNull();
         assertThat(transformedAfter.get("vec6")).isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3300")
+    public void keepsNullValuesOfFieldsWithADefault() {
+        converter.configure(new HashMap<>());
+
+        final Struct payload = new Struct(DEFAULTS_RECORD_SCHEMA);
+        payload.put("id", 1);
+        payload.put("qty", null);
+
+        final SourceRecord record = new SourceRecord(
+                new HashMap<>(),
+                new HashMap<>(),
+                "db.server1.table1",
+                payload.schema(),
+                payload);
+
+        final Struct transformedValue = requireStruct(converter.apply(record).value(), "value should be a struct");
+
+        assertThat(transformedValue.getWithoutDefault("qty")).isNull();
+        assertThat(transformedValue.getWithoutDefault("vec")).isNull();
+        assertThat(transformedValue.get("id")).isEqualTo(1);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3300")
+    public void keepsNullValuesOfFieldsWithADefaultInDebeziumEvent() {
+        converter.configure(new HashMap<>());
+
+        final Struct before = new Struct(DEFAULTS_RECORD_SCHEMA);
+        before.put("id", 1);
+        before.put("qty", null);
+
+        final Struct after = new Struct(DEFAULTS_RECORD_SCHEMA);
+        after.put("id", 1);
+        after.put("qty", null);
+        after.put("vec", DoubleVector.fromLogical(DoubleVector.schema(), "[1,2,3]"));
+
+        final Struct source = new Struct(SOURCE_SCHEMA);
+        source.put("table", "vectors");
+        source.put("lsn", 1);
+
+        final Envelope envelope = Envelope.defineSchema()
+                .withName("dummy.Envelope")
+                .withRecord(DEFAULTS_RECORD_SCHEMA)
+                .withSource(SOURCE_SCHEMA)
+                .build();
+
+        final Struct payload = envelope.update(before, after, source, Instant.now());
+
+        final SourceRecord record = new SourceRecord(
+                new HashMap<>(),
+                new HashMap<>(),
+                "db.server1.table1",
+                envelope.schema(),
+                payload);
+
+        final Struct transformedValue = (Struct) converter.apply(record).value();
+        final Struct transformedBefore = transformedValue.getStruct(Envelope.FieldName.BEFORE);
+        final Struct transformedAfter = transformedValue.getStruct(Envelope.FieldName.AFTER);
+
+        assertThat(transformedBefore.getWithoutDefault("qty")).isNull();
+        assertThat(transformedAfter.getWithoutDefault("qty")).isNull();
+        assertThat(transformedAfter.get("vec")).isEqualTo("{ \"values\": [1.0, 2.0, 3.0] }");
     }
 
     /**
