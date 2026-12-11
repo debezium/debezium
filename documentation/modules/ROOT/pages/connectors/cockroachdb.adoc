@@ -635,7 +635,7 @@ The following example shows the value portion of a change event that the connect
             "schema": "public",
             "table": "orders",
             "cluster": "cockroachdb_connector",
-            "resolved_ts": null,
+            "resolved_ts": "1705312198000000000.0000000000",
             "ts_hlc": null
         },
         "op": "c", // <4>
@@ -664,7 +664,7 @@ In this example, the `after` field contains the values of the new row's `id`, `c
 |3
 |`source`
 |Mandatory field that describes the source metadata for the event.
-This field contains information that you can use to compare this event with other events, with regard to the origin of the events, the order in which the events occurred, and whether events were part of the same transaction.
+This field contains information that you can use to compare this event with other events, with regard to the origin of the events and the order in which the events occurred.
 The source metadata includes:
 
 * {prodname} version
@@ -673,7 +673,12 @@ The source metadata includes:
 * Whether the event was part of a snapshot (initial scan)
 * The schema name
 * The logical cluster name
-* The resolved timestamp (for consistency tracking)
+* The resolved timestamp, in the `resolved_ts` field.
+This is the latest resolved timestamp that the connector received for every captured table.
+Before CockroachDB emits a resolved timestamp, it emits every change that was committed in the captured tables up to that timestamp.
+The field is `null` until the connector has received a resolved timestamp for every captured table after it starts.
+If an intermediate Kafka topic has more than one partition, the connector can read a resolved timestamp from one partition before it reads an earlier change from another partition.
+As a result, an event that the connector emits later can have a commit time that is earlier than the resolved timestamp.
 * The Hybrid Logical Clock (HLC) timestamp. 
 HLC is the internal timestamp format for CockroachDB.
 
@@ -740,7 +745,7 @@ The following example shows the JSON for the value portion of a change event tha
             "schema": "public",
             "table": "orders",
             "cluster": "cockroachdb_connector",
-            "resolved_ts": null,
+            "resolved_ts": "1705312498000000000.0000000000",
             "ts_hlc": null
         },
         "op": "u", // <4>
@@ -817,7 +822,7 @@ The following example shows the JSON for the `payload` portion of a change event
             "schema": "public",
             "table": "orders",
             "cluster": "cockroachdb_connector",
-            "resolved_ts": null,
+            "resolved_ts": "1705312798000000000.0000000000",
             "ts_hlc": null
         },
         "op": "d", // <3>
@@ -1967,3 +1972,9 @@ If a captured table has more than one column family, or gets its second column f
 
 Before state in updates:: By default, CockroachDB changefeeds do not include the previous row state.
 To include the `before` field in update events, set `cockroachdb.changefeed.include.diff=true` to enable the `diff` changefeed option.
+
+Transaction metadata:: The connector cannot provide transaction metadata.
+A CockroachDB changefeed message contains the commit timestamp of a row, but it does not identify the transaction that changed the row.
+In addition, the rows that a transaction changes do not arrive together.
+As a result, the connector cannot emit transaction boundary events or add transaction information to change events.
+If you set the `provide.transaction.metadata` property to `true`, the connector reports a configuration error and does not start.
