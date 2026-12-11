@@ -71,11 +71,7 @@ final class BitDefaultValueParser {
             value = literal.booleanLiteral().TRUE() != null ? BigInteger.ONE : BigInteger.ZERO;
         }
         else if (literal.stringLiteral() != null) {
-            final var sqlMode = parser.systemVariables().getVariable("sql_mode");
-            final boolean ansiQuotes = sqlMode != null && SqlModes.sqlModeFromString(sqlMode).contains(SqlMode.AnsiQuotes);
-            if (literal.stringLiteral().STRING_LITERAL().stream()
-                    .anyMatch(part -> part.getText().startsWith("`") || (ansiQuotes && part.getText().startsWith("\"")))) {
-                // The grammar also classifies quoted column references as string literals.
+            if (parser.isColumnReference(literal.stringLiteral())) {
                 return null;
             }
             value = parseTextLiteral(literal.stringLiteral(), parser);
