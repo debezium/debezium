@@ -94,7 +94,7 @@ public class VectorToJsonConverter<R extends ConnectRecord<R>> implements Transf
         final Map<String, Object> fieldValues = new HashMap<>();
         for (Field field : originalSchema.fields()) {
             Schema fieldSchema = field.schema();
-            Object fieldValue = originalStruct != null ? originalStruct.get(field) : null;
+            Object fieldValue = originalStruct != null ? originalStruct.getWithoutDefault(field.name()) : null;
             if (DOUBLE_VECTOR_NAME.equals(fieldSchema.name()) || FLOAT_VECTOR_NAME.equals(fieldSchema.name())) {
                 // Convert DoubleVector and FloatVector logical types to a Json logical type
                 builder.field(field.name(), getJsonSchema(fieldSchema));
@@ -125,7 +125,11 @@ public class VectorToJsonConverter<R extends ConnectRecord<R>> implements Transf
         final Struct transformedStruct;
         if (originalStruct != null) {
             transformedStruct = new Struct(transformedSchema);
-            fieldValues.forEach(transformedStruct::put);
+            fieldValues.forEach((name, value) -> {
+                if (value != null) {
+                    transformedStruct.put(name, value);
+                }
+            });
         }
         else {
             transformedStruct = null;
