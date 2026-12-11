@@ -9,13 +9,17 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.debezium.connector.oracle.antlr.OracleDdlParser;
 import io.debezium.connector.oracle.logminer.AbstractLogMinerStreamingAdapter;
+import io.debezium.connector.oracle.relational.OracleTable;
+import io.debezium.connector.oracle.relational.SegmentColumnIds;
 import io.debezium.pipeline.spi.SchemaChangeEventEmitter;
 import io.debezium.relational.Attribute;
 import io.debezium.relational.Table;
@@ -55,6 +59,8 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
     private final OracleConnectorConfig connectorConfig;
     private final Long objectId;
     private final Long dataObjectId;
+    private final Map<String, Integer> segmentColumnIds;
+    private Table tableBeforeChange;
 
     public OracleSchemaChangeEventEmitter(OracleConnectorConfig connectorConfig, OraclePartition partition,
                                           OracleOffsetContext offsetContext, TableId tableId, String sourceDatabaseName,
@@ -62,7 +68,7 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
                                           Instant changeTime, AbstractOracleStreamingChangeEventSourceMetrics streamingMetrics,
                                           TruncateReceiver truncateReceiver) {
         this(connectorConfig, partition, offsetContext, tableId, sourceDatabaseName, objectOwner, null, null,
-                ddlText, schema, changeTime, streamingMetrics, truncateReceiver);
+                ddlText, schema, changeTime, streamingMetrics, truncateReceiver, null);
     }
 
     public OracleSchemaChangeEventEmitter(OracleConnectorConfig connectorConfig, OraclePartition partition,
@@ -70,7 +76,7 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
                                           String objectOwner, Long objectId, Long dataObjectId, String ddlText,
                                           OracleDatabaseSchema schema, Instant changeTime,
                                           AbstractOracleStreamingChangeEventSourceMetrics streamingMetrics,
-                                          TruncateReceiver truncateReceiver) {
+                                          TruncateReceiver truncateReceiver, Map<String, Integer> segmentColumnIds) {
         this.partition = partition;
         this.offsetContext = offsetContext;
         this.tableId = tableId;
@@ -86,6 +92,9 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
         // These are only provided by LogMiner
         this.objectId = objectId;
         this.dataObjectId = dataObjectId;
+        // The row data positions of the table's columns after this schema change, as read along with its DDL or
+        // from the changes to SYS.COL$ that came with it, see OracleColumn#segmentColumnId()
+        this.segmentColumnIds = segmentColumnIds;
     }
 
     @Override
@@ -94,6 +103,7 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
         // This is needed in the event that the parsed DDL is a drop table
         // todo: verify whether this is actually necessary in the emitted SchemaChangeEvent
         final Table tableBefore = schema.tableFor(tableId);
+        this.tableBeforeChange = tableBefore;
 
         final OracleDdlParser parser = schema.getDdlParser();
         DdlChanges ddlChanges = new DdlChanges();
@@ -153,6 +163,9 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
 
     private SchemaChangeEvent createTableEvent(OraclePartition partition, TableCreatedEvent event) {
         applyTableObjectAttributes(tableId);
+        applySegmentColumnIds(tableId, segmentColumnIds != null
+                ? table -> SegmentColumnIds.apply(table, segmentColumnIds)
+                : SegmentColumnIds::clear);
         offsetContext.tableEvent(tableId, changeTime);
         return SchemaChangeEvent.ofCreate(
                 partition,
@@ -170,6 +183,17 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
         tableIds.add(event.tableId());
 
         applyTableObjectAttributes(event.tableId());
+        applySegmentColumnIds(event.tableId(), table -> {
+            if (segmentColumnIds != null) {
+                // A rename or modify changes no position but a column's name, which the changes to SYS.COL$
+                // name only by the column's other identifiers, so the positions it carries are kept instead
+                final Table changed = SegmentColumnIds.apply(table, segmentColumnIds);
+                if (changed instanceof OracleTable oracleTable && oracleTable.hasSegmentColumnIds()) {
+                    return changed;
+                }
+            }
+            return SegmentColumnIds.carryOver(tableBeforeChange, table);
+        });
         offsetContext.tableEvent(tableIds, changeTime);
         if (tableId == null) {
             return SchemaChangeEvent.ofAlter(
@@ -217,20 +241,36 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
     }
 
     void applyTableObjectAttributes(TableId tableId) {
+        // Every mining strategy keeps the object ids current, so that the strategy can be changed at any time
         if (connectorConfig.getAdapter() instanceof AbstractLogMinerStreamingAdapter) {
-            if (OracleConnectorConfig.LogMiningStrategy.HYBRID.equals(connectorConfig.getLogMiningStrategy())) {
-                // todo: centralize this with other attribute set locations
-                final Table table = schema.tableFor(tableId);
-                if (table != null) {
-                    // If the table has not yet been registered, there is nothing to apply
-                    final TableEditor editor = table.edit();
-                    editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create());
-                    editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_DATA_OBJECT_ID).value(dataObjectId).create());
-                    schema.getTables().overwriteTable(editor.create());
-                }
-                else {
-                    LOGGER.debug("Cannot apply table attributes to table '{}', schema is not yet registered.", tableId);
-                }
+            // todo: centralize this with other attribute set locations
+            final Table table = schema.tableFor(tableId);
+            if (table != null) {
+                // If the table has not yet been registered, there is nothing to apply
+                final TableEditor editor = table.edit();
+                editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create());
+                editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_DATA_OBJECT_ID).value(dataObjectId).create());
+                schema.getTables().overwriteTable(editor.create());
+            }
+            else {
+                LOGGER.debug("Cannot apply table attributes to table '{}', schema is not yet registered.", tableId);
+            }
+        }
+    }
+
+    /**
+     * Sets, carries over or clears the row data positions of a table the schema change created or altered, before
+     * the change is recorded, see {@link SegmentColumnIds}.
+     *
+     * @param tableId the table, should not be {@code null}
+     * @param positions computes the table with its positions from the table as the DDL left it
+     */
+    private void applySegmentColumnIds(TableId tableId, UnaryOperator<Table> positions) {
+        final Table table = schema.tableFor(tableId);
+        if (table != null) {
+            final Table updated = positions.apply(table);
+            if (updated != table) {
+                schema.getTables().overwriteTable(updated);
             }
         }
     }

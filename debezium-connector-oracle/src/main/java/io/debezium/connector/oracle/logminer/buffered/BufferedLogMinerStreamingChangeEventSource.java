@@ -37,6 +37,7 @@ import io.debezium.connector.oracle.OraclePartition;
 import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.jdbc.OracleConnectionFactory;
 import io.debezium.connector.oracle.logminer.AbstractLogMinerStreamingChangeEventSource;
+import io.debezium.connector.oracle.logminer.ColumnDictionaryChanges;
 import io.debezium.connector.oracle.logminer.LogFile;
 import io.debezium.connector.oracle.logminer.LogMinerChangeRecordEmitter;
 import io.debezium.connector.oracle.logminer.LogMinerStreamingChangeEventSourceMetrics;
@@ -585,6 +586,9 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             final boolean skipEvents = isTransactionSkippedAtCommit(transaction);
             dispatchTransactionCommittedEvent = !skipEvents;
             final ZoneOffset databaseOffset = getMetrics().getDatabaseOffset();
+            // The changes to SYS.COL$ that come before or after the transaction's DDL, see ColumnDictionaryChanges
+            final ColumnDictionaryChanges columnDictionaryChanges = new ColumnDictionaryChanges();
+            final List<LogMinerEvent> heldSchemaChanges = new ArrayList<>();
             StatementGroupCommitConsumer.Handler<LogMinerEvent> delegate = (event, eventTrxId, sequence) -> {
                 // Update SCN in offset context only if processed SCN less than SCN of other transactions
                 if (smallestScn.isNull() || commitScn.compareTo(smallestScn) < 0) {
@@ -603,6 +607,10 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                                     sequence,
                                     transactionId);
 
+                            if (isStoredSchemaChange(event)) {
+                                // The schema change was applied with its changes to SYS.COL$ before the restart
+                                columnDictionaryChanges.markApplied(((LogMinerRedoEvent) event).getObjectId());
+                            }
                             return;
                         }
                     }
@@ -631,7 +639,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
                 if (isStoredSchemaChange(event)) {
                     // The schema evolves even when the transaction's data changes are skipped
-                    dispatchSchemaChangeEventAtCommit((LogMinerRedoEvent) event, transactionId, skipEvents);
+                    dispatchSchemaChangeEventAtCommit((LogMinerRedoEvent) event, transactionId, skipEvents, columnDictionaryChanges);
                 }
                 else if (!skipEvents) {
                     dispatchDataChangeEventAtCommit((DmlEvent) event);
@@ -653,14 +661,16 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                                 // The filter only runs for a transaction with an undo, so these can reach here
                                 return true;
                             }
-                            if (isStoredSchemaChange(event)) {
-                                // Events held for grouping are dispatched first, and the schema change has its own place in
-                                // the transaction, so that a resumed transaction skips it like any other event, and the
-                                // rows after it are parsed with the changed schema
-                                LOGGER.trace("Dispatching event {}", event.getEventType());
-                                commitConsumer.acceptBarrier(event, transactionId);
+                            if (isColumnDictionaryChange(event.getTableId())) {
+                                addColumnDictionaryChange(columnDictionaryChanges, ((LogMinerRedoEvent) event).getRedoSql());
+                            }
+                            else if (isStoredSchemaChange(event)) {
+                                // Held until the changes to SYS.COL$ that follow it are known; a DDL commits its own
+                                // transaction, so only DDL and dictionary changes come after it
+                                heldSchemaChanges.add(event);
                             }
                             else {
+                                dispatchHeldSchemaChanges(heldSchemaChanges, commitConsumer, transactionId);
                                 resolveAtCommit((LogMinerRedoEvent) event, transactionId, resolved -> {
                                     LOGGER.trace("Dispatching event {}", resolved.getEventType());
                                     commitConsumer.accept(resolved, transactionId);
@@ -668,11 +678,16 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                             }
                             return true;
                         });
+                if (getContext().isRunning()) {
+                    dispatchHeldSchemaChanges(heldSchemaChanges, commitConsumer, transactionId);
+                }
             }
 
             if (!getContext().isRunning()) {
                 return;
             }
+
+            clearSegmentColumnIdsChangedWithoutSchemaChange(columnDictionaryChanges);
         }
 
         getOffsetContext().getCommitScn().recordCheckpoint(row);
@@ -1191,10 +1206,32 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
      * @param skipEvents whether the transaction's data changes are skipped
      * @throws InterruptedException if the thread is interrupted
      */
-    private void dispatchSchemaChangeEventAtCommit(LogMinerRedoEvent event, String transactionId, boolean skipEvents) throws InterruptedException {
+    private void dispatchSchemaChangeEventAtCommit(LogMinerRedoEvent event, String transactionId, boolean skipEvents,
+                                                   ColumnDictionaryChanges columnDictionaryChanges)
+            throws InterruptedException {
         LOGGER.debug("Processing DDL event with SCN {}: {}", event.getScn(), Loggings.maybeRedactSensitiveData(event.getRedoSql()));
         dispatchSchemaChangeEvent(event.getTableId(), event.getObjectId(), event.getRedoSql(), event.getChangeTime(),
-                () -> dispatchTruncateEventAtCommit(event, transactionId, skipEvents));
+                () -> dispatchTruncateEventAtCommit(event, transactionId, skipEvents), columnDictionaryChanges);
+    }
+
+    /**
+     * Dispatches the schema changes held while reading a committed transaction. Events held for grouping are
+     * dispatched first, and each schema change keeps its own place in the transaction, so that a resumed transaction
+     * skips it like any other event, and the rows after it are parsed with the changed schema.
+     *
+     * @param heldSchemaChanges the held schema changes, in transaction order, cleared once dispatched
+     * @param commitConsumer the consumer of the transaction's events, should not be {@code null}
+     * @param transactionId the transaction identifier
+     * @throws InterruptedException if the thread is interrupted
+     */
+    private static void dispatchHeldSchemaChanges(List<LogMinerEvent> heldSchemaChanges, StatementGroupCommitConsumer commitConsumer,
+                                                  String transactionId)
+            throws InterruptedException {
+        for (LogMinerEvent schemaChange : heldSchemaChanges) {
+            LOGGER.trace("Dispatching event {}", schemaChange.getEventType());
+            commitConsumer.acceptBarrier(schemaChange, transactionId);
+        }
+        heldSchemaChanges.clear();
     }
 
     private void dispatchTruncateEventAtCommit(LogMinerRedoEvent event, String transactionId, boolean skipEvents) throws InterruptedException {

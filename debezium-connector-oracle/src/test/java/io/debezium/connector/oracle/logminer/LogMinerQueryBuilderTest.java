@@ -373,7 +373,7 @@ public class LogMinerQueryBuilderTest {
 
         query += "SCN > ? AND SCN <= ?";
         query += getPdbPredicate(config);
-        query += " AND ";
+        query += " AND ((";
 
         if (!config.storeOnlyCapturedTables()) {
             query += "((";
@@ -397,6 +397,8 @@ public class LogMinerQueryBuilderTest {
         if (!config.storeOnlyCapturedTables()) {
             query += ")" + operationDdlPredicate + ")";
         }
+
+        query += ") OR (SEG_OWNER = 'SYS' AND TABLE_NAME = 'COL$' AND OPERATION_CODE IN (1,2,3)))";
 
         return query;
     }
