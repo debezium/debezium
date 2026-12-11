@@ -6,6 +6,7 @@
 package io.debezium.embedded;
 
 import java.util.List;
+import java.util.Optional;
 
 import org.apache.kafka.connect.source.SourceRecord;
 
@@ -60,6 +61,11 @@ public class EmbeddedEngineChangeEvent<K, V, H> implements ChangeEvent<K, V>, Re
 
     public SourceRecord sourceRecord() {
         return sourceRecord;
+    }
+
+    @Override
+    public Optional<String> eventPosition() {
+        return EventPositions.of(sourceRecord);
     }
 
     @Override

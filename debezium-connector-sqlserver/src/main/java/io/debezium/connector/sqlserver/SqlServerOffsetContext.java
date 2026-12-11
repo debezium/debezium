@@ -8,6 +8,7 @@ package io.debezium.connector.sqlserver;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import org.apache.kafka.connect.data.Schema;
 
@@ -77,6 +78,25 @@ public class SqlServerOffsetContext extends CommonOffsetContext<SourceInfo> {
     @Override
     public Schema getSourceInfoSchema() {
         return sourceInfoSchema;
+    }
+
+    /**
+     * The commit LSN and the change LSN of the change, its command id when the connector has it, and the number of the
+     * event among the ones at that position, {@code event_serial_no}. After a restart the connector skips the changes up to
+     * the stored position and number, and goes on counting from it, so an event read again gets the same position. The
+     * command id makes the positions differ when the number starts again because only one of the stored offset and the
+     * change has a command id, as after a restart from an offset stored without it.
+     */
+    @Override
+    public Optional<String> getEventPosition() {
+        final Lsn commitLsn = sourceInfo.getCommitLsn();
+        final Lsn changeLsn = sourceInfo.getChangeLsn();
+        if (sourceInfo.isSnapshot() || commitLsn == null || !commitLsn.isAvailable() || changeLsn == null || !changeLsn.isAvailable()) {
+            return Optional.empty();
+        }
+        final Integer commandId = sourceInfo.getCommandId();
+        return Optional.of("mssql1:commit=" + commitLsn + ";change=" + changeLsn + ";" + (commandId == null ? "" : "cmd=" + commandId + ";")
+                + "n=" + eventSerialNo);
     }
 
     public TxLogPosition getChangePosition() {

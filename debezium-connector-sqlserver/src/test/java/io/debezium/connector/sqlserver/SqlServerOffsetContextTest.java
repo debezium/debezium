@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
+import io.debezium.connector.SnapshotRecord;
 import io.debezium.doc.FixFor;
 import io.debezium.pipeline.txmetadata.TestTransactionMetadataFactory;
 
@@ -198,6 +199,39 @@ public class SqlServerOffsetContextTest {
                 offsetContext.getTransactionContext(),
                 tx -> offsetContext.getOffset(),
                 offset -> loader.load(offset).getTransactionContext());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    void shouldTellTheSameEventPositionWhenTheEventIsReadAgain() {
+        final SqlServerOffsetContext.Loader loader = new SqlServerOffsetContext.Loader(connectorConfig);
+        final TxLogPosition position = TxLogPosition.valueOf(Lsn.valueOf(COMMIT_LSN), Lsn.valueOf(CHANGE_LSN), 7);
+
+        // The connector stores the offset of the first event of a change, then sends the second event of that change.
+        final SqlServerOffsetContext offsetContext = offsetContextWithCommandId(7);
+        final Map<String, ?> storedOffset = offsetContext.getOffset();
+        offsetContext.setChangePosition(position, 1);
+        assertThat(offsetContext.getEventPosition()).contains("mssql1:commit=" + COMMIT_LSN + ";change=" + CHANGE_LSN + ";cmd=7;n=2");
+
+        // After a restart from the stored offset, the connector reads the second event again.
+        final SqlServerOffsetContext restarted = loader.load(storedOffset);
+        restarted.setChangePosition(position, 1);
+        assertThat(restarted.getEventPosition()).isEqualTo(offsetContext.getEventPosition());
+
+        // Without a command id, as in an offset that an earlier version stored, the position has none.
+        final TxLogPosition positionWithoutCommandId = TxLogPosition.valueOf(Lsn.valueOf(COMMIT_LSN), Lsn.valueOf(CHANGE_LSN), null);
+        final SqlServerOffsetContext withoutCommandId = new SqlServerOffsetContext(connectorConfig, positionWithoutCommandId, null, false);
+        final Map<String, ?> storedOffsetWithoutCommandId = withoutCommandId.getOffset();
+        withoutCommandId.setChangePosition(positionWithoutCommandId, 1);
+        assertThat(withoutCommandId.getEventPosition()).contains("mssql1:commit=" + COMMIT_LSN + ";change=" + CHANGE_LSN + ";n=2");
+
+        final SqlServerOffsetContext restartedWithoutCommandId = loader.load(storedOffsetWithoutCommandId);
+        restartedWithoutCommandId.setChangePosition(positionWithoutCommandId, 1);
+        assertThat(restartedWithoutCommandId.getEventPosition()).isEqualTo(withoutCommandId.getEventPosition());
+
+        // A snapshot read has no position.
+        restarted.markSnapshotRecord(SnapshotRecord.TRUE);
+        assertThat(restarted.getEventPosition()).isEmpty();
     }
 
     private SqlServerOffsetContext offsetContextWithCommandId(int commandId) {

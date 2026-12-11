@@ -3661,6 +3661,14 @@ The property adds following headers:
 `__debezium.context.connectorLogicalName`:: The logical name of the {prodname} connector.
 `__debezium.context.taskId`:: The unique identifier of the connector task.
 `__debezium.context.connectorName`::  The name of the {prodname} connector.
+
+|[[sqlserver-property-event-position-enabled]]<<sqlserver-property-event-position-enabled, `event.position.enabled`>>
+|false
+|Specifies whether {prodname} adds to each streaming change event the `__debezium.event.position` header, which identifies the event in the source and stays the same when the connector sends the event again after a restart.
+For more information, see xref:configuration/eos.adoc#event-positions[Event positions].
+
+The position of a SQL Server event is made of the commit LSN and the change LSN of the change, of its command id when the connector has it, and of its number among the events at that position, the `event_serial_no` value of the offset.
+Events that a snapshot reads get no position.
 |===
 
 [id="debezium-sqlserver-connector-database-history-configuration-properties"]
