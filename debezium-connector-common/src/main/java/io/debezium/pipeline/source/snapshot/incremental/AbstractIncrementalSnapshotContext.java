@@ -212,6 +212,26 @@ public class AbstractIncrementalSnapshotContext<T> implements IncrementalSnapsho
         return !snapshotDataCollection.isEmpty();
     }
 
+    protected static <U> IncrementalSnapshotContext<U> init(AbstractIncrementalSnapshotContext<U> context, Map<String, ?> offsets) {
+        final String lastEventSentKeyStr = (String) offsets.get(EVENT_PRIMARY_KEY);
+        context.chunkEndPosition = (lastEventSentKeyStr != null)
+                ? context.serializedStringToArray(EVENT_PRIMARY_KEY, lastEventSentKeyStr)
+                : null;
+        context.lastEventKeySent = context.chunkEndPosition;
+        final String maximumKeyStr = (String) offsets.get(TABLE_MAXIMUM_KEY);
+        context.maximumKey = (maximumKeyStr != null) ? context.serializedStringToArray(TABLE_MAXIMUM_KEY, maximumKeyStr)
+                : null;
+        final String totalRowsStr = (String) offsets.get(TABLE_TOTAL_ROWS);
+        context.totalRows = (totalRowsStr != null) ? OptionalLong.of(Long.parseLong(totalRowsStr)) : OptionalLong.empty();
+        final String dataCollectionsStr = (String) offsets.get(SnapshotDataCollection.DATA_COLLECTIONS_TO_SNAPSHOT_KEY);
+        context.snapshotDataCollection.clear();
+        if (dataCollectionsStr != null) {
+            context.addTablesIdsToSnapshot(context.snapshotDataCollection.stringToDataCollections(dataCollectionsStr));
+        }
+        context.correlationId = (String) offsets.get(CORRELATION_ID);
+        return context;
+    }
+
     public Map<String, Object> store(Map<String, Object> offset) {
         if (!snapshotRunning()) {
             return offset;
@@ -302,26 +322,6 @@ public class AbstractIncrementalSnapshotContext<T> implements IncrementalSnapsho
         return this.correlationId;
     }
 
-    protected static <U> IncrementalSnapshotContext<U> init(AbstractIncrementalSnapshotContext<U> context, Map<String, ?> offsets) {
-        final String lastEventSentKeyStr = (String) offsets.get(EVENT_PRIMARY_KEY);
-        context.chunkEndPosition = (lastEventSentKeyStr != null)
-                ? context.serializedStringToArray(EVENT_PRIMARY_KEY, lastEventSentKeyStr)
-                : null;
-        context.lastEventKeySent = null;
-        final String maximumKeyStr = (String) offsets.get(TABLE_MAXIMUM_KEY);
-        context.maximumKey = (maximumKeyStr != null) ? context.serializedStringToArray(TABLE_MAXIMUM_KEY, maximumKeyStr)
-                : null;
-        final String totalRowsStr = (String) offsets.get(TABLE_TOTAL_ROWS);
-        context.totalRows = (totalRowsStr != null) ? OptionalLong.of(Long.parseLong(totalRowsStr)) : OptionalLong.empty();
-        final String dataCollectionsStr = (String) offsets.get(SnapshotDataCollection.DATA_COLLECTIONS_TO_SNAPSHOT_KEY);
-        context.snapshotDataCollection.clear();
-        if (dataCollectionsStr != null) {
-            context.addTablesIdsToSnapshot(context.snapshotDataCollection.stringToDataCollections(dataCollectionsStr));
-        }
-        context.correlationId = (String) offsets.get(CORRELATION_ID);
-        return context;
-    }
-
     public void sendEvent(Object[] key) {
         lastEventKeySent = key;
     }
@@ -351,7 +351,9 @@ public class AbstractIncrementalSnapshotContext<T> implements IncrementalSnapsho
     }
 
     public void revertChunk() {
-        chunkEndPosition = lastEventKeySent;
+        if (lastEventKeySent != null) {
+            chunkEndPosition = lastEventKeySent;
+        }
         windowOpened = false;
     }
 
