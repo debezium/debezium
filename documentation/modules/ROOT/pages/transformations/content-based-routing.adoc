@@ -20,11 +20,20 @@ The process of routing messages based on their content is described in the https
 To apply this pattern in {prodname}, you use the content-based routing link:https://cwiki.apache.org/confluence/display/KAFKA/KIP-66%3A+Single+Message+Transforms+for+Kafka+Connect[single message transform] (SMT) to write expressions that are evaluated for each event.
 Depending how an event is evaluated, the SMT either routes the event message to the original destination topic, or reroutes it to the topic that you specify in the expression.
 
-While it is possible to use Java to create a custom SMT to encode routing logic, using a custom-coded SMT has its drawbacks.
+// Type: concept
+// Title: Languages supported by the {prodname} content-based routing SMT
+[id="content-based-routing-smt-languages"]
+== Languages supported by the {prodname} content-based routing SMT
+
+The content-based routing SMT enables you to route change event records to topics based on the content of each event, by evaluating expressions that you write in a scripting language.
+
+Although you can use Java to create a custom SMT to encode routing logic, custom-coding your own routing SMT increases operational complexity, and has several drawbacks.
 For example:
 
-* It is necessary to compile the transformation up front and deploy it to Kafka Connect.
-* Every change needs code recompilation and redeployment, leading to inflexible operations.
+* You must write, compile, package, and deploy the transformation to your Kafka Connect environment before you can use it.
+* If routing rules change, rather than updating rules directly in the connector configuration, you must modify the source code, rebuild the plug-in, and redeploy it across your Kafka Connect cluster.
+* You must test, maintain, and troubleshoot the custom code throughout its lifecycle.
+* You must manage dependencies and ensure that the implementation remains compatible with Kafka Connect API changes and platform upgrades.
 
 The content-based routing SMT supports scripting languages that integrate with https://jcp.org/en/jsr/detail?id=223[JSR 223] (Scripting for the Java(TM) Platform).
 
@@ -262,7 +271,7 @@ If the name of the topic does not match the value in `topic.regex`, the SMT pass
 
 |[[content-based-router-language]]<<content-based-router-language, `language`>>
 |No default value
-|The language in which the expression is written. 
+|The language in which the expression is written.
 For JSR223, prefix the value with `jsr223.`, for example, `jsr223.groovy`, or `jsr223.graal.js`.
 {prodname} supports bootstrapping through the https://jcp.org/en/jsr/detail?id=223[JSR 223 API ("Scripting for the Java (TM) Platform")].
 ifdef::community[]

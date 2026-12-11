@@ -10,12 +10,17 @@ ifdef::community[]
 :source-highlighter: highlight.js
 
 toc::[]
-
-[id="debezium-signaling-overview"]
-== Overview
 endif::community[]
 
 The {prodname} signaling mechanism provides a way to modify the behavior of a connector, or to trigger a one-time action, such as initiating an xref:debezium-signaling-ad-hoc-incremental-snapshots[ad hoc snapshot] of a table.
+
+// Type: concept
+// Title: Channels for sending signals to a {prodname} connector
+[id="channels-for-sending-signals-to-a-debezium-connector"]
+== Channels for sending signals
+
+You send signals to a {prodname} connector through a signal channel that the connector monitors for new signal messages.
+
 To use signals to trigger a connector to perform a specified action, you can configure the connector to use one or more of the following channels:
 
 SourceSignalChannel:: You can issue a SQL command to add a signal message to a specialized signaling data collection.
@@ -308,6 +313,9 @@ The following image shows an example of how to use JConsole to send a signal:
 
 image::jmx-signal-operation.png[Using JConsole to send an `execute-snapshot` signal]
 
+// Type: concept
+// Title: Enabling a {prodname} file signal channel
+[id="enabling-a-file-signal-channel"]
 == Enabling a File Signal Channel
 
 You can enable the File signaling channel by adding `file` to the `signal.enabled.channels` property in the connector configuration.

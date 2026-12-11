@@ -16,48 +16,49 @@ toc::[]
 endif::community[]
 
 A {prodname} connector works in the Kafka Connect framework to capture each row-level change in a database by generating a change event record.
-For each change event record, the {prodname} connector completes the following actions:
 
-. Applies configured transformations.
-. Serializes the record key and value into a binary form by using the configured link:https://kafka.apache.org/documentation/#connect_running[Kafka Connect converters].
-. Writes the record to the correct Kafka topic.
+// Type: concept
+// Title: Reduce change event message size and support schema evolution with Avro
+[id="use-avro-to-serialize-change-event-records"]
+== Reduce change event message size and support schema evolution with Avro
 
-You can specify converters for each individual {prodname} connector instance.
-Kafka Connect provides a JSON converter that serializes the record keys and values into JSON documents.
-The default behavior is that the JSON converter includes the record's message schema, which makes each record very verbose.
-The {link-prefix}:{link-tutorial}[{name-tutorial}] shows what the records look like when both payload and schemas are included.
-If you want records to be serialized with JSON, consider setting the following connector configuration properties to `false`:
+Apache Avro provides a compact serialization format for {prodname} change event records and supports schema evolution as database table structures change.
+
+Before writing change event records to Kafka topics, Kafka Connect uses converters to serialize record keys and values.
+You can configure each {prodname} connector instance to use a specific converter.
+
+By default, Kafka Connect serializes record keys and values as JSON documents.
+When JSON serialization includes schema information, message size can increase significantly.
+
+If you use JSON serialization, consider setting the following connector properties to `false` to omit schema information from records:
 
 * `key.converter.schemas.enable`
 * `value.converter.schemas.enable`
 
-Setting these properties to `false` excludes the verbose schema information from each record.
+As an alternative to JSON serialization, you can use Apache Avro to serialize record keys and values.
 
-Alternatively, you can serialize the record keys and values by using https://avro.apache.org/[Apache Avro].
-The Avro binary format is compact and efficient.
-Avro schemas make it possible to ensure that each record has the correct structure.
-Avro's schema evolution mechanism enables schemas to evolve.
-This is essential for {prodname} connectors, which dynamically generate each record's schema to match the structure of the database table that was changed.
-Over time, change event records written to the same Kafka topic might have different versions of the same schema.
-Avro serialization makes it easier for the consumers of change event records to adapt to a changing record schema.
+Avro stores data in a compact binary format, helping to reduce message size compared to JSON records that include embedded schemas.
+
+Avro also supports schema evolution.
+Schema evolution is important for {prodname} connectors because connector-generated schemas can change as the structure of source database tables changes.
+As a result, records written to the same Kafka topic can use different versions of a schema over time.
+
+By managing schema versions separately from event payloads, Avro helps consumers adapt to schema changes while maintaining compatibility across schema versions.
 
 ifdef::community[]
-To use Apache Avro serialization, you must deploy a schema registry that manages Avro message schemas and their versions.
-Available options include the {registry-name-full} as well as the Confluent Schema Registry. Both are described here.
+To use Avro serialization, deploy a schema registry to manage Avro schemas and schema versions.
+Supported options include {registry-name-full} and Confluent Schema Registry.
 endif::community[]
 
 ifdef::product[]
-To use Apache Avro serialization, you must deploy a schema registry that manages Avro message schemas and their versions.
-For information about setting up this registry, see the documentation for link:{LinkServiceRegistryInstall}[{NameServiceRegistryInstall}].
+To use Avro serialization, deploy a schema registry to manage Avro schemas and schema versions.
+For information about setting up a schema registry, see link:{LinkServiceRegistryInstall}[{NameServiceRegistryInstall}].
 endif::product[]
 
-[id="apicurio-registry"]
-== {registry-name-full}
-
 // Type: concept
-// Title: About the {registry}
+// Title: About {registry-name-full}
 [id="about-the-registry"]
-=== About the {registry-name-full}
+== About {registry-name-full}
 
 ifdef::community[]
 The link:https://github.com/Apicurio/apicurio-registry[{registry}] open-source project provides several components that work with Avro:
@@ -101,7 +102,7 @@ To use converters provided by {registry} you need to provide `apicurio.registry.
 // Type: concept
 // Title: Overview of deploying a {prodname} connector that uses Avro serialization
 [id="overview-of-deploying-a-debezium-connector-that-uses-avro-serialization"]
-=== {registry} deployment overview
+== {registry} deployment overview
 
 To deploy a {prodname} connector that uses Avro serialization, you must complete three main tasks:
 
@@ -170,7 +171,7 @@ Internally, Kafka Connect always uses JSON key/value converters for storing conf
 // Title: Deploying connectors that use Avro in {prodname} containers
 // ModuleID: deploying-connectors-that-use-avro-in-debezium-containers
 [id="deploying-with-debezium-containers"]
-=== Deploying {registry} with {prodname} containers
+== Deploying {registry} with {prodname} containers
 ifdef::community[]
 In your environment, you might want to use a provided {prodname} container image to deploy {prodname} connectors that use Avro serialization. Follow the procedure here to do that. In this procedure, you enable Apicurio converters on the {prodname} Kafka Connect container image, and configure the {prodname} connector to use the Avro converter.
 endif::community[]
