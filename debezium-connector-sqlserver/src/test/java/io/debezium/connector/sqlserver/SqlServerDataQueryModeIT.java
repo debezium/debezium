@@ -35,6 +35,7 @@ import io.debezium.data.Envelope.Operation;
 import io.debezium.data.VerifyRecord;
 import io.debezium.doc.FixFor;
 import io.debezium.embedded.async.AbstractAsyncEngineConnectorTest;
+import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.util.Testing;
 
 /**
@@ -186,6 +187,35 @@ public class SqlServerDataQueryModeIT extends AbstractAsyncEngineConnectorTest {
 
         assertDeferredUpdate(groupByOperation(consumed.recordsForTopic(topicName(ORDERS))), "REF-", "order_ref");
         assertDeferredUpdate(groupByOperation(consumed.recordsForTopic(topicName(SHIPMENTS))), "TRK-", "tracking_ref");
+    }
+
+    @ParameterizedTest(name = "data.query.mode = {0}")
+    @EnumSource(DataQueryMode.class)
+    @FixFor("dbz#1157")
+    void shouldStreamChangesFromBothTablesAcrossPolls(DataQueryMode mode) throws Exception {
+        createAndEnableCdc(SHIPMENTS_DDL, SHIPMENTS_SEED, SHIPMENTS);
+
+        final var logs = new LogInterceptor(SqlServerStreamingChangeEventSource.class);
+        final var config = config(mode, "dbo.orders,dbo.shipments", 0).edit()
+                .with(SqlServerConnectorConfig.STREAMING_SKIP_UNCHANGED_TABLES, true)
+                .build();
+        start(SqlServerConnector.class, config);
+        assertConnectorIsRunning();
+        consumeRecordsByTopic(ORDERS_SEED_ROWS + SHIPMENTS_SEED_ROWS);
+
+        connection.execute(PLAIN_UPDATE);
+        final var orders = consumeOrders(PLAIN_COUNT);
+        assertThat(orders).hasSize(PLAIN_COUNT);
+
+        final var orderLsn = Lsn.valueOf(((Struct) orders.get(0).value()).getStruct("source").getString("commit_lsn"));
+        final SqlServerChangeTable[] tables = connection.getChangeTables(TestHelper.TEST_DATABASE_1, Lsn.NULL).toArray(SqlServerChangeTable[]::new);
+        assertThat(connection.getChangeTablesWithChanges(tables, orderLsn, orderLsn))
+                .extracting(table -> table.getSourceTableId().table())
+                .containsExactly(ORDERS);
+
+        connection.execute(SHIPMENTS_DEFERRED_UPDATE);
+        assertThat(consumeRecordsByTopic(DEFERRED_RECORDS).recordsForTopic(topicName(SHIPMENTS))).hasSize(DEFERRED_RECORDS);
+        stopConnector(value -> assertThat(logs.containsWarnMessage("Capture instance prefilter failed")).isFalse());
     }
 
     @ParameterizedTest(name = "{0} -> {1}")
