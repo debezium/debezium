@@ -29,7 +29,6 @@ import io.debezium.pipeline.notification.NotificationService;
 import io.debezium.pipeline.source.SnapshottingTask;
 import io.debezium.pipeline.source.snapshot.incremental.IncrementalSnapshotContext;
 import io.debezium.pipeline.source.spi.SnapshotProgressListener;
-import io.debezium.pipeline.txmetadata.TransactionContext;
 import io.debezium.relational.Column;
 import io.debezium.relational.RelationalSnapshotChangeEventSource;
 import io.debezium.relational.Table;
@@ -166,7 +165,7 @@ public class SqlServerSnapshotChangeEventSource extends RelationalSnapshotChange
                 null,
                 false,
                 1,
-                new TransactionContext(),
+                connectorConfig.getTransactionMetadataFactory().getTransactionContext(),
                 carriedIncrementalContext != null ? carriedIncrementalContext : new SqlServerIncrementalSnapshotContext<>());
     }
 
