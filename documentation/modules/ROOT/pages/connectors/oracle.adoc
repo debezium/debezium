@@ -5764,6 +5764,19 @@ The property adds following headers:
 `__debezium.context.connectorLogicalName`:: The logical name of the {prodname} connector.
 `__debezium.context.taskId`:: The unique identifier of the connector task.
 `__debezium.context.connectorName`::  The name of the {prodname} connector.
+
+|[[oracle-property-event-position-enabled]]<<oracle-property-event-position-enabled, `event.position.enabled`>>
+|false
+|Specifies whether {prodname} adds to each streaming change event the `__debezium.event.position` header, which identifies the event in the source and stays the same when the connector sends the event again after a restart.
+For more information, see xref:configuration/eos.adoc#event-positions[Event positions].
+
+The position of an Oracle event depends on the adapter:
+
+LogMiner, buffered and unbuffered:: The commit SCN of the event's transaction, as in the `commit_scn` field of the event's `source` block, the transaction id, and the sequence of the event in the transaction, the `txSeq` value of the offset.
+OpenLogReplicator:: The SCN and the index of the change, the `scn` and `scn_idx` values of the offset, and the transaction id.
+XStream:: The LCR position of the change, the `lcr_position` value of the offset.
+
+Events that a snapshot reads get no position.
 |===
 
 // Type: reference

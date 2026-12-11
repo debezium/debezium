@@ -68,6 +68,24 @@ public class OpenLogReplicatorAdapter extends AbstractStreamingAdapter<OpenLogRe
         };
     }
 
+    /**
+     * The SCN and the index that OpenLogReplicator gives the change, and its transaction id,
+     * {@code olr1:scn=<scn>;idx=<index>;tx=<transaction id>}. The changes of a transaction share its SCN, and the index
+     * tells them apart. After a restart, the connector reads the transaction of the stored offset again from its start
+     * and skips its changes up to the stored index, so a change read again gets the same values. The transaction id is
+     * part of the position because that skip also compares it.
+     */
+    @Override
+    public Optional<String> getEventPosition(OracleOffsetContext offsetContext) {
+        final Scn scn = offsetContext.getScn();
+        final Long scnIndex = offsetContext.getScnIndex();
+        final String transactionId = offsetContext.getTransactionId();
+        if (scn == null || scn.isNull() || scnIndex == null || transactionId == null) {
+            return Optional.empty();
+        }
+        return Optional.of("olr1:scn=" + scn + ";idx=" + scnIndex + ";tx=" + transactionId);
+    }
+
     @Override
     public OffsetContext.Loader<OracleOffsetContext> getOffsetContextLoader() {
         return new OpenLogReplicatorOracleOffsetContextLoader(connectorConfig);

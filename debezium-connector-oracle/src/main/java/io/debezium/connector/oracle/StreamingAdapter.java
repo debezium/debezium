@@ -6,6 +6,7 @@
 package io.debezium.connector.oracle;
 
 import java.sql.SQLException;
+import java.util.Optional;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.base.ChangeEventQueueMetrics;
@@ -132,6 +133,18 @@ public interface StreamingAdapter<T extends AbstractOracleStreamingChangeEventSo
      * @return the {@code Scn} stored in the offset
      */
     Scn getOffsetScn(OracleOffsetContext offsetContext);
+
+    /**
+     * Returns the position of the streaming event that the offset context describes, see
+     * {@link OffsetContext#getEventPosition()}. Each adapter builds it from the offset values that it uses to skip the
+     * events it already sent when it resumes after a restart.
+     *
+     * @param offsetContext the offset context of the current streaming event, should never be {@code null}
+     * @return the position, or empty if the adapter cannot tell one that stays the same when the event is read again
+     */
+    default Optional<String> getEventPosition(OracleOffsetContext offsetContext) {
+        return Optional.empty();
+    }
 
     /**
      * Creates a copy of the existing offsets.

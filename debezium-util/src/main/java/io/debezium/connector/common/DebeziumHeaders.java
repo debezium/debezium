@@ -13,4 +13,9 @@ public class DebeziumHeaders {
     public static final String DEBEZIUM_TASK_ID_HEADER = DEBEZIUM_CONTEXT_HEADER_PREFIX + "taskId";
     public static final String DEBEZIUM_CONNECTOR_NAME_HEADER = DEBEZIUM_CONTEXT_HEADER_PREFIX + "connectorName";
     public static final String DEBEZIUM_CONNECTOR_RUN_ID = DEBEZIUM_CONTEXT_HEADER_PREFIX + "runId";
+    /**
+     * The position of a streaming change event in the source, when {@code event.position.enabled} is set: an opaque value that
+     * identifies the event and stays the same when the connector reads the event again after a restart.
+     */
+    public static final String DEBEZIUM_EVENT_POSITION_HEADER = DEBEZIUM_HEADER_PREFIX + "event.position";
 }
