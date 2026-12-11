@@ -5,6 +5,7 @@
  */
 package io.debezium.connector.oracle.logminer.buffered;
 
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
@@ -84,8 +85,20 @@ public final class PartialRollbackFilter implements IntPredicate {
     // How far the rollback rows of a multi-row insert have reverted its rows
     private final MultiRowInsertCursor multiRowInsert = new MultiRowInsertCursor();
 
+    // The rows of the multi-row insert that the walks searched last, by row id
+    private final MultiRowInsertRows multiRowInsertRows = new MultiRowInsertRows();
+
+    // The runs of rollback rows resolved so far, which a walk steps back over at once
+    private final RollbackRuns runs = new RollbackRuns();
+
+    // The event that the walk of the rollback row being resolved found before its run of rollback rows
+    private int beforeRun;
+
     // The rollback rows resolved by a walk rather than by the cursor
     private int walks;
+
+    // The events that the walks looked at while stepping back to the change of a rollback row
+    private int steps;
 
     private PartialRollbackFilter(String transactionId, OracleEventFormat metadata, IntFunction<LogMinerEvent> eventLoader) {
         this.transactionId = transactionId;
@@ -127,6 +140,9 @@ public final class PartialRollbackFilter implements IntPredicate {
             }
         }
 
+        // The filter is kept while the events are dispatched, and from here on it only reads the marked positions
+        filter.runs.release();
+        filter.multiRowInsertRows.release();
         return filter;
     }
 
@@ -343,6 +359,14 @@ public final class PartialRollbackFilter implements IntPredicate {
     }
 
     /**
+     * @return the number of events that the walks looked at while stepping back to the change of a rollback row
+     */
+    @VisibleForTesting
+    int steps() {
+        return steps;
+    }
+
+    /**
      * Marks the events that the rollback row at {@code markerId} undoes, from the matched change up to, and
      * excluding, the first rollback row of the run that ends at it.
      */
@@ -355,10 +379,13 @@ public final class PartialRollbackFilter implements IntPredicate {
         rolledBackEntry = NONE;
         lobStartEntry = NONE;
         lobStmt = false;
+        beforeRun = NONE;
 
         final int row = multiRowInsert.next(markerId);
         if (row != NONE) {
             skipped.set(row);
+            // The rollback row directly follows the one that reverted the row before, so it joins its run
+            runs.extendTo(multiRowInsert.rollback, markerId);
             multiRowInsert.moveTo(row, markerId);
             return;
         }
@@ -368,6 +395,9 @@ public final class PartialRollbackFilter implements IntPredicate {
         if (findChangeOfRow() && extendOverStatement()) {
             skipRolledBackStatement();
         }
+
+        // The walk stepped back over every rollback row between the first of the run and this one
+        runs.push(end, markerId, beforeRun == NONE ? end - 1 : beforeRun);
     }
 
     /**
@@ -381,12 +411,25 @@ public final class PartialRollbackFilter implements IntPredicate {
             final int entry = cursor;
             cursor = previousLive(cursor);
 
+            steps++;
             final EventType eventType = tx.eventType(entry);
             if (tx.isRollback(entry)) {
-                end = entry;
+                if (runs.endsAt(entry)) {
+                    // The rollback rows of a resolved run are stepped over at once, a walk per rollback row over
+                    // all the rollback rows before it would make a run of n rollback rows quadratic
+                    end = runs.start();
+                    cursor = skipped.previousClearBit(runs.before());
+                    runs.pop();
+                }
+                else {
+                    runs.clear();
+                    end = entry;
+                }
                 continue;
             }
-            else if (isOtherTable(entry)) {
+            beforeRun = entry;
+
+            if (isOtherTable(entry)) {
                 logCannotApplyRollbackToSavepointWarning("TABLE_NAME", tx.tableId(entry));
                 return false;
             }
@@ -463,21 +506,40 @@ public final class PartialRollbackFilter implements IntPredicate {
      * @return the position of the reverted row, or {@link #NONE} if it is not a row of the statement
      */
     private int findRowOfMultiRowInsert(int last) {
-        if (tx.rsId(last) == null) {
+        if (!tx.hasRsId(last)) {
             return NONE;
         }
 
-        for (int entry = previousLive(last); entry >= 0; entry = previousLive(entry)) {
-            if (tx.isRollback(entry) || tx.eventType(entry) != EventType.INSERT || !tx.sameRsId(entry, last) || !tx.sameTable(entry, rollbackEvent)) {
-                return NONE;
-            }
-
-            if (tx.sameRowId(entry, rollbackEvent)) {
-                // Only this row is reverted, the rows inserted after it are reverted by the rollback rows that follow
-                return entry;
+        if (multiRowInsertRows.covers(last)) {
+            final int row = multiRowInsertRows.find(last);
+            if (row != MultiRowInsertRows.STALE) {
+                return row;
             }
         }
-        return NONE;
+        else if (!multiRowInsertRows.searchedBefore(last)) {
+            // Most statements are searched once, by the first rollback row that reverts one of their rows
+            for (int entry = previousLive(last); entry >= 0 && isRowOfMultiRowInsert(entry, last); entry = previousLive(entry)) {
+                steps++;
+                if (tx.sameRowId(entry, rollbackEvent)) {
+                    // Only this row is reverted, the rows inserted after it are reverted by the rollback rows that follow
+                    return entry;
+                }
+            }
+            return NONE;
+        }
+
+        // A statement that is searched again is searched by row id from here on, a search over its rows per rollback
+        // row would make n rollback rows that revert none of its m rows cost n times m
+        multiRowInsertRows.collect(last);
+        return multiRowInsertRows.find(last);
+    }
+
+    /**
+     * @return whether the event is a live row of the multi-row insert that ends at {@code last}, on the table of the
+     *         rollback row
+     */
+    private boolean isRowOfMultiRowInsert(int entry, int last) {
+        return !tx.isRollback(entry) && tx.eventType(entry) == EventType.INSERT && tx.sameRsId(entry, last) && tx.sameTable(entry, rollbackEvent);
     }
 
     /**
@@ -654,6 +716,204 @@ public final class PartialRollbackFilter implements IntPredicate {
             marker = eventLoader.apply(rollbackEvent);
         }
         return marker;
+    }
+
+    /**
+     * The runs of rollback rows that have been resolved, in the order of their positions.
+     * <p>
+     * A run is a sequence of rollback rows with no live event between them. The walk of a rollback row first steps back
+     * over the rollback rows before it, which are a run that the walks of those rows have already stepped over. Each
+     * run keeps the position of its first rollback row, where the events that its rows undo end, and the position of
+     * the event that was found before it, so the next walk steps over the whole run at once.
+     * <p>
+     * The events between two runs can all be undone later, which leaves the two as one run. The events a walk marks
+     * always end at the run of its rollback row, so only the last two runs can become one, and the walk that steps over
+     * the last run then reaches the last rollback row of the one before it.
+     */
+    private final class RollbackRuns {
+
+        private int[] starts = new int[8];
+        private int[] ends = new int[8];
+        private int[] befores = new int[8];
+        private int size;
+
+        /**
+         * @param position the position of a rollback row
+         * @return whether the last run ends at the rollback row and its first rollback row is still live
+         */
+        boolean endsAt(int position) {
+            return size > 0 && ends[size - 1] == position && !skipped.get(starts[size - 1]);
+        }
+
+        /**
+         * @return the position of the first rollback row of the last run
+         */
+        int start() {
+            return starts[size - 1];
+        }
+
+        /**
+         * @return a position at or after the nearest live event before the last run, with only skipped events and
+         *         the run's own rollback rows between them
+         */
+        int before() {
+            return befores[size - 1];
+        }
+
+        void pop() {
+            size--;
+        }
+
+        void clear() {
+            size = 0;
+        }
+
+        void release() {
+            size = 0;
+            starts = null;
+            ends = null;
+            befores = null;
+        }
+
+        void push(int start, int end, int before) {
+            if (size == starts.length) {
+                starts = Arrays.copyOf(starts, size * 2);
+                ends = Arrays.copyOf(ends, size * 2);
+                befores = Arrays.copyOf(befores, size * 2);
+            }
+            starts[size] = start;
+            ends[size] = end;
+            befores[size] = before;
+            size++;
+        }
+
+        /**
+         * Adds a rollback row to the last run if it ends at the rollback row directly before it, or starts a new run.
+         */
+        void extendTo(int previousRollback, int rollback) {
+            if (endsAt(previousRollback)) {
+                ends[size - 1] = rollback;
+            }
+            else {
+                clear();
+                push(rollback, rollback, rollback - 1);
+            }
+        }
+    }
+
+    /**
+     * The rows of a multi-row insert by row id, collected when the statement is searched a second time.
+     * <p>
+     * The rows are the ones a search from the last row of the statement would look at: the live events before it, down
+     * to the first that is not an insert of the same table and RS_ID. Events are only ever marked, never restored, so
+     * as long as that first event is live, a later search looks at no row that was not collected. A row id that was
+     * not collected is then not a row of the statement. A collected row can have been marked since, and so can the
+     * last row of the statement, which leaves a row before it as the last one; a row that is no longer one a search
+     * would look at is {@link #STALE}, and the rows are collected again.
+     * <p>
+     * The rows are kept as a hash table of their positions alone, since the row ids are read from the fields of the
+     * transaction's events. A row id is found by probing from the slot of its hash to the first empty one.
+     */
+    private final class MultiRowInsertRows {
+
+        static final int STALE = -2;
+
+        private static final int INITIAL_CAPACITY = 16;
+
+        // The positions of the rows, NONE in an empty slot; the length is a power of two and at least twice the rows
+        private int[] slots;
+        private int count;
+        // The last row of the statement when its rows were collected, and the event that ended the collection
+        private int last = NONE;
+        private int stop = NONE;
+        // The last row of the statement that was searched without collecting its rows
+        private int searched = NONE;
+
+        /**
+         * @param last the position of the last live row of a statement
+         * @return whether the collected rows are the ones a search from that row would look at
+         */
+        boolean covers(int last) {
+            if (slots == null || last > this.last || (stop != NONE && skipped.get(stop)) || !tx.sameTable(this.last, rollbackEvent)) {
+                return false;
+            }
+            return last == this.last || slots[slotOf(last)] == last;
+        }
+
+        /**
+         * @return whether the statement that ends at {@code last} was already searched, which is remembered if not
+         */
+        boolean searchedBefore(int last) {
+            if (searched == last) {
+                return true;
+            }
+            searched = last;
+            return false;
+        }
+
+        /**
+         * @param last the position of the last live row of the statement
+         * @return the position of the row that the rollback row reverts, {@link #NONE} if it is not a row of the
+         *         statement, or {@link #STALE} if the rows have to be collected again
+         */
+        int find(int last) {
+            final int row = slots[slotOf(rollbackEvent)];
+            if (row == NONE) {
+                return NONE;
+            }
+            // A row id that is collected twice is kept for the row nearest to the rollback row, as a search finds it
+            return row >= last || skipped.get(row) ? STALE : row;
+        }
+
+        void collect(int last) {
+            slots = new int[INITIAL_CAPACITY];
+            Arrays.fill(slots, NONE);
+            count = 0;
+            this.last = last;
+            int entry = previousLive(last);
+            while (entry >= 0 && isRowOfMultiRowInsert(entry, last)) {
+                steps++;
+                add(entry);
+                entry = previousLive(entry);
+            }
+            stop = entry;
+        }
+
+        void release() {
+            slots = null;
+        }
+
+        private void add(int row) {
+            final int slot = slotOf(row);
+            if (slots[slot] != NONE) {
+                // The row id of a row nearer to the rollback row
+                return;
+            }
+            slots[slot] = row;
+            if (++count * 2 > slots.length) {
+                final int[] rows = slots;
+                slots = new int[rows.length * 2];
+                Arrays.fill(slots, NONE);
+                for (int collected : rows) {
+                    if (collected != NONE) {
+                        slots[slotOf(collected)] = collected;
+                    }
+                }
+            }
+        }
+
+        /**
+         * @param id the position of an event
+         * @return the slot that holds the row with the row id of the event, or the empty slot where it would be
+         */
+        private int slotOf(int id) {
+            final int mask = slots.length - 1;
+            int slot = tx.rowIdHash(id) & mask;
+            while (slots[slot] != NONE && !tx.sameRowId(slots[slot], id)) {
+                slot = (slot + 1) & mask;
+            }
+            return slot;
+        }
     }
 
     /**
