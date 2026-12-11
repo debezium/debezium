@@ -824,6 +824,87 @@ public abstract class AbstractPartialRollbackFilterTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3192")
+    public void testRollbackLargeNumberOfUnmatchedRowsAfterMultiRowInsert() throws Exception {
+        // INSERT INTO MULTIROW SELECT LEVEL, 'kept' FROM DUAL CONNECT BY LEVEL <= 2000;
+        // The rollback rows revert rows that are not rows of the statement, so none is applied and each is reported; the
+        // rows of the statement are searched by row id rather than one by one for each rollback row
+        final int rows = 2_000;
+        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        final String[] rowIds = new String[2 * rows];
+        for (int i = 0; i < rowIds.length; i++) {
+            rowIds[i] = "CCCCCCCCCCCCCCC" + alphabet.charAt(i / 4096) + alphabet.charAt(i / 64 % 64) + alphabet.charAt(i % 64);
+        }
+
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        final List<LogMinerEvent> events = new ArrayList<>();
+        for (int i = 0; i < rows; i++) {
+            events.add(event(EventType.INSERT, 0, rowIds[i], "1"));
+        }
+        for (int i = 0; i < rows; i++) {
+            events.add(event(EventType.DELETE, 1, rowIds[rows + i], "u" + i));
+        }
+
+        final List<LogMinerEvent> expected = events;
+        final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+        final Transaction transaction = transaction("1");
+        for (LogMinerEvent event : events) {
+            addEvent(cache, transaction, event);
+        }
+
+        final PartialRollbackFilter filter = (PartialRollbackFilter) PartialRollbackFilter.forTransaction(cache, transaction, isLobMined(cache, transaction));
+        final List<LogMinerEvent> result = new ArrayList<>();
+        cache.forEachEventFiltered(transaction, filter, result::add);
+        assertThat(result).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
+        assertThat(filter.walks()).isEqualTo(rows);
+        // The rows of the statement are looked at twice, by the first search and when they are collected by row id
+        assertThat(filter.steps()).isLessThanOrEqualTo(4 * rows);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3192")
+    public void testRollbackEveryOtherRowOfLargeMultiRowInsert() throws Exception {
+        // INSERT INTO MULTIROW SELECT LEVEL, 'half kept' FROM DUAL CONNECT BY LEVEL <= 2000;
+        // The rollback rows revert every other row of the statement, so none reverts the row after the one reverted
+        // before it and each is resolved by a walk, which finds its row by row id
+        final int rows = 2_000;
+        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        final String[] rowIds = new String[rows];
+        for (int i = 0; i < rowIds.length; i++) {
+            rowIds[i] = "CCCCCCCCCCCCCCC" + alphabet.charAt(i / 4096) + alphabet.charAt(i / 64 % 64) + alphabet.charAt(i % 64);
+        }
+
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        final List<LogMinerEvent> events = new ArrayList<>();
+        final List<LogMinerEvent> expected = new ArrayList<>();
+        for (int i = 0; i < rows; i++) {
+            events.add(event(EventType.INSERT, 0, rowIds[i], "1"));
+            if (i % 2 == 1) {
+                expected.add(event(EventType.INSERT, 0, rowIds[i], "1"));
+            }
+        }
+        for (int i = 0; i < rows; i += 2) {
+            events.add(event(EventType.DELETE, 1, rowIds[i], "u" + i));
+            expected.add(event(EventType.DELETE, 1, rowIds[i], "u" + i));
+        }
+
+        final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+        final Transaction transaction = transaction("1");
+        for (LogMinerEvent event : events) {
+            addEvent(cache, transaction, event);
+        }
+
+        final PartialRollbackFilter filter = (PartialRollbackFilter) PartialRollbackFilter.forTransaction(cache, transaction, isLobMined(cache, transaction));
+        final List<LogMinerEvent> result = new ArrayList<>();
+        cache.forEachEventFiltered(transaction, filter, result::add);
+        assertThat(result).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        assertThat(filter.walks()).isEqualTo(rows / 2);
+        assertThat(filter.steps()).isLessThanOrEqualTo(4 * rows);
+    }
+
+    @Test
     @FixFor("debezium/dbz#2935")
     public void testRollbackMultiRowInsertOutOfOrder() throws Exception {
         // When a rollback row does not revert the next row of the statement, it is resolved by the walk instead
