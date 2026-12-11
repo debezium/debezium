@@ -18,14 +18,7 @@ endif::community[]
 A {prodname} connector works in the Kafka Connect framework to capture each row-level change in a database by generating a change event record.
 
 // Type: concept
-// Title: Avro serialization for compact change event records and schema evolution
-// ModuleID: avro-serialization-for-compact-change-event-records-and-schema-evolution
-[id="overview-of-debezium-avro-serialization"]
-== Overview of Avro serialization
-
-// Type: concept
 // Title: Reduce change event message size and support schema evolution with Avro
-
 [id="use-avro-to-serialize-change-event-records"]
 == Reduce change event message size and support schema evolution with Avro
 
