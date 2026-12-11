@@ -5,19 +5,30 @@
  */
 package io.debezium.embedded.async;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.connect.connector.Task;
+import org.apache.kafka.connect.runtime.standalone.StandaloneConfig;
 import org.apache.kafka.connect.source.SourceRecord;
 
+import io.debezium.config.Configuration;
 import io.debezium.connector.simple.SimpleSourceConnector;
+import io.debezium.engine.DebeziumEngine;
+import io.debezium.spi.storage.OffsetStore;
+import io.debezium.storage.kafka.offset.KafkaFileOffsetProvider;
+import io.debezium.storage.kafka.offset.TransactionalFileOffsetStoreProvider.Transaction;
 
 /**
  * Utility classes and functions useful for testing implementations of {@link DebeziumEngine}.
@@ -69,6 +80,23 @@ public class DebeziumAsyncEngineTestUtils {
             List<Map<String, String>> configs = new ArrayList<>();
             for (int i = 0; i < maxTasks; i++) {
                 configs.add(config);
+            }
+            return configs;
+        }
+    }
+
+    /**
+     * Runs its tasks on partitions of their own, {@code task-1}, {@code task-2}, and so on.
+     */
+    public static class MultiPartitionSimpleSourceConnector extends MultiTaskSimpleSourceConnector {
+
+        @Override
+        public List<Map<String, String>> taskConfigs(int maxTasks) {
+            final List<Map<String, String>> configs = new ArrayList<>();
+            for (Map<String, String> config : super.taskConfigs(maxTasks)) {
+                final Map<String, String> taskConfig = new HashMap<>(config);
+                taskConfig.put(SimpleSourceConnector.PARTITION_NAME, "task-" + (configs.size() + 1));
+                configs.add(taskConfig);
             }
             return configs;
         }
@@ -164,6 +192,134 @@ public class DebeziumAsyncEngineTestUtils {
 
         private static long id(Map<String, ?> offset) {
             return offset == null ? 0 : ((Number) offset.get("id")).longValue();
+        }
+    }
+
+    /**
+     * Reads the offset of a partition as the file offset store holds it, with the checkpoints of the commit participants.
+     */
+    public static Map<String, Object> storedOffset(Path file, String engineName, Map<String, ?> partition) {
+        final OffsetStore store = fileOffsetStore(file);
+        try {
+            return store.createReader(engineName).offset(partition);
+        }
+        finally {
+            store.stop();
+        }
+    }
+
+    public static OffsetStore fileOffsetStore(Path file) {
+        final OffsetStore store = new KafkaFileOffsetProvider().create();
+        store.configure(Configuration.create().with(StandaloneConfig.OFFSET_STORAGE_FILE_FILENAME_CONFIG, file.toString()).build());
+        store.start();
+        return store;
+    }
+
+    /**
+     * Records the calls of the engine in a list shared by the participants, as {@code "<method> <name> <commit id>"}.
+     */
+    public static class RecordingCommitParticipant implements DebeziumEngine.CommitParticipant {
+
+        @FunctionalInterface
+        public interface Prepare {
+            Optional<Map<String, ?>> prepare(long commitId) throws Exception;
+        }
+
+        protected final String name;
+        protected final List<String> calls;
+        private final Prepare prepare;
+        public final List<DebeziumEngine.CommittedOffsets> commits = new CopyOnWriteArrayList<>();
+        public final Map<Map<String, ?>, Map<String, ?>> restored = new ConcurrentHashMap<>();
+
+        public RecordingCommitParticipant(String name, List<String> calls, Prepare prepare) {
+            this.name = name;
+            this.calls = calls;
+            this.prepare = prepare;
+        }
+
+        @Override
+        public String name() {
+            return name;
+        }
+
+        @Override
+        public Optional<Map<String, ?>> prepare(long commitId) throws Exception {
+            calls.add("prepare " + name + " " + commitId);
+            return prepare.prepare(commitId);
+        }
+
+        @Override
+        public void committed(DebeziumEngine.CommittedOffsets committed) {
+            calls.add("committed " + name + " " + committed.id());
+            commits.add(committed);
+        }
+
+        @Override
+        public void aborted(long commitId, Throwable cause) {
+            calls.add("aborted " + name + " " + commitId);
+        }
+
+        @Override
+        public void restored(Map<String, ?> sourcePartition, Map<String, ?> checkpoint) {
+            calls.add("restored " + name);
+            restored.put(sourcePartition, checkpoint);
+        }
+    }
+
+    /**
+     * A transactional participant that writes the records it receives in a {@link Transaction}, and records its calls as
+     * {@link RecordingCommitParticipant} does, with {@code "transaction <name> <commit id>"} and {@code "commit <name> <commit id>"}.
+     */
+    public static class RecordingTransactionalCommitParticipant extends RecordingCommitParticipant
+            implements DebeziumEngine.TransactionalCommitParticipant<Transaction> {
+
+        @FunctionalInterface
+        public interface Commit {
+            void commit(long commitId, Transaction transaction) throws Exception;
+        }
+
+        private final Commit commit;
+        private final List<Object> open = new ArrayList<>();
+        private Transaction transaction = new Transaction();
+        public final List<Object> committedData = new CopyOnWriteArrayList<>();
+        public final List<Transaction> aborted = new CopyOnWriteArrayList<>();
+
+        public RecordingTransactionalCommitParticipant(String name, List<String> calls, Prepare prepare, Commit commit) {
+            super(name, calls, prepare);
+            this.commit = commit;
+        }
+
+        public synchronized void write(Object data) {
+            open.add(data);
+        }
+
+        @Override
+        public Class<Transaction> transactionType() {
+            return Transaction.class;
+        }
+
+        @Override
+        public synchronized Transaction transaction(long commitId) {
+            calls.add("transaction " + name + " " + commitId);
+            return transaction;
+        }
+
+        @Override
+        public synchronized void commit(long commitId) throws Exception {
+            calls.add("commit " + name + " " + commitId);
+            commit.commit(commitId, transaction);
+            committedData.addAll(open);
+            open.clear();
+            transaction = new Transaction();
+        }
+
+        @Override
+        public synchronized void aborted(long commitId, Throwable cause) {
+            super.aborted(commitId, cause);
+            transaction.abort();
+            aborted.add(transaction);
+            open.clear();
+            transaction = new Transaction();
         }
     }
 }
