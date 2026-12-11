@@ -10,12 +10,21 @@ import static org.assertj.core.api.Assertions.assertThatNoException;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
+import org.bson.BsonDocument;
+import org.bson.BsonDocumentReader;
+import org.bson.BsonString;
+import org.bson.codecs.DecoderContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.mongodb.MongoClientSettings;
+import com.mongodb.client.model.changestream.ChangeStreamDocument;
+
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
+import io.debezium.connector.mongodb.events.BufferingChangeStreamCursor.ResumableChangeStreamEvent;
 import io.debezium.doc.FixFor;
 import io.debezium.pipeline.txmetadata.TestTransactionMetadataFactory;
 
@@ -221,5 +230,47 @@ public class MongoDbOffsetContextTest {
                 context.getTransactionContext(),
                 tx -> context.getOffset(),
                 offset -> configLoader.load(offset).getTransactionContext());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldTellTheSameEventPositionWhenTheEventIsReadAgain() {
+        // Two inserts of one transaction: the same cluster time, lsid and txnNumber, and different resume tokens.
+        final String firstToken = "8267A1B2C3000000012B042C0100296E5A1004";
+        final String secondToken = "8267A1B2C3000000012B042C0102296E5A1004";
+
+        // The connector stores the offset of the first event, then sends the second one.
+        final MongoDbOffsetContext context = MongoDbOffsetContext.empty(connectorConfig);
+        context.changeStreamEvent(transactionInsert(firstToken, 1));
+        final Optional<String> first = context.getEventPosition();
+        final Map<String, ?> storedOffset = context.getOffset();
+        context.changeStreamEvent(transactionInsert(secondToken, 2));
+        assertThat(context.getEventPosition()).isPresent().isNotEqualTo(first);
+        assertThat(first).contains("mongo1:" + firstToken);
+        assertThat(context.getEventPosition()).contains("mongo1:" + secondToken);
+
+        // After a restart from the stored offset, the connector reads the second event again.
+        final MongoDbOffsetContext restarted = loader.load(storedOffset);
+        assertThat(restarted.getEventPosition()).isEmpty();
+        restarted.changeStreamEvent(transactionInsert(secondToken, 2));
+        assertThat(restarted.getEventPosition()).isEqualTo(context.getEventPosition());
+
+        // A heartbeat and a snapshot read have no position.
+        restarted.noEvent(new ResumableChangeStreamEvent<>(new BsonDocument("_data", new BsonString("8267A1B2C4000000012B0429296E1404"))));
+        assertThat(restarted.getEventPosition()).isEmpty();
+        restarted.changeStreamEvent(transactionInsert(secondToken, 2));
+        restarted.startInitialSnapshot();
+        restarted.readEvent(new CollectionId("db", "c1"), null);
+        assertThat(restarted.getEventPosition()).isEmpty();
+    }
+
+    private static ChangeStreamDocument<BsonDocument> transactionInsert(String token, int id) {
+        final BsonDocument document = BsonDocument.parse("{operationType: 'insert', ns: {db: 'db', coll: 'c1'}, "
+                + "clusterTime: {$timestamp: {t: 1738650307, i: 1}}, "
+                + "lsid: {id: {$binary: {base64: 'q83vEjRWeJCrze8SNFZ4kA==', subType: '04'}}}, txnNumber: {$numberLong: '3'}}")
+                .append("_id", new BsonDocument("_data", new BsonString(token)))
+                .append("documentKey", BsonDocument.parse("{_id: " + id + "}"));
+        return ChangeStreamDocument.createCodec(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry())
+                .decode(new BsonDocumentReader(document), DecoderContext.builder().build());
     }
 }

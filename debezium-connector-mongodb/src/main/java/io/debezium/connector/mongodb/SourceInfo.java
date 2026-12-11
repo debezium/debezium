@@ -164,13 +164,22 @@ public final class SourceInfo extends BaseSourceInfo {
         return position != null ? position.resumeToken : null;
     }
 
+    /**
+     * @return the resume token of the current change stream data event, or {@code null} for snapshot reads and for
+     *         positions without an event, such as heartbeats
+     */
+    BsonDocument eventResumeToken() {
+        return snapshot() == SnapshotRecord.FALSE ? eventResumeToken : null;
+    }
+
     String eventResumeTokenJson() {
-        if (snapshot() != SnapshotRecord.FALSE || eventResumeToken == null) {
+        final BsonDocument token = eventResumeToken();
+        if (token == null) {
             return null;
         }
 
         // Defer serialization until the source struct is built for the current data event.
-        return jsonSerialization.getDocumentValue(eventResumeToken);
+        return jsonSerialization.getDocumentValue(token);
     }
 
     public BsonTimestamp lastTimestamp() {

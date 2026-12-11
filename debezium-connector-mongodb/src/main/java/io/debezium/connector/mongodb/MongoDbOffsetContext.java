@@ -113,6 +113,21 @@ public class MongoDbOffsetContext extends CommonOffsetContext<SourceInfo> {
     public void preSnapshotCompletion() {
     }
 
+    /**
+     * The {@code _data} value of the resume token of the change stream event, the token after which the connector resumes.
+     * A change stream with the same options gives an event the same token each time it reads it, and gives different tokens
+     * to different events, also to the events of one transaction, which share the cluster time, {@code lsid} and
+     * {@code txnNumber}. Snapshot reads and heartbeats have no resume token of an event, so they get no position.
+     */
+    @Override
+    public Optional<String> getEventPosition() {
+        final BsonDocument token = sourceInfo.eventResumeToken();
+        if (token == null || !token.isString("_data")) {
+            return Optional.empty();
+        }
+        return Optional.of("mongo1:" + token.getString("_data").getValue());
+    }
+
     @Override
     public TransactionContext getTransactionContext() {
         return transactionContext;

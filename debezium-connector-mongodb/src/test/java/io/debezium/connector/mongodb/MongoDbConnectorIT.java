@@ -17,6 +17,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -73,6 +75,7 @@ import io.debezium.data.Envelope;
 import io.debezium.data.Envelope.Operation;
 import io.debezium.data.VerifyRecord;
 import io.debezium.doc.FixFor;
+import io.debezium.embedded.EventPositions;
 import io.debezium.heartbeat.Heartbeat;
 import io.debezium.junit.SkipWhenDatabaseVersion;
 import io.debezium.junit.logging.LogInterceptor;
@@ -2129,6 +2132,65 @@ public class MongoDbConnectorIT extends AbstractMongoConnectorIT {
             verifyNotFromInitialSnapshot(record);
             verifyCreateOperation(record);
         });
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldTellTheSameEventPositionsWhenResumingInTheMiddleOfATransaction() throws Exception {
+        assumeTrue(TestHelper.transactionsSupported(), "Transactions not supported in the server");
+        config = TestHelper.getConfiguration(mongo).edit()
+                .with(MongoDbConnectorConfig.POLL_INTERVAL_MS, 10)
+                .with(MongoDbConnectorConfig.COLLECTION_INCLUDE_LIST, "dbit.restaurants")
+                .with(CommonConnectorConfig.TOPIC_PREFIX, "mongo")
+                .with(MongoDbConnectorConfig.SNAPSHOT_MODE, MongoDbConnectorConfig.SnapshotMode.NO_DATA)
+                .with(CommonConnectorConfig.EVENT_POSITION_ENABLED, true)
+                .build();
+        context = new MongoDbTaskContext(config);
+        TestHelper.cleanDatabase(mongo, "dbit");
+
+        // Stores an offset before the transaction, from which a run without a restart reads it all.
+        start(MongoDbConnector.class, config);
+        waitForStreamingRunning("mongodb", "mongo");
+        try (var client = connect()) {
+            client.getDatabase("dbit").getCollection("restaurants").insertOne(new Document("name", "Before the transaction"));
+        }
+        consumeRecordsByTopic(1);
+        stopConnector();
+        final Path offsets = Testing.Files.createTestingPath("file-connector-offsets-position.txt").toAbsolutePath();
+        java.nio.file.Files.copy(OFFSET_STORE_PATH, offsets, StandardCopyOption.REPLACE_EXISTING);
+
+        // One transaction: four inserts, then the delete of the first document, which also gets a tombstone. All its events
+        // have the same cluster time, lsid and txnNumber.
+        try (var client = connect(); var session = client.startSession()) {
+            final MongoCollection<Document> collection = client.getDatabase("dbit").getCollection("restaurants");
+            session.startTransaction();
+            storeDocuments(session, collection, "restaurants2.json");
+            collection.deleteOne(session, new Document("name", "Wilken'S Fine Food"));
+            session.commitTransaction();
+        }
+        final int events = 6;
+
+        // The first run stops at the third insert, in the middle of the transaction.
+        start(MongoDbConnector.class, config, record -> {
+            final Struct value = (Struct) record.value();
+            return value != null && value.getString("after") != null && value.getString("after").contains("Taste The Tropics Ice Cream");
+        });
+        final List<SourceRecord> resumed = new ArrayList<>(consumeRecordsByTopic(2).allRecordsInOrder());
+        waitForEngineShutdown();
+        stopConnector();
+
+        start(MongoDbConnector.class, config);
+        resumed.addAll(consumeRecordsByTopic(events - 2).allRecordsInOrder());
+        stopConnector();
+
+        java.nio.file.Files.copy(offsets, OFFSET_STORE_PATH, StandardCopyOption.REPLACE_EXISTING);
+        start(MongoDbConnector.class, config);
+        final List<SourceRecord> uninterrupted = consumeRecordsByTopic(events).allRecordsInOrder();
+        stopConnector();
+
+        assertThat(resumed).hasSize(events);
+        assertThat(resumed.stream().map(record -> EventPositions.of(record).orElse(null)).toList()).doesNotContainNull().doesNotHaveDuplicates()
+                .containsExactlyElementsOf(uninterrupted.stream().map(record -> EventPositions.of(record).orElse(null)).toList());
     }
 
     @Test
