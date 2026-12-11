@@ -746,7 +746,8 @@ The message contains a logical representation of the table schema.
       "table": "customers",
       "change_lsn": null,
       "commit_lsn": "00000025:00000d98:00a2",
-      "event_serial_no": null
+      "event_serial_no": null,
+      "command_id": null
     },
     "ts_ms": 1588252618953,
     "databaseName": "testDB",
@@ -1240,6 +1241,11 @@ The event payload contains the full state of the new row in the `after` field, a
             "type": "int64",
             "optional": true,
             "field": "event_serial_no"
+          },
+          {
+            "type": "int32",
+            "optional": true,
+            "field": "command_id"
           }
         ],
         "optional": false,
@@ -1291,7 +1297,8 @@ The event payload contains the full state of the new row in the `after` field, a
       "table": "customers",
       "change_lsn": "00000027:00000758:0003",
       "commit_lsn": "00000027:00000758:0005",
-      "event_serial_no": "1"
+      "event_serial_no": "1",
+      "command_id": 1
     },
     "op": "c",
     "ts_ms": 1559729471739,
@@ -1412,7 +1419,8 @@ The value of a change event for an update in the sample `customers` table has th
       "table": "customers",
       "change_lsn": "00000027:00000ac0:0002",
       "commit_lsn": "00000027:00000ac0:0007",
-      "event_serial_no": "2"
+      "event_serial_no": "2",
+      "command_id": 1
     },
     "op": "u",
     "ts_ms": 1559729998706,
@@ -1452,6 +1460,12 @@ The `event_serial_no` field differentiates events that carry the same position i
 * _update_ events have the value set to `2` because the update generates two events in the CDC change table of SQL Server (link:https://docs.microsoft.com/en-us/sql/relational-databases/system-tables/cdc-capture-instance-ct-transact-sql?view=sql-server-2017[see the source documentation for details]). The first event contains the old values and the second contains contains new values. The connector uses values in the first event to create the second event. The connector drops the first event.
 * When a primary key is updated SQL Server emits two events. A _delete_ event for the removal of the record with the old primary key value and a _create_ event for the addition of the record with the new primary key.
 If both operations carry the same commit and change LSNs, their event numbers are `1` and `2`, respectively; otherwise both events have the number `1`.
++
+The connector also publishes `command_id`, which is the SQL Server `__$command_id` value.
+In direct query mode, a primary key update produces a _delete_ event and a _create_ event that share the commit LSN and the change LSN.
+Both events carry `event_serial_no` with the value `1`.
+Use the `command_id` value to order them. The _delete_ event has the lower value.
+The `command_id` field is set for streaming events and is `null` for snapshot events.
 
 `op`::
 Mandatory string that describes the type of operation.
@@ -1500,7 +1514,8 @@ The value in a _delete_ change event has the same `schema` portion as _create_ a
       "table": "customers",
       "change_lsn": "00000027:00000db0:0005",
       "commit_lsn": "00000027:00000db0:0007",
-      "event_serial_no": "1"
+      "event_serial_no": "1",
+      "command_id": 1
     },
     "op": "d",
     "ts_ms": 1559730450205,

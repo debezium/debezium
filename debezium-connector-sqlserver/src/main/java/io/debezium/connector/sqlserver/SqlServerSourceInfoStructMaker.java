@@ -25,6 +25,7 @@ public class SqlServerSourceInfoStructMaker extends AbstractSourceInfoStructMake
                 .field(SourceInfo.CHANGE_LSN_KEY, Schema.OPTIONAL_STRING_SCHEMA)
                 .field(SourceInfo.COMMIT_LSN_KEY, Schema.OPTIONAL_STRING_SCHEMA)
                 .field(SourceInfo.EVENT_SERIAL_NO_KEY, Schema.OPTIONAL_INT64_SCHEMA)
+                .field(SourceInfo.COMMAND_ID_KEY, Schema.OPTIONAL_INT32_SCHEMA)
                 .build();
     }
 
@@ -48,6 +49,9 @@ public class SqlServerSourceInfoStructMaker extends AbstractSourceInfoStructMake
         }
         if (sourceInfo.getEventSerialNo() != null) {
             ret.put(SourceInfo.EVENT_SERIAL_NO_KEY, sourceInfo.getEventSerialNo());
+        }
+        if (sourceInfo.getCommandId() != null) {
+            ret.put(SourceInfo.COMMAND_ID_KEY, sourceInfo.getCommandId());
         }
         return ret;
     }
