@@ -92,7 +92,7 @@ properties([
 @Field final ZULIP_URL = 'https://debezium.zulipchat.com/api/v1'
 
 @Field final POSTGRES_TAGS = ['14', '14-alpine', '15', '15-alpine', '16', '16-alpine', '17', '17-alpine', '18', '18-alpine']
-@Field final IMAGES = ['connect', 'connect-base', 'examples/mysql', 'examples/mysql-gtids', 'examples/mysql-replication/master', 'examples/mysql-replication/replica', 'examples/mariadb', 'examples/postgres', 'examples/mongodb', 'kafka', 'server', 'operator', 'platform-conductor', 'platform-stage']
+@Field final IMAGES = ['base', 'connect', 'connect-base', 'examples/mysql', 'examples/mysql-gtids', 'examples/mysql-replication/master', 'examples/mysql-replication/replica', 'examples/mariadb', 'examples/postgres', 'examples/mongodb', 'kafka', 'server', 'operator', 'platform-conductor', 'platform-stage']
 @Field final MAVEN_CENTRAL = 'https://repo1.maven.org/maven2'
 @Field final LOCAL_MAVEN_REPO = "$HOME_DIR/.m2/repository"
 @Field final MAVEN_MEMORY = '-Xmx16g -Xms1g'
@@ -1162,6 +1162,9 @@ ${failures.collect { "  - $it" }.join('\n')}""")
                     }
                     fileUtils.modifyFile("connect-base/$nextTag/Dockerfile") {
                         it.replaceFirst('FROM \\S+', "FROM \\\$DEBEZIUM_DOCKER_REGISTRY_PRIMARY_NAME/kafka:$nextTag")
+                    }
+                    fileUtils.modifyFile("kafka/$nextTag/Dockerfile") {
+                        it.replaceFirst('FROM \\S+', "FROM \\\$DEBEZIUM_DOCKER_REGISTRY_PRIMARY_NAME/base:$nextTag")
                     }
 
                 }
