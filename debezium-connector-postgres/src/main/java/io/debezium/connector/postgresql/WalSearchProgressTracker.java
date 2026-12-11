@@ -25,6 +25,10 @@ class WalSearchProgressTracker {
     private Lsn lastReceivedLsn;
     private long lastProgressMillis;
     private long lastWarningMillis;
+    private static final long PROGRESS_LOG_INTERVAL_MILLIS = Duration.ofSeconds(10).toMillis();
+
+    private long lastProgressLogMillis;
+    private Lsn lastLoggedLsn;
 
     /**
      * @param clock the clock; may not be null
@@ -34,6 +38,7 @@ class WalSearchProgressTracker {
         this.clock = clock;
         this.warningIntervalMillis = warningInterval.toMillis();
         this.startMillis = clock.currentTimeInMillis();
+        this.lastProgressLogMillis = startMillis;
         this.lastProgressMillis = startMillis;
         this.lastWarningMillis = startMillis;
     }
@@ -87,5 +92,17 @@ class WalSearchProgressTracker {
      */
     Lsn lastReceivedLsn() {
         return lastReceivedLsn;
+    }
+
+    boolean shouldLogProgress() {
+        final long now = clock.currentTimeInMillis();
+        if (lastReceivedLsn == null || lastReceivedLsn.equals(lastLoggedLsn)
+                || now - lastProgressLogMillis < PROGRESS_LOG_INTERVAL_MILLIS
+                || now - lastProgressMillis >= PROGRESS_LOG_INTERVAL_MILLIS) {
+            return false;
+        }
+        lastProgressLogMillis = now;
+        lastLoggedLsn = lastReceivedLsn;
+        return true;
     }
 }
