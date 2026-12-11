@@ -2269,6 +2269,119 @@ public abstract class AbstractPartialRollbackFilterTest {
         assertThat(logInterceptor.containsWarnMessage("The INTERNAL events of the transaction may be missing")).isFalse();
     }
 
+    @Test
+    @FixFor("debezium/dbz#2785")
+    public void testRollbackInsertsIntoHeapAndIndexOrganizedTables() throws Exception {
+        // CREATE TABLE ORD (ID NUMBER(9,0) PRIMARY KEY, VAL VARCHAR2(20));
+        // CREATE TABLE TXN_IOT (ID NUMBER(9,0) PRIMARY KEY, VAL VARCHAR2(20)) ORGANIZATION INDEX;
+        // INSERT INTO ORD VALUES (990, 'keep');
+        // SAVEPOINT s1;
+        // INSERT INTO ORD VALUES (991, 'undone');
+        // INSERT INTO TXN_IOT VALUES (991, 'undone');
+        // ROLLBACK TO SAVEPOINT s1;
+        // INSERT INTO ORD VALUES (992, 'keep');
+        // Version: 12c EE 12.2.0.1, the rows from the second INSERT on as mined by the reporter of debezium/dbz#2785
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAC", "1"),
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAD", "2"),
+                event(EventType.INSERT, 0, "AABVamAAAAAAAAAAAA", "3", OTHER_TABLE),
+                // The undo of the index-organized table insert, which carries its row id
+                event(EventType.INTERNAL, 1, "AABVamAAAAAAAAAAAA", "4", null, 1L),
+                // The undo of the primary key index entry of the heap table insert
+                event(EventType.INTERNAL, 1, "AABVakAAAAAAAAAAAA", "5", null, 1L),
+                event(EventType.DELETE, 1, "AABVajAAGAAB7IDAAD", "6"),
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAD", "7"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAC", "1"),
+                event(EventType.DELETE, 1, "AABVajAAGAAB7IDAAD", "6"),
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAD", "7"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2785")
+    public void testRollbackInsertIntoIndexOrganizedTable() throws Exception {
+        // CREATE TABLE TXN_IOT (ID NUMBER(9,0) PRIMARY KEY, VAL VARCHAR2(20)) ORGANIZATION INDEX;
+        // INSERT INTO TXN_IOT VALUES (1, 'keep');
+        // SAVEPOINT s1;
+        // INSERT INTO TXN_IOT VALUES (2, 'undone');
+        // ROLLBACK TO SAVEPOINT s1;
+        // INSERT INTO ORD VALUES (91, 'keep');
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AABVamAAAAAAAAAAAA", "1", OTHER_TABLE),
+                event(EventType.INSERT, 0, "AABVamAAAAAAAAAAAA", "2", OTHER_TABLE),
+                event(EventType.INTERNAL, 1, "AABVamAAAAAAAAAAAA", "3", null, 1L),
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAD", "4"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AABVamAAAAAAAAAAAA", "1", OTHER_TABLE),
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAD", "4"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2785")
+    public void testRollbackDeleteAndInsertOnIndexOrganizedTable() throws Exception {
+        // CREATE TABLE TXN_IOT (ID NUMBER(9,0) PRIMARY KEY, VAL VARCHAR2(20)) ORGANIZATION INDEX;
+        // INSERT INTO TXN_IOT VALUES (1, 'keep');
+        // INSERT INTO TXN_IOT VALUES (3, 'keep');
+        // SAVEPOINT s1;
+        // DELETE FROM TXN_IOT WHERE ID = 1;
+        // INSERT INTO TXN_IOT VALUES (2, 'undone');
+        // ROLLBACK TO SAVEPOINT s1;
+        // INSERT INTO ORD VALUES (91, 'keep');
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AABVamAAAAAAAAAAAA", "1", OTHER_TABLE),
+                event(EventType.INSERT, 0, "AABVamAAAAAAAAAAAA", "2", OTHER_TABLE),
+                event(EventType.DELETE, 0, "AABVamAAAAAAAAAAAA", "3", OTHER_TABLE),
+                event(EventType.INSERT, 0, "AABVamAAAAAAAAAAAA", "4", OTHER_TABLE),
+                event(EventType.INTERNAL, 1, "AABVamAAAAAAAAAAAA", "5", null, 1L),
+                event(EventType.INTERNAL, 1, "AABVamAAAAAAAAAAAA", "6", null, 1L),
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAD", "7"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AABVamAAAAAAAAAAAA", "1", OTHER_TABLE),
+                event(EventType.INSERT, 0, "AABVamAAAAAAAAAAAA", "2", OTHER_TABLE),
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAD", "7"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2785")
+    public void testRollbackUpdateOnIndexOrganizedTableBetweenNestedSavepoints() throws Exception {
+        // CREATE TABLE ORD (ID NUMBER(9,0) PRIMARY KEY, VAL VARCHAR2(20));
+        // CREATE TABLE TXN_IOT (ID NUMBER(9,0) PRIMARY KEY, VAL VARCHAR2(20)) ORGANIZATION INDEX;
+        // INSERT INTO TXN_IOT VALUES (1, 'keep');
+        // COMMIT;
+        // SAVEPOINT s1;
+        // INSERT INTO ORD VALUES (2, 'undone');
+        // SAVEPOINT s2;
+        // INSERT INTO ORD VALUES (3, 'undone');
+        // ROLLBACK TO SAVEPOINT s2;
+        // UPDATE TXN_IOT SET VAL = 'undone' WHERE ID = 1;
+        // ROLLBACK TO SAVEPOINT s1;
+        // INSERT INTO ORD VALUES (91, 'keep');
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAA", "1"),
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAB", "2"),
+                event(EventType.DELETE, 1, "AABVajAAGAAB7IDAAB", "3"),
+                // An update of an index-organized table has no undo row
+                event(EventType.UPDATE, 0, "AABVamAAAAAAAAAAAA", "4", OTHER_TABLE),
+                event(EventType.DELETE, 1, "AABVajAAGAAB7IDAAA", "5"),
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAC", "6"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.DELETE, 1, "AABVajAAGAAB7IDAAB", "3"),
+                event(EventType.DELETE, 1, "AABVajAAGAAB7IDAAA", "5"),
+                event(EventType.INSERT, 0, "AABVajAAGAAB7IDAAC", "6"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+    }
+
     private LogMinerEvent event(EventType eventType, int rollback, String rowId, String rsId) {
         return event(eventType, rollback, rowId, rsId, TABLE);
     }

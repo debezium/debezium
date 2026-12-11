@@ -94,6 +94,9 @@ public final class PartialRollbackFilter implements IntPredicate {
     // The event that the walk of the rollback row being resolved found before its run of rollback rows
     private int beforeRun;
 
+    // The index-organized table changes that the walk of the rollback row being resolved stepped over
+    private final SteppedOverIndexOrganizedChanges steppedOverIotChanges = new SteppedOverIndexOrganizedChanges();
+
     // The rollback rows resolved by a walk rather than by the cursor
     private int walks;
 
@@ -137,6 +140,9 @@ public final class PartialRollbackFilter implements IntPredicate {
             // An INTERNAL row with the undo flag is bookkeeping, not an undo of a stored change
             if (format.isRollback(id) && !isInternal(format.eventType(id))) {
                 filter.skipRolledBackRange(id);
+            }
+            else if (filter.isIndexOrganizedUndo(id)) {
+                filter.skipIndexOrganizedChange(id);
             }
         }
 
@@ -299,7 +305,7 @@ public final class PartialRollbackFilter implements IntPredicate {
      *         real row location and without the undo flag
      */
     private boolean isPartOfUnfinishedStatement(int id) {
-        if (tx.isRollback(id) || !tx.hasEmptyRowLocation(id)) {
+        if (tx.isRollback(id) || !tx.hasEmptyRowLocation(id) || isIndexOrganizedChange(id)) {
             return false;
         }
         return switch (tx.eventType(id)) {
@@ -380,6 +386,7 @@ public final class PartialRollbackFilter implements IntPredicate {
         lobStartEntry = NONE;
         lobStmt = false;
         beforeRun = NONE;
+        steppedOverIotChanges.clear();
 
         final int row = multiRowInsert.next(markerId);
         if (row != NONE) {
@@ -395,6 +402,8 @@ public final class PartialRollbackFilter implements IntPredicate {
         if (findChangeOfRow() && extendOverStatement()) {
             skipRolledBackStatement();
         }
+
+        steppedOverIotChanges.skipIfWalkMarked();
 
         // The walk stepped back over every rollback row between the first of the run and this one
         runs.push(end, markerId, beforeRun == NONE ? end - 1 : beforeRun);
@@ -427,9 +436,17 @@ public final class PartialRollbackFilter implements IntPredicate {
                 }
                 continue;
             }
-            beforeRun = entry;
+            if (beforeRun == NONE) {
+                beforeRun = entry;
+            }
 
-            if (isOtherTable(entry)) {
+            if (isIndexOrganizedChange(entry)) {
+                // Never the change a DML undo row reverts; it is after the savepoint, so it is undone with the change
+                // the walk finds, see skipRolledBackRange
+                steppedOverIotChanges.add(entry);
+                continue;
+            }
+            else if (isOtherTable(entry)) {
                 logCannotApplyRollbackToSavepointWarning("TABLE_NAME", tx.tableId(entry));
                 return false;
             }
@@ -654,6 +671,36 @@ public final class PartialRollbackFilter implements IntPredicate {
             return;
         }
         skipped.set(rolledBackEntry, end);
+    }
+
+    /**
+     * @return whether the event is a change of an index-organized table: its row id carries only the data object
+     *         number of the table, without a row location
+     */
+    private boolean isIndexOrganizedChange(int id) {
+        final EventType eventType = tx.eventType(id);
+        return (eventType == EventType.INSERT || eventType == EventType.UPDATE || eventType == EventType.DELETE)
+                && !tx.isRollback(id) && tx.tableId(id) != null && !tx.hasEmptyRowId(id) && tx.hasEmptyRowLocation(id);
+    }
+
+    /**
+     * @return whether the event is an {@code INTERNAL} undo row that can revert an index-organized table change
+     */
+    private boolean isIndexOrganizedUndo(int id) {
+        return tx.eventType(id) == EventType.INTERNAL && tx.isRollback(id) && !tx.hasEmptyRowId(id) && tx.hasEmptyRowLocation(id);
+    }
+
+    /**
+     * Marks the latest live {@code INSERT} or {@code DELETE} of the index-organized table whose placeholder row id the
+     * undo row carries. Undo rows come in reverse change order, and an {@code UPDATE} of such a table has no undo row.
+     */
+    private void skipIndexOrganizedChange(int undoId) {
+        for (int entry = previousLive(undoId); entry >= 0; entry = previousLive(entry)) {
+            if (tx.sameRowId(entry, undoId) && isIndexOrganizedChange(entry) && tx.eventType(entry) != EventType.UPDATE) {
+                skipped.set(entry);
+                return;
+            }
+        }
     }
 
     /**
@@ -913,6 +960,47 @@ public final class PartialRollbackFilter implements IntPredicate {
                 slot = (slot + 1) & mask;
             }
             return slot;
+        }
+    }
+
+    /**
+     * The changes of index-organized tables that the walk of a rollback row stepped over.
+     * <p>
+     * A DML rollback row never reverts such a change, whose undo is an {@code INTERNAL} row, so the walk steps over it.
+     * When the walk then finds the change it reverts, the stepped over changes were made after it, within the same
+     * savepoint, and are undone as well. They are skipped on their own rather than by the range the walk marks, which
+     * ends at the run of rollback rows nearest to the change and can end before them.
+     */
+    private final class SteppedOverIndexOrganizedChanges {
+
+        private int[] positions = new int[4];
+        private int count;
+        // The number of skipped events before the walk stepped over the first change, as the walk marks nothing before
+        private int skippedBefore;
+
+        void clear() {
+            count = 0;
+        }
+
+        void add(int position) {
+            if (count == 0) {
+                skippedBefore = skipped.cardinality();
+            }
+            else if (count == positions.length) {
+                positions = Arrays.copyOf(positions, count * 2);
+            }
+            positions[count++] = position;
+        }
+
+        /**
+         * Skips the stepped over changes if the walk found the change of its rollback row and marked it.
+         */
+        void skipIfWalkMarked() {
+            if (count > 0 && skipped.cardinality() > skippedBefore) {
+                for (int i = 0; i < count; i++) {
+                    skipped.set(positions[i]);
+                }
+            }
         }
     }
 
