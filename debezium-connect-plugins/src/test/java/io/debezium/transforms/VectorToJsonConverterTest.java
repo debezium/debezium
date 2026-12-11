@@ -51,6 +51,7 @@ public class VectorToJsonConverterTest {
     private static final Schema DEFAULTS_RECORD_SCHEMA = SchemaBuilder.struct().optional()
             .field("id", Schema.INT32_SCHEMA)
             .field("qty", SchemaBuilder.int32().optional().defaultValue(5).build())
+            .field("unset", SchemaBuilder.int32().defaultValue(7).build())
             .field("vec", DoubleVector.builder().optional().build())
             .build();
 
@@ -164,6 +165,7 @@ public class VectorToJsonConverterTest {
         final Struct transformedValue = requireStruct(converter.apply(record).value(), "value should be a struct");
 
         assertThat(transformedValue.getWithoutDefault("qty")).isNull();
+        assertThat(transformedValue.getWithoutDefault("unset")).isNull();
         assertThat(transformedValue.getWithoutDefault("vec")).isNull();
         assertThat(transformedValue.get("id")).isEqualTo(1);
     }
