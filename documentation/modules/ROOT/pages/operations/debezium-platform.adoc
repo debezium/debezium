@@ -56,6 +56,8 @@ Watcher:: The component that is responsible for the actual communication with th
 
 image::debezium-platform-architecture.svg[{prodname} Platform Architecture]
 
+For information about authentication and authorization, see xref:debezium-platform-iam[Identity and access management].
+
 == Installation
 
 [NOTE]
@@ -130,6 +132,16 @@ The following table lists all the chart's properties:
 |Image pull policy for the stage container. If empty, defaults to `IfNotPresent`.
 |IfNotPresent
 
+|stage.oidc.issuer
+|OIDC issuer URL used by the stage UI.
+Leave empty to keep the UI unauthenticated.
+|""
+
+|stage.oidc.clientId
+|Public PKCE client that the stage UI uses for the authorization code flow.
+Required when `stage.oidc.issuer` is set.
+|""
+
 3+h|Conductor
 
 |conductor.image
@@ -172,6 +184,53 @@ If no value is specified, Helm creates a ConfigMap automatically.
 |conductor.extraVolumeMounts
 |Extra volume mounts to add to the conductor container.
 |[]
+
+|conductor.oidc.enabled
+|Deprecated.
+Use `conductor.security.enabled` instead.
+If you set both properties to different values, Helm rendering fails.
+|null
+
+|conductor.oidc.authServerUrl
+|OIDC issuer URL, for example, `https://auth.example.com/realms/dmp`.
+Required when `conductor.security.enabled` is `true`.
+|""
+
+|conductor.oidc.clientId
+|OIDC client whose roles the conductor reads from the `resource_access.<clientId>` claim.
+Realm roles are considered regardless of this value.
+|conductor
+
+|conductor.oidc.audience
+|Expected `aud` claim in access tokens.
+Required when `conductor.security.enabled` is `true`.
+Every client that calls the conductor must request this audience.
+|""
+
+|conductor.oidc.roleClaimPath
+|Claim path for roles when the identity provider does not use Keycloak's `realm_access.roles` or `resource_access.<clientId>.roles` structure, for example, `resource_access/conductor/roles`.
+|""
+
+|conductor.security.enabled
+|Enables authentication, authorization, and the internal service credential.
+When `false` or unset, all API endpoints are unauthenticated and unrestricted.
+|null
+
+|conductor.security.bootstrapAdminRole
+|Role that the conductor always grants every permission.
+Evaluated before configured role mappings.
+Use it as a recovery path when the role mapping is misconfigured.
+|""
+
+|conductor.security.roleMappings
+|List of `role` and `permissions` pairs that map identity-provider roles to platform permissions.
+If empty, the shipped `dmp-admin`, `dmp-editor`, `dmp-operator`, and `dmp-viewer` bundles apply.
+If you specify a value, it replaces the shipped bundles.
+|[]
+
+|conductor.security.internalCredential.existingSecret
+|Name of a Secret that contains the `secret` key, and optionally the `previous-secret` key during rotation, used to authenticate snapshot-notification callbacks from {prodname} Server.
+|""
 
 3+h|Server
 
@@ -909,6 +968,469 @@ You can update the default value, but always ensure that the value is unique for
 ====
 . After you finish editing the form, click **Submit** to trigger an action.
 
+
+[id="debezium-platform-iam"]
+== Identity and access management
+
+You can configure the platform to authenticate requests with an OpenID Connect (OIDC) identity provider and to authorize them with a role-based permission model.
+When IAM is enabled, the conductor validates every bearer token against the issuer's JWKS, and every API endpoint requires the corresponding permission.
+
+=== How IAM works
+
+The platform uses the following OIDC clients:
+
+* The *stage* is a public client that runs the Authorization Code flow with PKCE (`S256`).
+The browser obtains an access token from the identity provider and sends it to the conductor.
+* The *conductor* is an OAuth 2.0 resource server.
+It never starts a login flow.
+It validates the token issuer and audience, and it reads the user's roles from the token claims.
+* The *Debezium CLI* uses a public client, `dbz-cli` by default, that runs the Device Authorization Grant (RFC 8628).
+The CLI opens a browser for the user to approve the device code, and then sends the resulting access token to the conductor.
+* Automation clients, such as CI, use a confidential client with a service account or client credentials.
+
+The stage client is public and does not use a client secret.
+The browser protects the authorization code exchange with PKCE `S256`.
+The PKCE verifier and OAuth state are kept in session storage for the redirect, and access and refresh tokens are kept in memory.
+A page reload drops the tokens and the app signs in again.
+
+Permissions are attached to API endpoints.
+A role-to-permission mapping translates the roles in the token into the permissions that the conductor enforces.
+The platform ships four default role bundles, or you can define your own mappings.
+
+A separate internal credential protects the snapshot-notification callbacks that {prodname} Server sends to the conductor.
+The credential is a per-pipeline value derived from a shared secret, and the conductor injects it into each pipeline's {prodname} Server configuration.
+
+When `conductor.security.enabled` is `false` or unset, the conductor does not require authentication or authorization.
+
+=== Prerequisites
+
+* An OIDC identity provider.
+The examples in this section use Keycloak, but the conductor works with any OIDC provider that publishes a discovery document and a JWKS endpoint.
+* The platform must be served over HTTPS.
+The stage uses the browser `crypto.subtle` API to generate the PKCE challenge, and browsers expose that API only in a secure context.
+For local development, `http://localhost:<port>` is also a secure context.
+* The stage and the conductor must share an origin.
+The Helm chart's ingress serves the stage at `/` and the conductor at `/api` on the same host.
+The conductor does not provide CORS for browser requests, so do not move the stage and the conductor to different hosts.
+* The conductor must be able to reach the identity provider's issuer URL and trust its TLS certificate.
+If the identity provider uses a private CA, configure a truststore for the conductor.
+Do not disable TLS verification in a production deployment.
+
+=== Configuring the identity provider
+
+The following table lists the clients that you create in the identity provider.
+Keycloak is used as the example.
+
+// dbz#3075: CLI authentication uses the OAuth 2.0 Device Authorization Grant.
+// https://github.com/debezium/dbz/issues/3075
+[cols="1,1,1,3", options="header"]
+|===
+|Client |Type |Flow |Settings
+
+|`stage`
+|Public
+|Standard flow with PKCE `S256`
+|Redirect URI `https://<platform-domain>/*`.
+Post-logout redirect URI `https://<platform-domain>`.
+Web origin `https://<platform-domain>`.
+Requested scopes `openid`, `profile`, and `email`.
+Direct access grants disabled.
+
+|`conductor`
+|Confidential
+|No login flow
+|Used as the audience and role target.
+Add an Audience mapper that adds `conductor` to the access token to every client that calls the conductor.
+
+|`dbz-cli`
+|Public
+|Device Authorization Grant (RFC 8628)
+|No client secret.
+This is the client ID that the Debezium CLI uses by default.
+Enable the OAuth 2.0 Device Authorization Grant on the client.
+Add an Audience mapper that adds `conductor` to the access token.
+
+|`ci`, or another automation client
+|Confidential
+|Client credentials or service account
+|Add an Audience mapper that adds `conductor` to the access token.
+Do not reuse the `stage` or `debezium-cli` client.
+|===
+
+[NOTE]
+====
+The Debezium CLI uses the OAuth 2.0 Device Authorization Grant (RFC 8628).
+The CLI displays a verification URL and code, the user approves the request in a browser, and the CLI receives an access token for the conductor.
+The CLI client, `dbz-cli` by default, is public and does not use a client secret.
+Keycloak, Auth0, and other OIDC providers support this grant.
+The CLI's access token is subject to the same role-to-permission mapping as the stage.
+For information about using the CLI with the platform, see xref:operations/debezium-cli.adoc#debezium-cli-authentication[Debezium CLI authentication].
+====
+
+Create the roles that you want to map to permissions.
+The default bundles use the realm roles `dmp-admin`, `dmp-editor`, `dmp-operator`, and `dmp-viewer`.
+You can also use groups or another claim, as long as the claim value matches the role name exactly.
+
+Create the users and assign the roles.
+If you use Keycloak's User Profile feature, set `firstName` and `lastName` for every user, otherwise Keycloak rejects the login with `Account is not fully set up`.
+
+[NOTE]
+====
+The conductor's `conductor.oidc.clientId` property is the client whose `resource_access.<clientId>` roles the conductor reads.
+It is not the client that the stage uses to log in, and the browser cannot use the `conductor` client because it does not enable a login flow.
+Realm roles are resolved regardless of the `conductor.oidc.clientId` value.
+====
+
+=== Enabling IAM
+
+To enable IAM, set `conductor.security.enabled` to `true` and configure the issuer and audience.
+To enable login in the stage UI, also set `stage.oidc.issuer` and `stage.oidc.clientId`.
+
+.Procedure
+
+. Create a Secret for the internal service credential:
++
+[source,bash]
+----
+kubectl create secret generic conductor-internal-credential \
+  --from-literal=secret="$(openssl rand -hex 32)" \
+  --namespace debezium-platform
+----
+
+. Add the IAM properties to your Helm values:
++
+[source,yaml]
+----
+conductor:
+  oidc:
+    authServerUrl: https://auth.example.com/realms/dmp  # <1>
+    clientId: conductor
+    audience: conductor  # <2>
+  security:
+    enabled: true
+    roleMappings: []  # <3>
+    internalCredential:
+      existingSecret: conductor-internal-credential  # <4>
+
+stage:
+  oidc:
+    issuer: https://auth.example.com/realms/dmp  # <5>
+    clientId: stage  # <6>
+----
++
+<1> The issuer URL.
+The conductor validates the token's `iss` claim against this issuer.
+<2> Required.
+Every client that calls the conductor must add this audience to its access tokens.
+<3> Empty means that the shipped `dmp-admin`, `dmp-editor`, `dmp-operator`, and `dmp-viewer` bundles apply.
+<4> Optional, but required for authenticated snapshot-notification callbacks.
+<5> Set the stage issuer to the issuer that the browser uses.
+If this value is empty, the stage stays unauthenticated.
+The stage issuer is independent of `conductor.oidc.authServerUrl`.
+In most deployments, set both to the same issuer.
+<6> Required when `stage.oidc.issuer` is set.
+This is the public PKCE client, not `conductor.oidc.clientId`.
+
+[NOTE]
+====
+Set the stage OIDC values and `conductor.security.enabled` to `true` together.
+If the stage is configured for login but the conductor IAM is disabled, `/api/me` reports `iamEnabled: false` and the stage shows a configuration mismatch screen.
+If the conductor IAM is enabled but the stage issuer is empty, the UI remains unauthenticated and its API calls are rejected with `401`.
+====
+
+. Install or upgrade the platform:
++
+[source,bash]
+----
+helm upgrade --install debezium-platform debezium/debezium-platform \
+  --namespace debezium-platform \
+  --set database.enabled=true \
+  --set domain.name=platform.debezium.io \
+  -f iam-values.yaml
+----
+
+. Log in to the stage and verify the user's permissions.
+Obtain an access token from your identity provider, set it in the `TOKEN` environment variable, and run:
++
+[source,bash]
+----
+curl -H "Authorization: Bearer ${TOKEN}" \
+  https://platform.debezium.io/api/me
+----
+
+[NOTE]
+====
+`conductor.oidc.enabled` is a deprecated alias for `conductor.security.enabled`.
+Set only `conductor.security.enabled`.
+====
+
+=== Roles and permissions
+
+The following table lists the permissions that the conductor enforces.
+
+[cols="2,3", options="header"]
+|===
+|Permission |Grants
+
+2+h|Sources and destinations
+
+|`source:read`
+|View source definitions.
+
+|`source:write`
+|Create, edit, and delete source definitions.
+
+|`destination:read`
+|View destination definitions.
+
+|`destination:write`
+|Create, edit, and delete destination definitions.
+
+2+h|Transforms and connections
+
+|`transform:read`
+|View transformation definitions.
+
+|`transform:write`
+|Create, edit, and delete transformation definitions.
+
+|`connection:read`
+|View connection definitions.
+
+|`connection:write`
+|Create, edit, and delete connection definitions.
+
+2+h|Vaults
+
+|`vault:read`
+|View vaults.
+Excluded from the `dmp-viewer` and `dmp-operator` bundles.
+
+|`vault:write`
+|Create, edit, and delete vaults.
+Granted only by `dmp-admin` in the default bundles.
+
+2+h|Pipelines
+
+|`pipeline:read`
+|View pipelines.
+
+|`pipeline:write`
+|Create, edit, and delete pipelines.
+
+|`pipeline:operate`
+|Start, stop, restart, and trigger snapshots or signals.
+
+|`pipeline:logs`
+|Read pipeline logs.
+
+2+h|Operations
+
+|`monitoring:read`
+|View monitoring dashboards and metrics.
+
+|`alert:read`
+|View alert rules, channels, and history.
+
+|`alert:write`
+|Create, edit, and delete alert rules and channels.
+Granted only by `dmp-admin` in the default bundles.
+Alert channels can contain outbound credentials, so write access is restricted by default.
+
+|`catalog:read`
+|View the connector catalog and descriptors.
+|===
+
+The following table lists the shipped role bundles, which apply when `conductor.security.roleMappings` is empty.
+
+[cols="2,3,3", options="header"]
+|===
+|Role |Permissions |Use case
+
+|`dmp-admin`
+|All 18 permissions, including `alert:write` and `vault:write`.
+|Full administration, including vaults and alert channels.
+
+|`dmp-editor`
+|All read permissions, including `vault:read`, plus `source:write`, `destination:write`, `transform:write`, `connection:write`, `pipeline:write`, `pipeline:operate`, and `pipeline:logs`.
+|Build and operate pipelines, but cannot write vaults or alert rules and channels.
+
+|`dmp-operator`
+|All read permissions except `vault:read`, plus `pipeline:operate` and `pipeline:logs`.
+|Day-two operations: restart pipelines, trigger snapshots, and read logs, without changing configuration.
+
+|`dmp-viewer`
+|All read permissions except `vault:read`.
+|Observe pipelines and monitoring without changing configuration.
+|===
+
+If you specify `conductor.security.roleMappings`, your list replaces the shipped bundles.
+For example:
+
+[source,yaml]
+----
+conductor:
+  security:
+    roleMappings:
+      - role: platform-engineering
+        permissions: ["*"]
+      - role: sre-oncall
+        permissions:
+          - pipeline:read
+          - pipeline:operate
+          - pipeline:logs
+          - monitoring:read
+----
+
+A user who authenticates successfully but has no mapped role receives no permissions.
+The user can call `/api/me`, but every resource endpoint returns `403 Forbidden`.
+
+Use `conductor.security.bootstrapAdminRole` as a recovery path.
+The conductor grants this role every permission before it evaluates the role mappings.
+Remove the property after you correct the mapping.
+
+[source,yaml]
+----
+conductor:
+  security:
+    bootstrapAdminRole: platform-break-glass
+----
+
+Role names are compared with the claim values byte for byte.
+Do not rely on case-insensitive matching, and do not rename a role only in the identity provider.
+
+=== Verifying access
+
+The `/api/me` endpoint returns the authenticated user's identity and effective permissions.
+The stage uses this endpoint to determine which actions to show.
+Permissions are not read from the ID token.
+
+[source,json]
+----
+{
+  "iamEnabled": true,
+  "subject": "bob",
+  "username": "bob",
+  "email": "bob@example.com",
+  "roles": ["dmp-viewer"],
+  "permissions": [
+    "alert:read",
+    "transform:read",
+    "destination:read",
+    "connection:read",
+    "pipeline:read",
+    "monitoring:read",
+    "catalog:read",
+    "source:read"
+  ]
+}
+----
+
+When IAM is disabled, `/api/me` returns `"iamEnabled": false`, a `permissions` array that contains `"*"`, and `null` for the identity fields.
+
+=== Internal service credential
+
+When IAM is enabled, the conductor protects `/api/internal/*` with a per-pipeline credential.
+The endpoint receives snapshot-notification callbacks from {prodname} Server, so it is not called by a user and does not carry an OIDC token.
+
+The conductor derives the credential from the `secret` key in the configured Secret and the pipeline ID.
+It injects the credential into each pipeline's {prodname} Server configuration as `notification.http.authorization`.
+A credential minted for one pipeline is rejected for another pipeline.
+
+To rotate the credential without breaking callbacks:
+
+. Put the new value in the `secret` key and the old value in the `previous-secret` key.
+. Roll the conductor and the pipeline servers.
+Both values are accepted during the rotation.
+. After every pipeline carries the new credential, remove the `previous-secret` key.
+
+==== Staged enablement for existing deployments
+
+If you enable IAM on a deployment that already has running pipelines, first provision the credential and redeploy the pipelines before you enable enforcement:
+
+. Create the Secret and set `conductor.security.internalCredential.existingSecret`.
+Leave `conductor.security.enabled` set to `false` or unset.
+. Redeploy each pipeline so its {prodname} Server receives the `notification.http.authorization` property.
+. Set `conductor.security.enabled` to `true`.
+
+If you enable the secret and enforcement in the same step, snapshot notifications are rejected for any pipeline that has not yet rolled.
+Data replication continues, but snapshot progress in the UI is missing until the pipeline is redeployed.
+
+[NOTE]
+====
+The credential only protects callbacks when the {prodname} Server build supports the `notification.http.authorization` property.
+Use a server build that includes this support.
+====
+
+=== Browser and TLS requirements
+
+* Serve the platform over HTTPS.
+The stage uses `crypto.subtle` for the PKCE `S256` challenge, and browsers expose it only in a secure context.
+A local `http://localhost:<port>` deployment is also a secure context.
+* If the platform is served over HTTPS, serve the identity provider over HTTPS as well.
+Otherwise, the browser blocks the stage's discovery and token requests as mixed content.
+* Add the platform origin to the `stage` client's Web Origins.
+The stage calls the identity provider's discovery and token endpoints cross-origin.
+* Keep the stage and the conductor on the same origin.
+The chart's ingress routes `/` to the stage and `/api` to the conductor.
+The conductor does not provide CORS for browser requests.
+* Make sure that the conductor trusts the identity provider's certificate.
+If the identity provider uses a private CA, mount a truststore in the conductor.
+Do not disable TLS verification in a production deployment.
+
+=== Troubleshooting
+
+[cols="2,3", options="header"]
+|===
+|Symptom |Resolution
+
+|Every request returns `401 Unauthorized`.
+|Check that the request includes a valid bearer token, that the token has not expired, that the issuer matches `conductor.oidc.authServerUrl`, and that the token contains the audience configured in `conductor.oidc.audience`.
+Also verify that the conductor can reach the identity provider and trust its certificate.
+
+|An authenticated user receives `403 Forbidden`.
+|Call `/api/me` and check the `roles` and `permissions` arrays.
+The user's roles might not be mapped, or the mapped bundle might not include the required permission.
+
+|The browser reports `Crypto.subtle is available only in secure contexts`.
+|Serve the platform over HTTPS.
+For local development, use `http://localhost:<port>`.
+
+|The browser blocks discovery or token requests with a CORS error.
+|Add the platform origin to the `stage` client's Web Origins.
+
+|The identity provider returns `invalid_redirect_uri`.
+|Add `https://<platform-domain>/*` to the `stage` client's valid redirect URIs.
+
+|Keycloak rejects the login with `Account is not fully set up`.
+|Set `firstName` and `lastName` for the user.
+Keycloak's User Profile feature requires them.
+
+|Snapshot notifications return `401` after IAM is enabled.
+|Redeploy each pipeline so its {prodname} Server receives the credential.
+For existing deployments, follow the staged enablement procedure.
+
+|Data replication works but the snapshot progress is missing.
+|The snapshot notifications were rejected.
+Redeploy the pipeline to apply the credential, then trigger the snapshot again.
+
+|`/api/me` returns `"iamEnabled": false` unexpectedly.
+|Verify that `conductor.security.enabled` is `true` and that the conductor pod rolled after the change.
+|===
+
+=== Security best practices
+
+* Grant the smallest permission set that each role needs.
+Prefer the shipped bundles or a narrower custom mapping over `"*"`.
+* Use separate clients for the stage, the CLI, and CI automation.
+Do not share the public stage client with automation.
+* Keep access-token lifetimes short, and rely on refresh tokens or a new login when a token expires.
+* Use HTTPS with a certificate that the browser and the conductor trust.
+Do not disable TLS verification.
+* Protect the internal credential Secret with Kubernetes RBAC.
+Do not commit the secret value or print it in logs.
+* Rotate the internal credential by using the `previous-secret` key, and remove the previous value after all pipelines have rolled.
+* Use `conductor.security.bootstrapAdminRole` only as a temporary recovery mechanism.
 
 == Pipeline monitoring
 
