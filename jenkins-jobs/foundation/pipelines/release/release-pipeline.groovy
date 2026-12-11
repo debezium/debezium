@@ -92,7 +92,7 @@ properties([
 @Field final ZULIP_URL = 'https://debezium.zulipchat.com/api/v1'
 
 @Field final POSTGRES_TAGS = ['14', '14-alpine', '15', '15-alpine', '16', '16-alpine', '17', '17-alpine', '18', '18-alpine']
-@Field final IMAGES = ['base', 'connect', 'connect-base', 'examples/mysql', 'examples/mysql-gtids', 'examples/mysql-replication/master', 'examples/mysql-replication/replica', 'examples/mariadb', 'examples/postgres', 'examples/mongodb', 'kafka', 'server', 'operator', 'platform-conductor', 'platform-stage']
+@Field final IMAGES = ['base', 'connect', 'connect-base', 'examples/mysql', 'examples/mysql-gtids', 'examples/mysql-replication/master', 'examples/mysql-replication/replica', 'examples/mariadb', 'examples/postgres', 'examples/mongodb', 'kafka', 'server', 'server-native', 'operator', 'platform-conductor', 'platform-stage']
 @Field final MAVEN_CENTRAL = 'https://repo1.maven.org/maven2'
 @Field final LOCAL_MAVEN_REPO = "$HOME_DIR/.m2/repository"
 @Field final MAVEN_MEMORY = '-Xmx16g -Xms1g'
@@ -497,6 +497,7 @@ def smokeTestContainerImages() {
     }
     echo "MD5 sums calculated: ${sums}"
     def serverSum = sh(script: "md5sum -b $LOCAL_MAVEN_REPO/io/debezium/debezium-server-dist/$RELEASE_VERSION/debezium-server-dist-${RELEASE_VERSION}.tar.gz | awk '{print \$1}'", returnStdout: true).trim()
+    def serverNativeSum = sh(script: "md5sum -b $LOCAL_MAVEN_REPO/io/debezium/debezium-server-native-dist/$RELEASE_VERSION/debezium-server-native-dist-${RELEASE_VERSION}.tar.gz | awk '{print \$1}'", returnStdout: true).trim()
     def operatorSum = sh(script: "md5sum -b $LOCAL_MAVEN_REPO/io/debezium/debezium-operator-dist/$RELEASE_VERSION/debezium-operator-dist-${RELEASE_VERSION}.tar.gz | awk '{print \$1}'", returnStdout: true).trim()
     def platformSum = sh(script: "md5sum -b $LOCAL_MAVEN_REPO/io/debezium/debezium-platform-conductor/$RELEASE_VERSION/debezium-platform-conductor-${RELEASE_VERSION}.tar.gz | awk '{print \$1}'", returnStdout: true).trim()
     sums['SCRIPTING'] = sh(script: "md5sum -b $LOCAL_MAVEN_REPO/io/debezium/debezium-scripting/$RELEASE_VERSION/debezium-scripting-${RELEASE_VERSION}.tar.gz | awk '{print \$1}'", returnStdout: true).trim()
@@ -536,6 +537,21 @@ def smokeTestContainerImages() {
     }
     echo 'Modifying Server snapshot Dockerfile'
     dir("$IMAGES_DIR/server/snapshot") {
+        fileUtils.modifyFile('Dockerfile') {
+            it.replaceFirst('DEBEZIUM_VERSION=\\S+', "DEBEZIUM_VERSION=$DEVELOPMENT_VERSION")
+        }
+    }
+    echo 'Modifying Server Native Dockerfile'
+    dir("$IMAGES_DIR/server-native/$IMAGE_TAG") {
+        fileUtils.modifyFile('Dockerfile') {
+            it
+                    .replaceFirst('MAVEN_REPO_CENTRAL="[^"]*"', "MAVEN_REPO_CENTRAL=\"$STAGING_REPO\"")
+                    .replaceFirst('DEBEZIUM_VERSION=\\S+', "DEBEZIUM_VERSION=$RELEASE_VERSION")
+                    .replaceFirst('SERVER_MD5=\\S+', "SERVER_MD5=$serverNativeSum")
+        }
+    }
+    echo 'Modifying Server Native snapshot Dockerfile'
+    dir("$IMAGES_DIR/server-native/snapshot") {
         fileUtils.modifyFile('Dockerfile') {
             it.replaceFirst('DEBEZIUM_VERSION=\\S+', "DEBEZIUM_VERSION=$DEVELOPMENT_VERSION")
         }
@@ -1110,6 +1126,12 @@ ${failures.collect { "  - $it" }.join('\n')}""")
                 }
             }
             dir("$IMAGES_DIR/server/$IMAGE_TAG") {
+                fileUtils.modifyFile('Dockerfile') {
+                    it
+                            .replaceFirst('MAVEN_REPO_CENTRAL="[^"]*"', "MAVEN_REPO_CENTRAL=\"$MAVEN_CENTRAL\"")
+                }
+            }
+            dir("$IMAGES_DIR/server-native/$IMAGE_TAG") {
                 fileUtils.modifyFile('Dockerfile') {
                     it
                             .replaceFirst('MAVEN_REPO_CENTRAL="[^"]*"', "MAVEN_REPO_CENTRAL=\"$MAVEN_CENTRAL\"")
