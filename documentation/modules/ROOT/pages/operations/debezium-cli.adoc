@@ -12,7 +12,7 @@ toc::[]
 endif::community[]
 
 The {prodname} Command-Line Interface (CLI) provides a unified terminal tool for managing the entire lifecycle of change data capture (CDC) pipelines.
-Whether you are developing and packaging standalone {prodname} Server distributions locally or managing distributed pipelines across multiple xref:debezium-platform[{prodname} Management Platform], the CLI provides a consistent, developer-friendly interface.
+Whether you are developing and packaging standalone {prodname} Server distributions locally or managing distributed pipelines across multiple xref:operations/debezium-platform.adoc[{prodname} Management Platform], the CLI provides a consistent, developer-friendly interface.
 
 The CLI is packaged and distributed via https://www.jbang.dev/[JBang], allowing you to run or install it instantly without manually configuring Java classpaths or installing complex local toolchains.
 
@@ -25,9 +25,9 @@ The {prodname} CLI is structured into two complementary subsystems designed for 
 Focuses on local development, packaging, and distribution.
 Governed by a declarative `dbz.yaml` project descriptor, the `build` subsystem uses embedded **Eclipse Aether (Maven Resolver)** to fetch runtime dependencies without a local Maven install, and **Google Jib Core** to assemble layered OCI container images without needing a running Docker daemon.
 
-* **Platform Subsystem (`catalog`, `connection`, `source`, `destination`, `transform`, `pipeline`, `switch`, `config`):**
+* **Platform Subsystem (`auth`, `catalog`, `connection`, `source`, `destination`, `transform`, `pipeline`, `switch`, `config`):**
 Interfaces directly with the REST API of the {prodname} Management Platform (Platform Conductor).
-It supports multi-environment profiles, live database schema discovery, credential validation against live source databases, and runtime signal dispatching to active pipelines.
+It supports OIDC device-flow authentication, multi-environment profiles, live database schema discovery, credential validation against live source databases, and runtime signal dispatching to active pipelines.
 
 [[debezium-cli-installation]]
 == Prerequisites and Installation
@@ -69,7 +69,7 @@ $ jbang app install --force debezium@debezium
 == Global CLI Configuration
 
 The CLI manages its global state and environment profiles in `~/.dbz/config.yaml`.
-This file maintains environment URLs and container registry defaults.
+This file maintains environment URLs, OIDC authentication settings, and container registry defaults.
 
 === Managing Environments
 
@@ -99,6 +99,25 @@ Switched to environment: staging
 [NOTE]
 ====
 Alternatively, you can override the target platform address for any command using the `--platform-address` flag.
+====
+
+Each environment can also define the OIDC issuer and client ID that the CLI uses for authentication:
+
+[source,yaml]
+----
+platform:
+  active: dev
+  environments:
+    dev:
+      url: https://dev.debezium.io
+      issuer: https://auth.example.com/realms/dmp
+      clientId: dbz-cli
+----
+
+[NOTE]
+====
+The `config set` command supports `platform-url` and the build and OCI keys.
+To set `issuer` and `clientId`, edit `~/.dbz/config.yaml`, pass `--issuer` and `--client-id` to `debezium auth login`, or set the `DEBEZIUM_OIDC_ISSUER` and `DEBEZIUM_OIDC_CLIENT_ID` environment variables.
 ====
 
 [[debezium-cli-build-subsystem]]
@@ -253,6 +272,95 @@ The `push` command resolves registry credentials in the following order:
 == Platform Subsystem: Remote Orchestration
 
 The `platform` subsystem connects to the {prodname} Management Platform REST API (Platform Conductor) to discover resources, manage connections, inspect live database schemas, and orchestrate streaming pipelines.
+
+[[debezium-cli-authentication]]
+=== Platform authentication
+
+Use the `auth` commands when the {prodname} Management Platform conductor has OIDC authentication enabled.
+The CLI uses the OAuth 2.0 Device Authorization Grant (RFC 8628).
+The CLI is a public client, so it does not use a client secret.
+
+==== Signing in
+
+.Procedure
+
+. Run `debezium auth login` with the identity provider issuer:
++
+[source,bash]
+----
+debezium auth login --issuer https://auth.example.com/realms/dmp
+----
++
+The `--issuer` option overrides `DEBEZIUM_OIDC_ISSUER` and the `issuer` field of the active environment in `~/.dbz/config.yaml`.
+. The CLI prints a verification URL and a user code.
+Open the URL in a browser and enter the code, or open the complete URL if the CLI prints one.
+. Approve the request in the browser.
+After the issuer approves the device, the CLI stores the session and prints the signed-in identity.
+
+By default, the CLI requests the `openid profile email offline_access` scopes.
+Use `offline_access` so that the refresh token survives the identity provider's SSO idle timeout.
+If the issuer returns a refresh token that is not an offline token, the CLI warns you because the session expires with the SSO session.
+
+The CLI resolves the issuer in this order:
+
+. The `--issuer` option.
+. The `DEBEZIUM_OIDC_ISSUER` environment variable.
+. The `issuer` field of the active environment in `~/.dbz/config.yaml`.
+. The issuer of a session already stored for the platform.
+
+The CLI resolves the client ID in this order:
+
+. The `--client-id` option.
+. The `DEBEZIUM_OIDC_CLIENT_ID` environment variable.
+. The `clientId` field of the active environment in `~/.dbz/config.yaml`.
+. The default `dbz-cli`.
+
+Use `--platform-address` to sign in to a platform that is not the active environment.
+The CLI stores a separate session for each platform address.
+
+==== Managing sessions
+
+`debezium auth status` lists the platforms that have a stored session.
+Add `--verify` to contact the issuer and confirm that each session is still valid.
+
+`debezium auth logout` revokes the session at the issuer and then deletes it locally.
+Add `--local` to delete the local session without contacting the issuer.
+
+==== Credential storage
+
+The CLI stores the refresh token in `~/.dbz/credentials.json` by default.
+The file is keyed by platform address, so one CLI can hold sessions for several platforms.
+To use a different path, set `authentication.credentials` in `~/.dbz/config.yaml`:
+
+[source,yaml]
+----
+authentication:
+  credentials: "~/.dbz/credentials.json"
+----
+
+On Linux and macOS, the CLI writes the file with `0600` permissions and replaces it atomically.
+The access token stays in memory and is refreshed before it expires.
+The CLI refuses a login if the issuer does not return a refresh token.
+
+When a session exists for the platform, the CLI adds the `Authorization: Bearer` header to every platform API request.
+When no session exists, the CLI sends the request without a token, so a platform that does not use IAM continues to work.
+If the conductor returns `401 Unauthorized`, run `debezium auth login` for that platform.
+
+[NOTE]
+====
+The identity provider client must be public, have the Device Authorization Grant enabled, and include the `conductor` audience in its access tokens.
+For details, see xref:operations/debezium-platform.adoc#debezium-platform-iam[Identity and access management].
+====
+
+==== Known limitations
+
+* The `pipeline logs --stream` command is not authenticated yet.
+`pipeline logs` without `--stream` is authenticated.
+* `debezium auth logout` posts the refresh token to the issuer's `end_session_endpoint`, the form that Keycloak accepts.
+Another issuer may refuse the request.
+The CLI warns you and still removes the local session.
+* Two CLI processes that write the credentials file at the same time are not coordinated.
+The last writer wins, and with refresh token rotation, one of the processes can be left logged out.
 
 [[debezium-cli-catalog]]
 === Discovering Components (`catalog`)
@@ -445,6 +553,10 @@ Signal sent to pipeline 1.
 |[[debezium-cli-command-config]]<<debezium-cli-command-config, `+config+`>>
 | `get`, `set`
 | Manages CLI settings and multi-environment platform URLs.
+
+|[[debezium-cli-command-auth]]<<debezium-cli-command-auth, `+auth+`>>
+| `login`, `status`, `logout`
+| Authenticates the CLI against a platform whose conductor has OIDC enabled.
 
 |[[debezium-cli-command-init]]<<debezium-cli-command-init, `+init+`>>
 | _None_
