@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.sql.SQLException;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -73,14 +74,12 @@ public abstract class AbstractJdbcSinkTest extends AbstractBaseJdbcSinkTest {
      * that was started by the TestContainers framework.
      */
     protected Map<String, String> getDefaultSinkConfig() {
-        final Map<String, String> config = baseSinkConfig();
+        final Map<String, String> config = new LinkedHashMap<>();
         // Explicitly use the Jdbc URL from the sink as some databases may need to manipulate this
         // due to how instance vs databases are handled within the container, i.e. SQL Server.
         config.put(JdbcSinkConnectorConfig.CONNECTION_URL, sink.getJdbcUrl());
         config.put(JdbcSinkConnectorConfig.CONNECTION_USER, sink.getUsername());
         config.put(JdbcSinkConnectorConfig.CONNECTION_PASSWORD, sink.getPassword());
-        config.put(JdbcSinkConnectorConfig.ENABLE_SHARED_CHANGE_EVENT_SINK_FIELD.name(),
-                System.getProperty(JdbcSinkConnectorConfig.ENABLE_SHARED_CHANGE_EVENT_SINK, "true"));
         return config;
     }
 
@@ -201,6 +200,13 @@ public abstract class AbstractJdbcSinkTest extends AbstractBaseJdbcSinkTest {
      */
     protected void openSinkConnector(String topicName) {
         sinkTask.open(List.of(new TopicPartition(topicName, 0)));
+    }
+
+    /**
+     * Returns the running sink task, for tests that need to drive {@code put} and {@code preCommit} directly.
+     */
+    protected SinkTask getSinkTask() {
+        return sinkTask;
     }
 
     /**

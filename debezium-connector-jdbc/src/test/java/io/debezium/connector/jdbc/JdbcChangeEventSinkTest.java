@@ -7,7 +7,6 @@ package io.debezium.connector.jdbc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
@@ -21,7 +20,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 
 import org.apache.kafka.connect.errors.ConnectException;
 import org.hibernate.StatelessSession;
@@ -33,7 +31,6 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import io.debezium.connector.jdbc.JdbcSinkConnectorConfig.InsertMode;
 import io.debezium.connector.jdbc.dialect.DatabaseDialect;
-import io.debezium.connector.jdbc.relational.TableDescriptor;
 import io.debezium.connector.jdbc.util.DebeziumSinkRecordFactory;
 import io.debezium.connector.jdbc.util.SinkRecordFactory;
 import io.debezium.dlq.ErrorReporters;
@@ -54,9 +51,6 @@ class JdbcChangeEventSinkTest {
         final JdbcSinkConnectorConfig config = new JdbcSinkConnectorConfig(Map.of(
                 JdbcSinkConnectorConfig.INSERT_MODE, insertMode.getValue()));
         final CollectionId collectionId = new CollectionId(null, null, "database_schema_table");
-        final TableDescriptor table = TableDescriptor.builder()
-                .tableName("database_schema_table")
-                .build();
         final DatabaseDialect dialect = mock(DatabaseDialect.class);
         final DatabaseVersion databaseVersion = DatabaseVersion.make(1);
         final StatelessSession session = mock(StatelessSession.class);
@@ -66,21 +60,6 @@ class JdbcChangeEventSinkTest {
 
         when(dialect.getVersion()).thenReturn(databaseVersion);
         when(dialect.getCollectionId("database_schema_table")).thenReturn(collectionId);
-        when(dialect.resolveMissingFields(any(), any())).thenReturn(Set.of());
-        when(recordWriter.checkAndApplyTableChangesIfNeeded(any(), any())).thenReturn(table);
-        when(recordWriter.executeWithRetries(anyString(), any())).thenAnswer(invocation -> {
-            final Callable<?> callable = invocation.getArgument(1);
-            return callable.call();
-        });
-        when(recordWriter.getConfig()).thenReturn(config);
-        when(recordWriter.progressListener()).thenReturn(progressListener);
-        doCallRealMethod().when(recordWriter).processMetrics(any(), any(RecordWriter.SqlStatementInfo.class));
-
-        doAnswer(invocation -> {
-            List<JdbcSinkRecord> records = invocation.getArgument(1);
-            recordWriter.processMetrics(records, new RecordWriter.SqlStatementInfo("UPDATE;", true, false));
-            return null;
-        }).when(recordWriter).write(any(TableDescriptor.class), any());
 
         doAnswer(invocation -> {
             Batch batch = invocation.getArgument(0);

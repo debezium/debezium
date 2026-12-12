@@ -36,8 +36,7 @@ import io.debezium.connector.jdbc.util.SinkRecordFactory;
 import io.debezium.doc.FixFor;
 
 /**
- * JDBC sink tests for routing non-retriable record failures to the errant record reporter (DLQ)
- * when the shared change event sink framework is enabled.
+ * JDBC sink tests for routing non-retriable record failures to the errant record reporter (DLQ).
  */
 @Tag("all")
 @Tag("it")
@@ -74,7 +73,6 @@ public class JdbcSinkDlqIT extends AbstractJdbcSinkTest {
     @FixFor("debezium/dbz#984")
     public void testShouldReportConstraintViolatingRecordAndContinue(SinkRecordFactory factory) throws Exception {
         final Map<String, String> properties = getDefaultSinkConfig();
-        properties.put(JdbcSinkConnectorConfig.ENABLE_SHARED_CHANGE_EVENT_SINK_FIELD.name(), "true");
         properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.BASIC.getValue());
         properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, JdbcSinkConnectorConfig.PrimaryKeyMode.RECORD_KEY.getValue());
         properties.put(JdbcSinkConnectorConfig.INSERT_MODE, JdbcSinkConnectorConfig.InsertMode.INSERT.getValue());
@@ -130,7 +128,6 @@ public class JdbcSinkDlqIT extends AbstractJdbcSinkTest {
             st.execute("SELECT * FROM " + tableName + " WHERE id=1 LOCK IN SHARE MODE;");
 
             final Map<String, String> properties = getDefaultSinkConfig();
-            properties.put(JdbcSinkConnectorConfig.ENABLE_SHARED_CHANGE_EVENT_SINK_FIELD.name(), "true");
             properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.BASIC.getValue());
             properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, JdbcSinkConnectorConfig.PrimaryKeyMode.RECORD_VALUE.getValue());
             properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_FIELDS, "id");
@@ -161,30 +158,5 @@ public class JdbcSinkDlqIT extends AbstractJdbcSinkTest {
             connection.close();
             stopSinkConnector();
         }
-    }
-
-    @ParameterizedTest
-    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
-    @FixFor("debezium/dbz#984")
-    public void testShouldFailTaskWithoutSharedChangeEventSink(SinkRecordFactory factory) {
-        final Map<String, String> properties = getDefaultSinkConfig();
-        properties.put(JdbcSinkConnectorConfig.ENABLE_SHARED_CHANGE_EVENT_SINK_FIELD.name(), "false");
-        properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.BASIC.getValue());
-        properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, JdbcSinkConnectorConfig.PrimaryKeyMode.RECORD_KEY.getValue());
-        properties.put(JdbcSinkConnectorConfig.INSERT_MODE, JdbcSinkConnectorConfig.InsertMode.INSERT.getValue());
-        startSinkConnector(properties);
-        assertSinkConnectorIsRunning();
-
-        final String tableName = randomTableName();
-        final String topicName = topicName("server1", "schema", tableName);
-
-        final JdbcSinkConnectorConfig config = getConfig(properties);
-        consume(factory.createRecord(topicName, (byte) 1, config));
-
-        // Without the shared change event sink framework, the legacy path fails the task
-        // regardless of the errant record reporter being available.
-        assertThatThrownBy(() -> consume(factory.createRecord(topicName, (byte) 1, config)))
-                .isInstanceOf(RuntimeException.class);
-        assertThat(reportedRecords).isEmpty();
     }
 }

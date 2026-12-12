@@ -126,14 +126,9 @@ public abstract class AbstractJdbcSinkSchemaEvolutionTest extends AbstractJdbcSi
         assertSinkConnectorIsRunning();
     }
 
-    private void assertSchemaEvolutionException(Throwable t, JdbcSinkConnectorConfig config, String tableName) {
-        if (config.isSharedChangeEventSinkEnabled()) {
-            assertExceptionCauseMessage(t, "Table 'CollectionId\\{realm='null', namespace='" + getDatabaseSchemaName() + "', name='server1_schema_" + tableName
-                    + "'\\}' does not exist and schema evolution is disabled");
-        }
-        else {
-            assertExceptionCauseMessage(t, "Could not find table: .*");
-        }
+    private void assertSchemaEvolutionException(Throwable t, String tableName) {
+        assertExceptionCauseMessage(t, "Table 'CollectionId\\{realm='null', namespace='" + getDatabaseSchemaName() + "', name='server1_schema_" + tableName
+                + "'\\}' does not exist and schema evolution is disabled");
     }
 
     @ParameterizedTest
@@ -153,7 +148,7 @@ public abstract class AbstractJdbcSinkSchemaEvolutionTest extends AbstractJdbcSi
             stopSinkConnector();
         }
         catch (Throwable t) {
-            assertSchemaEvolutionException(t, config, tableName);
+            assertSchemaEvolutionException(t, tableName);
         }
     }
 
@@ -172,7 +167,7 @@ public abstract class AbstractJdbcSinkSchemaEvolutionTest extends AbstractJdbcSi
             stopSinkConnector();
         }
         catch (Throwable t) {
-            assertSchemaEvolutionException(t, config, tableName);
+            assertSchemaEvolutionException(t, tableName);
         }
     }
 

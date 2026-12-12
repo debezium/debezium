@@ -247,6 +247,7 @@ public interface SinkConnectorConfig {
             .withGroup(Field.createGroupEntry(Field.Group.CONNECTOR_ADVANCED))
             .withWidth(ConfigDef.Width.SHORT)
             .withImportance(ConfigDef.Importance.MEDIUM)
+            .withValidation(Field::isPositiveInteger)
             .withDefault(500)
             .withDescription("Specifies how many records to attempt to batch together into the destination table, when possible. " +
                     "You can also configure the connector’s underlying consumer’s max.poll.records using consumer.override.max.poll.records in the connector configuration.");
@@ -281,16 +282,6 @@ public interface SinkConnectorConfig {
             .withImportance(ConfigDef.Importance.LOW)
             .withDefault(".*CloudEvents\\.Envelope$")
             .withDescription("Regular expression pattern to identify CloudEvents messages by matching the schema name with this pattern.");
-
-    String ENABLE_SHARED_CHANGE_EVENT_SINK = "enable.sces";
-    Field ENABLE_SHARED_CHANGE_EVENT_SINK_FIELD = Field.createInternal(ENABLE_SHARED_CHANGE_EVENT_SINK)
-            .withDisplayName("Specifies whether to enable the new shared sink connector framework (sces) logic.")
-            .withType(ConfigDef.Type.BOOLEAN)
-            .withGroup(Field.createGroupEntry(Field.Group.ADVANCED, 0))
-            .withWidth(ConfigDef.Width.SHORT)
-            .withImportance(ConfigDef.Importance.MEDIUM)
-            .withDefault(true)
-            .withDescription("Enables usage of the new shared sink connector framework logic.");
 
     /**
      * Returns the collection name format.

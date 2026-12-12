@@ -27,22 +27,8 @@ public abstract class AbstractBaseJdbcSinkTest {
 
     private final RandomTableNameGenerator randomTableNameGenerator = new RandomTableNameGenerator();
 
-    /**
-     * Returns the base sink connector configuration to talk to the database instance
-     * that was started by the TestContainers framework.
-     */
-    protected static Map<String, String> baseSinkConfig() {
-        final Map<String, String> config = new LinkedHashMap<>();
-        // Create base configuration from system properties
-        config.put(JdbcSinkConnectorConfig.ENABLE_SHARED_CHANGE_EVENT_SINK_FIELD.name(),
-                System.getProperty(JdbcSinkConnectorConfig.ENABLE_SHARED_CHANGE_EVENT_SINK, "true"));
-        return config;
-    }
-
     protected static Map<String, String> mergeWithBaseConfig(Map<String, String> properties) {
-        final Map<String, String> config = baseSinkConfig();
-        config.putAll(properties);
-        return config;
+        return new LinkedHashMap<>(properties);
     }
 
     protected static @NonNull JdbcSinkConnectorConfig getConfig(Map<String, String> properties) {

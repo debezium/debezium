@@ -129,6 +129,25 @@ class DeduplicatingBufferTest {
             assertThat(batches.get(0)).hasSize(3);
         }
 
+        @Test
+        void forcePollShouldSplitRemainingRecordsByBatchSize() {
+            DeduplicatingBuffer smallBuffer = new DeduplicatingBuffer(new TestSinkConnectorConfig().withBatchSize(2), false);
+            List<DebeziumSinkRecord> records = List.of(
+                    TestSinkRecords.flat("topic", (byte) 1, "a"),
+                    TestSinkRecords.flat("topic", (byte) 2, "b"),
+                    TestSinkRecords.flat("topic", (byte) 3, "c"),
+                    TestSinkRecords.flat("topic", (byte) 4, "d"),
+                    TestSinkRecords.flat("topic", (byte) 5, "e"));
+            records.forEach(record -> smallBuffer.enqueue(collectionId, record));
+
+            List<Batch> batches = smallBuffer.forcePoll();
+
+            assertThat(batches).extracting(Batch::size).containsExactly(2, 2, 1);
+            assertThat(batches.stream().flatMap(batch -> batch.stream().map(BatchRecord::record)).toList())
+                    .containsExactlyElementsOf(records);
+            assertThat(smallBuffer.size()).isZero();
+        }
+
         @FixFor("debezium/dbz#1185")
         @Test
         void truncateShouldRemoveRecordsForCollection() {

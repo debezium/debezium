@@ -18,7 +18,7 @@ import io.debezium.connector.jdbc.junit.jupiter.Sink;
  */
 @Tag("all")
 @Tag("it")
-@Tag("it-postgres")
+@Tag("it-postgresql")
 @ExtendWith(PostgresSinkDatabaseContextProvider.class)
 public class JdbcSinkMetricsIT extends AbstractJdbcSinkMetricsTest {
 

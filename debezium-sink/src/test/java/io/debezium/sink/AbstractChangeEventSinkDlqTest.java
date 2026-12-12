@@ -7,14 +7,17 @@ package io.debezium.sink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 
+import org.apache.kafka.connect.sink.SinkRecord;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.DebeziumException;
 import io.debezium.bindings.kafka.KafkaDebeziumSinkRecord;
 import io.debezium.connector.common.UUIDUtils;
 import io.debezium.dlq.ErrorReporter;
@@ -114,6 +117,91 @@ class AbstractChangeEventSinkDlqTest {
         assertThat(reported).isEmpty();
         assertThat(sink.writtenRecordNames).containsExactly("a", "b");
         assertThat(sink.writeAttempts).isEqualTo(1);
+    }
+
+    @Test
+    void failedFlushShouldFailFurtherPutsAndFlushes() {
+        FailingChangeEventSink sink = new FailingChangeEventSink(null, named("b"), false);
+        sink.put(sinkRecords("a", "b"));
+
+        Throwable failure = catchThrowable(sink::forceFlush);
+        assertThat(failure).hasMessageContaining("write failed");
+
+        assertFurtherPutsAndFlushesFail(sink, failure);
+    }
+
+    @Test
+    void retriableFailureShouldFailFurtherPutsAndFlushesDespiteReporter() {
+        FailingChangeEventSink sink = new FailingChangeEventSink(recordingReporter, named("b"), true);
+
+        Throwable failure = catchThrowable(() -> sink.writeBatch(batchOf("a", "b")));
+        assertThat(failure).isInstanceOf(TestRetriableException.class);
+
+        assertFurtherPutsAndFlushesFail(sink, failure);
+        assertThat(reported).isEmpty();
+    }
+
+    @Test
+    void retriableFailureWhileIsolatingRecordsShouldFailFurtherPutsAndFlushes() {
+        FailingChangeEventSink sink = new FailingChangeEventSink(recordingReporter, named("b"), false);
+        sink.retriableAfterFirstFailure = true;
+
+        Throwable failure = catchThrowable(() -> sink.writeBatch(batchOf("a", "b", "c")));
+        assertThat(failure).isInstanceOf(TestRetriableException.class);
+
+        assertFurtherPutsAndFlushesFail(sink, failure);
+    }
+
+    @Test
+    void throwingReporterShouldFailFurtherPutsAndFlushes() {
+        ErrorReporter throwingReporter = (record, e) -> {
+            throw new RuntimeException("tolerance is none");
+        };
+        FailingChangeEventSink sink = new FailingChangeEventSink(throwingReporter, named("b"), false);
+
+        Throwable failure = catchThrowable(() -> sink.writeBatch(batchOf("a", "b")));
+        assertThat(failure).hasMessageContaining("tolerance is none");
+
+        assertFurtherPutsAndFlushesFail(sink, failure);
+    }
+
+    @Test
+    void reportedFailureShouldNotFailFurtherPutsAndFlushes() {
+        FailingChangeEventSink sink = new FailingChangeEventSink(recordingReporter, named("b"), false);
+        sink.writeBatch(batchOf("a", "b"));
+
+        sink.put(sinkRecords("c"));
+        sink.forceFlush();
+
+        assertThat(reported).extracting(AbstractChangeEventSinkDlqTest::name).containsExactly("b");
+        assertThat(sink.writtenRecordNames).containsExactly("a", "c");
+    }
+
+    /**
+     * Asserts that after a write failure, neither a put nor a flush is accepted and no further record is written.
+     */
+    private static void assertFurtherPutsAndFlushesFail(FailingChangeEventSink sink, Throwable failure) {
+        final List<String> writtenBeforeFailure = List.copyOf(sink.writtenRecordNames);
+
+        assertThatThrownBy(() -> sink.put(sinkRecords("d")))
+                .isInstanceOf(DebeziumException.class)
+                .hasMessageContaining("A previous write failed")
+                .cause().isSameAs(failure);
+        assertThatThrownBy(sink::forceFlush)
+                .isInstanceOf(DebeziumException.class)
+                .hasMessageContaining("A previous write failed")
+                .cause().isSameAs(failure);
+
+        assertThat(sink.writtenRecordNames).isEqualTo(writtenBeforeFailure);
+    }
+
+    private static List<SinkRecord> sinkRecords(String... names) {
+        List<SinkRecord> records = new ArrayList<>();
+        byte id = 1;
+        for (String name : names) {
+            records.add(TestSinkRecords.flat("topic", id++, name).getOriginalKafkaRecord());
+        }
+        return records;
     }
 
     private static Predicate<DebeziumSinkRecord> named(String name) {

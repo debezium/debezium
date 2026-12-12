@@ -5,10 +5,7 @@
  */
 package io.debezium.connector.jdbc.integration.postgres;
 
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
-import java.sql.SQLException;
-import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Tag;
@@ -25,13 +22,19 @@ import io.debezium.connector.jdbc.junit.jupiter.Sink;
 import io.debezium.connector.jdbc.junit.jupiter.SinkRecordFactoryArgumentsProvider;
 import io.debezium.connector.jdbc.util.SinkRecordFactory;
 import io.debezium.doc.FixFor;
+import io.debezium.sink.SinkConnectorConfig.BufferMode;
 
 /**
- * Test demonstrating UNNEST behavior with duplicate primary keys.
- * Proves that UNNEST behaves like standard batching with reWriteBatchedInserts=true:
- * - UNNEST: Always ONE SQL statement (duplicates fail)
- * - Standard batching without reWrite: Multiple statements (duplicates OK)
- * - Standard batching with reWrite: ONE SQL statement (duplicates fail)
+ * Tests UNNEST behavior with duplicate primary keys for each buffer mode.
+ * <p>
+ * An UNNEST upsert is always a single SQL statement, and PostgreSQL rejects a single
+ * {@code INSERT ... ON CONFLICT DO UPDATE} statement that affects the same row twice. The buffer
+ * prevents that from happening:
+ * <ul>
+ *     <li>{@code deduplication}: events with the same key are collapsed within a batch (last write wins)</li>
+ *     <li>{@code passthrough}: all events are preserved, and batches are split at duplicate-key boundaries</li>
+ * </ul>
+ * Either way, no batch handed to the writer contains the same key twice, with or without UNNEST.
  *
  * @author Gaurav Miglani
  */
@@ -45,57 +48,42 @@ public class JdbcSinkUnnestBehaviorIT extends AbstractJdbcSinkTest {
         super(sink);
     }
 
-    /**
-     * Test Case 1: reduction=true, unnest=false
-     * Expected: PASS - No duplicates reach writer, standard batching
-     */
     @ParameterizedTest
     @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
     @FixFor("DBZ-1525")
-    public void testUpsertWithReductionBufferAndStandardBatching(SinkRecordFactory factory) throws SQLException {
-        final Map<String, String> properties = getDefaultSinkConfig();
-        properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.BASIC.getValue());
-        properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, JdbcSinkConnectorConfig.PrimaryKeyMode.RECORD_VALUE.getValue());
-        properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_FIELDS, "id");
-        properties.put(JdbcSinkConnectorConfig.INSERT_MODE, JdbcSinkConnectorConfig.InsertMode.UPSERT.getValue());
-        properties.put(JdbcSinkConnectorConfig.USE_REDUCTION_BUFFER, "true"); // Merges duplicates
-        properties.put(JdbcSinkConnectorConfig.POSTGRES_UNNEST_INSERT, "false");
-
-        startSinkConnector(properties);
-        assertSinkConnectorIsRunning();
-
-        final String tableName = randomTableName();
-        final String topicName = topicName("server1", "schema", tableName);
-
-        var config = getConfig(properties);
-        // Create 3 records with duplicate key "1"
-        final JdbcKafkaSinkRecord record1 = factory.createRecord(topicName, (byte) 1, config); // id=1, value=1
-        final JdbcKafkaSinkRecord record2 = factory.createRecord(topicName, (byte) 1, config); // id=1, value=2 (duplicate!)
-        final JdbcKafkaSinkRecord record3 = factory.createRecord(topicName, (byte) 2, config); // id=2, value=3
-
-        // Pass all records in one call to ensure proper batching
-        consume(java.util.List.of(record1, record2, record3));
-
-        // Reduction buffer merges record1+record2 → only 2 records inserted
-        final var tableAssert = TestHelper.assertTable(assertDbConnection(), destinationTableName(record1));
-        tableAssert.hasNumberOfRows(2);
+    public void testUpsertWithDeduplicationBufferAndStandardBatching(SinkRecordFactory factory) {
+        assertUpsertWithDuplicateKeyWritesUniqueRows(factory, BufferMode.DEDUPLICATION, false);
     }
 
-    /**
-     * Test Case 2: reduction=true, unnest=true
-     * Expected: PASS - No duplicates, UNNEST works perfectly
-     */
     @ParameterizedTest
     @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
     @FixFor("DBZ-1525")
-    public void testUpsertWithReductionBufferAndUnnestOptimization(SinkRecordFactory factory) throws SQLException {
+    public void testUpsertWithDeduplicationBufferAndUnnestOptimization(SinkRecordFactory factory) {
+        assertUpsertWithDuplicateKeyWritesUniqueRows(factory, BufferMode.DEDUPLICATION, true);
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("DBZ-1525")
+    public void testUpsertWithPassthroughBufferAndStandardBatching(SinkRecordFactory factory) {
+        assertUpsertWithDuplicateKeyWritesUniqueRows(factory, BufferMode.PASSTHROUGH, false);
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("DBZ-1525")
+    public void testUpsertWithPassthroughBufferAndUnnestOptimization(SinkRecordFactory factory) {
+        assertUpsertWithDuplicateKeyWritesUniqueRows(factory, BufferMode.PASSTHROUGH, true);
+    }
+
+    private void assertUpsertWithDuplicateKeyWritesUniqueRows(SinkRecordFactory factory, BufferMode bufferMode, boolean unnest) {
         final Map<String, String> properties = getDefaultSinkConfig();
         properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.BASIC.getValue());
         properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, JdbcSinkConnectorConfig.PrimaryKeyMode.RECORD_VALUE.getValue());
         properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_FIELDS, "id");
         properties.put(JdbcSinkConnectorConfig.INSERT_MODE, JdbcSinkConnectorConfig.InsertMode.UPSERT.getValue());
-        properties.put(JdbcSinkConnectorConfig.USE_REDUCTION_BUFFER, "true"); // Merges duplicates
-        properties.put(JdbcSinkConnectorConfig.POSTGRES_UNNEST_INSERT, "true"); // UNNEST enabled
+        properties.put(JdbcSinkConnectorConfig.BUFFER_MODE, bufferMode.getValue());
+        properties.put(JdbcSinkConnectorConfig.POSTGRES_UNNEST_INSERT, Boolean.toString(unnest));
 
         startSinkConnector(properties);
         assertSinkConnectorIsRunning();
@@ -103,118 +91,16 @@ public class JdbcSinkUnnestBehaviorIT extends AbstractJdbcSinkTest {
         final String tableName = randomTableName();
         final String topicName = topicName("server1", "schema", tableName);
 
-        var config = getConfig(properties);
+        final var config = getConfig(properties);
         // Create 3 records with duplicate key "1"
         final JdbcKafkaSinkRecord record1 = factory.createRecord(topicName, (byte) 1, config);
         final JdbcKafkaSinkRecord record2 = factory.createRecord(topicName, (byte) 1, config); // duplicate!
         final JdbcKafkaSinkRecord record3 = factory.createRecord(topicName, (byte) 2, config);
 
         // Pass all records in one call to ensure proper batching
-        consume(java.util.List.of(record1, record2, record3));
+        consume(List.of(record1, record2, record3));
 
-        // Reduction buffer merges → UNNEST executes successfully
         final var tableAssert = TestHelper.assertTable(assertDbConnection(), destinationTableName(record1));
-        tableAssert.hasNumberOfRows(2);
-    }
-
-    /**
-     * Test Case 3: reduction=false, unnest=false
-     * Expected: PASS - Standard JDBC batching handles duplicates (each statement executes separately)
-     */
-    @ParameterizedTest
-    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
-    @FixFor("DBZ-1525")
-    public void testUpsertWithoutReductionBufferAndStandardBatching(SinkRecordFactory factory) throws SQLException {
-        final Map<String, String> properties = getDefaultSinkConfig();
-        properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.BASIC.getValue());
-        properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, JdbcSinkConnectorConfig.PrimaryKeyMode.RECORD_VALUE.getValue());
-        properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_FIELDS, "id");
-        properties.put(JdbcSinkConnectorConfig.INSERT_MODE, JdbcSinkConnectorConfig.InsertMode.UPSERT.getValue());
-        properties.put(JdbcSinkConnectorConfig.USE_REDUCTION_BUFFER, "false"); // No merging
-        properties.put(JdbcSinkConnectorConfig.POSTGRES_UNNEST_INSERT, "false");
-
-        startSinkConnector(properties);
-        assertSinkConnectorIsRunning();
-
-        final String tableName = randomTableName();
-        final String topicName = topicName("server1", "schema", tableName);
-
-        var config = getConfig(properties);
-        // Create 3 records with duplicate key "1"
-        final JdbcKafkaSinkRecord record1 = factory.createRecord(topicName, (byte) 1, config); // Insert id=1
-        final JdbcKafkaSinkRecord record2 = factory.createRecord(topicName, (byte) 1, config); // Update id=1 (duplicate!)
-        final JdbcKafkaSinkRecord record3 = factory.createRecord(topicName, (byte) 2, config); // Insert id=2
-
-        // Pass all records in one call to ensure proper batching
-        consume(java.util.List.of(record1, record2, record3));
-
-        // Standard batching: Each INSERT executes separately
-        // - Statement 1: INSERT id=1 → success
-        // - Statement 2: INSERT id=1 ON CONFLICT UPDATE → success (updates)
-        // - Statement 3: INSERT id=2 → success
-        final var tableAssert = TestHelper.assertTable(assertDbConnection(), destinationTableName(record1));
-        tableAssert.hasNumberOfRows(2); // id=1 (updated) and id=2
-    }
-
-    /**
-     * Test Case 4: reduction=false, unnest=true
-     * Demonstrates that UNNEST with duplicate keys causes PostgreSQL error:
-     * "ON CONFLICT DO UPDATE command cannot affect row a second time"
-     *
-     * This proves UNNEST behaves like reWriteBatchedInserts=true (single statement with duplicates fails).
-     * Users should use reduction=true (default) to avoid this error.
-     */
-    @ParameterizedTest
-    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
-    @FixFor("DBZ-1525")
-    public void testUpsertWithoutReductionBufferAndUnnestCausesDuplicateKeyError(SinkRecordFactory factory) {
-        final Map<String, String> properties = getDefaultSinkConfig();
-        properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.BASIC.getValue());
-        properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, JdbcSinkConnectorConfig.PrimaryKeyMode.RECORD_VALUE.getValue());
-        properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_FIELDS, "id");
-        properties.put(JdbcSinkConnectorConfig.INSERT_MODE, JdbcSinkConnectorConfig.InsertMode.UPSERT.getValue());
-        properties.put(JdbcSinkConnectorConfig.USE_REDUCTION_BUFFER, "false"); // No merging
-        properties.put(JdbcSinkConnectorConfig.POSTGRES_UNNEST_INSERT, "true"); // UNNEST enabled
-
-        final String tableName = randomTableName();
-        final String topicName = topicName("server1", "schema", tableName);
-
-        var config = getConfig(properties);
-        // Create 3 records with one duplicate key
-        final JdbcKafkaSinkRecord record1 = factory.createRecord(topicName, (byte) 1, config);
-        final JdbcKafkaSinkRecord record2 = factory.createRecord(topicName, (byte) 2, config);
-        final JdbcKafkaSinkRecord record3 = factory.createRecord(topicName, (byte) 1, config); // duplicate!
-
-        if (config.isSharedChangeEventSinkEnabled()) {
-            // With the shared sink framework, DeduplicatingBuffer deduplicates by key before writing.
-            // record3 (id=1) overwrites record1 (id=1), so only 2 unique records are written — no duplicate key error.
-            properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.BASIC.getValue());
-            startSinkConnector(properties);
-            assertSinkConnectorIsRunning();
-
-            consume(java.util.List.of(record1, record2, record3));
-
-            final var tableAssert = TestHelper.assertTable(assertDbConnection(), destinationTableName(record1));
-            tableAssert.exists().hasNumberOfRows(2);
-
-            stopSinkConnector();
-        }
-        else {
-            // Without the shared sink framework, UNNEST generates ONE SQL statement with all 3 records:
-            // INSERT INTO t SELECT * FROM UNNEST(ARRAY[1,1,2], ...) ON CONFLICT (id) DO UPDATE ...
-            // PostgreSQL detects duplicate id=1 within the same statement → ERROR
-            startSinkConnector(properties);
-            assertSinkConnectorIsRunning();
-
-            assertThatThrownBy(() -> {
-                consume(java.util.List.of(record1, record2, record3));
-                consume(Collections.emptyList());
-            })
-                    .hasCauseInstanceOf(org.apache.kafka.connect.errors.ConnectException.class)
-                    .rootCause()
-                    .hasMessageContaining("ON CONFLICT DO UPDATE command cannot affect row a second time");
-
-            stopSinkConnector();
-        }
+        tableAssert.exists().hasNumberOfRows(2);
     }
 }

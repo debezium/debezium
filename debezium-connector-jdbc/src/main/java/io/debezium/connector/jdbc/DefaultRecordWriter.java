@@ -28,7 +28,6 @@ import org.hibernate.JDBCException;
 import org.hibernate.SharedSessionContract;
 import org.hibernate.Transaction;
 import org.hibernate.exception.LockAcquisitionException;
-import org.hibernate.jdbc.Work;
 import org.hibernate.query.NativeQuery;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -75,10 +74,6 @@ public class DefaultRecordWriter implements RecordWriter {
         this.flushMaxRetries = config.getFlushMaxRetries();
         this.flushRetryDelay = Duration.of(config.getFlushRetryDelayMs(), ChronoUnit.MILLIS);
         this.progressListener = progressListener;
-    }
-
-    protected SharedSessionContract getSession() {
-        return session;
     }
 
     protected QueryBinderResolver getQueryBinderResolver() {
@@ -295,7 +290,7 @@ public class DefaultRecordWriter implements RecordWriter {
 
     // Retries the callable operation based on the configured retry settings.
     // Wraps any exception into a ConnectException if retries are exhausted or if the exception is not retriable.
-    public <T> T executeWithRetries(String description, Callable<T> callable) {
+    private <T> T executeWithRetries(String description, Callable<T> callable) {
         int retries = 0;
         Exception lastException = null;
         while (retries <= flushMaxRetries) {
@@ -515,36 +510,7 @@ public class DefaultRecordWriter implements RecordWriter {
                 });
     }
 
-    @Override
-    public void write(TableDescriptor tableDescriptor, List<JdbcSinkRecord> records) {
-        Stopwatch writeStopwatch = Stopwatch.reusable();
-        writeStopwatch.start();
-        SqlStatementInfo statementInfo = getSqlStatementInfo(tableDescriptor, records);
-        final Transaction transaction = getSession().beginTransaction();
-
-        try {
-            getSession().doWork(processBatch(statementInfo, records));
-            transaction.commit();
-            processMetrics(records, statementInfo);
-        }
-        catch (Exception e) {
-            transaction.rollback();
-            throw e;
-        }
-        writeStopwatch.stop();
-        LOGGER.trace("[PERF] Total write execution time {}", writeStopwatch.durations());
-    }
-
-    protected void processMetrics(List<JdbcSinkRecord> records, SqlStatementInfo statementInfo) {
-        if (statementInfo.isDelete()) {
-            progressListener().deleted(records.size());
-        }
-        else {
-            progressListener().written(records.size());
-        }
-    }
-
-    public void writeTruncate(CollectionId collectionId) throws SQLException {
+    private void writeTruncate(CollectionId collectionId) throws SQLException {
         final Transaction transaction = session.beginTransaction();
         try {
             var sql = dialect.getTruncateStatement(collectionId);
@@ -568,10 +534,6 @@ public class DefaultRecordWriter implements RecordWriter {
      */
     protected void performTableWrite(Connection conn, TableDescriptor table, List<JdbcSinkRecord> records) throws SQLException {
         performWrite(conn, getSqlStatementInfo(table, records), records);
-    }
-
-    private Work processBatch(SqlStatementInfo statementInfo, List<JdbcSinkRecord> records) {
-        return conn -> performWrite(conn, statementInfo, records);
     }
 
     protected void performWrite(Connection conn, SqlStatementInfo statementInfo, List<JdbcSinkRecord> records) throws SQLException {
@@ -639,9 +601,9 @@ public class DefaultRecordWriter implements RecordWriter {
                     Optional<String> batchInsert = dialect.getBatchInsertStatement(table, records);
                     if (batchInsert.isPresent()) {
                         LOGGER.debug("Using batch INSERT statement with {} records", records.size());
-                        return new SqlStatementInfo(batchInsert.get(), true, false);
+                        return new SqlStatementInfo(batchInsert.get(), true);
                     }
-                    return new SqlStatementInfo(dialect.getInsertStatement(table, firstRecord), false, false);
+                    return new SqlStatementInfo(dialect.getInsertStatement(table, firstRecord), false);
 
                 case UPSERT:
                     if (firstRecord.keyFieldNames().isEmpty()) {
@@ -651,18 +613,18 @@ public class DefaultRecordWriter implements RecordWriter {
                     Optional<String> batchUpsert = dialect.getBatchUpsertStatement(table, records);
                     if (batchUpsert.isPresent()) {
                         LOGGER.debug("Using batch UPSERT statement with {} records", records.size());
-                        return new SqlStatementInfo(batchUpsert.get(), true, false);
+                        return new SqlStatementInfo(batchUpsert.get(), true);
                     }
-                    return new SqlStatementInfo(dialect.getUpsertStatement(table, firstRecord), false, false);
+                    return new SqlStatementInfo(dialect.getUpsertStatement(table, firstRecord), false);
 
                 case UPDATE:
                     // UPDATE doesn't have batch optimization yet
-                    return new SqlStatementInfo(dialect.getUpdateStatement(table, firstRecord), false, false);
+                    return new SqlStatementInfo(dialect.getUpdateStatement(table, firstRecord), false);
             }
         }
         else {
             // DELETE doesn't have batch optimization yet
-            return new SqlStatementInfo(dialect.getDeleteStatement(table, firstRecord), false, true);
+            return new SqlStatementInfo(dialect.getDeleteStatement(table, firstRecord), false);
         }
         throw new DataException(String.format("Unable to get SQL statement for %s", firstRecord));
     }
