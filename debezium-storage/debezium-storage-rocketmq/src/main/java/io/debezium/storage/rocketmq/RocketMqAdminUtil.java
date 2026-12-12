@@ -216,6 +216,9 @@ public class RocketMqAdminUtil {
             return topicStatsTable.getOffsetTable();
         }
         catch (MQClientException | MQBrokerException | RemotingException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             throw new RuntimeException(e);
         }
         finally {

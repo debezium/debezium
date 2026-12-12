@@ -65,6 +65,9 @@ public class JmxUtils {
             }
         }
         catch (JMException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             throw new RuntimeException("Unable to register the MBean '" + objectName + "'", e);
         }
     }

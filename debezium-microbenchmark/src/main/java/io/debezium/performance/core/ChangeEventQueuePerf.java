@@ -190,6 +190,7 @@ public class ChangeEventQueuePerf {
                         changeEventQueue.enqueue(EVENT);
                     }
                     catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
                         throw new RuntimeException(ex);
                     }
                 }
@@ -204,6 +205,7 @@ public class ChangeEventQueuePerf {
                             noOfRecords += changeEventQueue.poll().size();
                         }
                         catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
                             throw new RuntimeException(ex);
                         }
                     }

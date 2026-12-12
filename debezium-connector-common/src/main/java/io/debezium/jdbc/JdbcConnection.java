@@ -1013,6 +1013,9 @@ public class JdbcConnection implements AutoCloseable {
             }, MDC.getCopyOfContextMap(), Duration.ofSeconds(WAIT_FOR_CLOSE_SECONDS), JdbcConnection.class.getSimpleName(), "jdbc-connection-close");
         }
         catch (TimeoutException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             LOGGER.warn("Failed to close database connection by calling close(), attempting abort()");
             conn.abort(Runnable::run);
         }
