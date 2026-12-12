@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.entry;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.management.ManagementFactory;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -26,6 +28,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
 
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -49,6 +54,7 @@ import io.debezium.junit.SkipWhenConnectorUnderTest;
 import io.debezium.junit.SkipWhenConnectorUnderTest.Connector;
 import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.pipeline.notification.IncrementalSnapshotNotificationService;
+import io.debezium.pipeline.notification.channels.LogNotificationChannel;
 import io.debezium.pipeline.notification.channels.SinkNotificationChannel;
 import io.debezium.pipeline.signal.actions.snapshotting.StopSnapshot;
 import io.debezium.util.Testing;
@@ -203,6 +209,124 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
         for (int i = 0; i < expectedRecordCount; i++) {
             assertThat(dbChanges).contains(entry(i + 1, i));
         }
+    }
+
+    @Test
+    public void chunkReadErrorSkipsTableByDefault() throws Exception {
+        // Testing.Print.enable();
+
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractIncrementalSnapshotChangeEventSource.class);
+        populateTable();
+        startConnector();
+
+        sendAdHocSnapshotSignalWithAdditionalConditionsWithSurrogateKey(Map.of(tableDataCollectionId(), "no_such_column = 1"), "", tableDataCollectionId());
+
+        Awaitility.await().atMost(waitTimeForRecords() * 5L, TimeUnit.SECONDS)
+                .until(() -> logInterceptor.containsMessage("Failed to read maximum key for table"));
+
+        // streaming must continue after the failing table was skipped
+        try (JdbcConnection connection = databaseConnection()) {
+            connection.setAutoCommit(false);
+            for (int i = 0; i < 10; i++) {
+                connection.executeWithoutCommitting(String.format("INSERT INTO %s (%s, aa) VALUES (%s, %s)",
+                        tableName(), connection.quoteIdentifier(pkFieldName()), i + ROW_COUNT + 1, i + ROW_COUNT));
+            }
+            connection.commit();
+        }
+
+        final Map<Integer, Integer> dbChanges = consumeMixedWithIncrementalSnapshot(10);
+        for (int i = 0; i < 10; i++) {
+            assertThat(dbChanges).contains(entry(i + ROW_COUNT + 1, i + ROW_COUNT));
+        }
+        assertConnectorIsRunning();
+    }
+
+    @Test
+    public void chunkReadErrorFailsConnectorWhenFailOnErrorEnabled() throws Exception {
+        // Testing.Print.enable();
+
+        populateTable();
+        final LogInterceptor notificationLogInterceptor = new LogInterceptor(LogNotificationChannel.class);
+        final CountDownLatch engineStoppedWithError = new CountDownLatch(1);
+        // retries are disabled so that the (retriable) read error fails the engine immediately
+        startConnector(x -> x.with(CommonConnectorConfig.INCREMENTAL_SNAPSHOT_FAIL_ON_ERROR, true)
+                .with(CommonConnectorConfig.MAX_RETRIES_ON_ERROR, 0)
+                .with(CommonConnectorConfig.NOTIFICATION_ENABLED_CHANNELS, "log"),
+                (success, message, error) -> {
+                    if (error != null) {
+                        engineStoppedWithError.countDown();
+                    }
+                },
+                true);
+
+        sendAdHocSnapshotSignalWithAdditionalConditionsWithSurrogateKey(Map.of(tableDataCollectionId(), "no_such_column = 1"), "", tableDataCollectionId());
+
+        assertThat(engineStoppedWithError.await(waitTimeForRecords() * 5L, TimeUnit.SECONDS))
+                .describedAs("Connector should fail when an incremental snapshot chunk cannot be read")
+                .isTrue();
+        assertConnectorNotRunning();
+        assertThat(notificationLogInterceptor.containsMessage("SQL_EXCEPTION"))
+                .describedAs("A failure notification should be emitted before the connector fails")
+                .isTrue();
+    }
+
+    @Test
+    public void unknownTableFailsConnectorWhenFailOnErrorEnabled() throws Exception {
+        final CountDownLatch engineStoppedWithError = new CountDownLatch(1);
+        // retries are disabled so that the failure fails the engine immediately
+        startConnector(x -> x.with(CommonConnectorConfig.INCREMENTAL_SNAPSHOT_FAIL_ON_ERROR, true)
+                .with(CommonConnectorConfig.MAX_RETRIES_ON_ERROR, 0),
+                (success, message, error) -> {
+                    if (error != null) {
+                        engineStoppedWithError.countDown();
+                    }
+                },
+                true);
+
+        // the signalled table does not exist, so its schema cannot be resolved
+        sendAdHocSnapshotSignal("invalid1");
+
+        assertThat(engineStoppedWithError.await(waitTimeForRecords() * 5L, TimeUnit.SECONDS))
+                .describedAs("Connector should fail when a signalled table does not exist")
+                .isTrue();
+        assertConnectorNotRunning();
+    }
+
+    @Test
+    public void chunkReadErrorFailsConnectorWhenSignalledOverJmxChannel() throws Exception {
+        // Testing.Print.enable();
+
+        // signals from external channels are processed on the signal-processor thread rather than the
+        // streaming thread; the failure must still stop the connector
+        populateTable();
+        final CountDownLatch engineStoppedWithError = new CountDownLatch(1);
+        startConnector(x -> x.with(CommonConnectorConfig.INCREMENTAL_SNAPSHOT_FAIL_ON_ERROR, true)
+                .with(CommonConnectorConfig.MAX_RETRIES_ON_ERROR, 0)
+                .with(CommonConnectorConfig.SIGNAL_ENABLED_CHANNELS, "source,jmx"),
+                (success, message, error) -> {
+                    if (error != null) {
+                        engineStoppedWithError.countDown();
+                    }
+                },
+                true);
+
+        final String tableId = tableDataCollectionId();
+        final String signalData = String.format(
+                "{\"type\": \"INCREMENTAL\", \"data-collections\": [\"%s\"], \"additional-conditions\": [{\"data-collection\": \"%s\", \"filter\": \"no_such_column = 1\"}]}",
+                tableId, tableId);
+
+        final MBeanServer mBeanServer = ManagementFactory.getPlatformMBeanServer();
+        Awaitility.await().atMost(waitTimeForRecords(), TimeUnit.SECONDS)
+                .until(() -> !mBeanServer.queryNames(new ObjectName("debezium.*:type=management,context=signals,*"), null).isEmpty());
+        final ObjectName signalsBean = mBeanServer.queryNames(new ObjectName("debezium.*:type=management,context=signals,*"), null).iterator().next();
+        mBeanServer.invoke(signalsBean, "signal",
+                new Object[]{ "1", "execute-snapshot", signalData },
+                new String[]{ String.class.getName(), String.class.getName(), String.class.getName() });
+
+        assertThat(engineStoppedWithError.await(waitTimeForRecords() * 5L, TimeUnit.SECONDS))
+                .describedAs("Connector should fail when an incremental snapshot chunk cannot be read, even when the signal arrived over an external channel")
+                .isTrue();
+        assertConnectorNotRunning();
     }
 
     @Test

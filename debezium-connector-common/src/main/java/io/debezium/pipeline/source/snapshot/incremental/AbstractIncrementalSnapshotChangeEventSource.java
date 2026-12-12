@@ -38,6 +38,7 @@ import io.debezium.annotation.NotThreadSafe;
 import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.ValueWrapper;
 import io.debezium.jdbc.JdbcConnection;
+import io.debezium.pipeline.ErrorHandler;
 import io.debezium.pipeline.EventDispatcher;
 import io.debezium.pipeline.notification.IncrementalSnapshotNotificationService.TableScanCompletionStatus;
 import io.debezium.pipeline.notification.NotificationService;
@@ -92,6 +93,11 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
     protected final Map<Struct, Object[]> window = new LinkedHashMap<>();
     protected final NotificationService<P, ? extends OffsetContext> notificationService;
 
+    private ErrorHandler errorHandler;
+    private Runnable stopRequester = () -> {
+    };
+    private boolean failureReported;
+
     public AbstractIncrementalSnapshotChangeEventSource(RelationalDatabaseConnectorConfig config,
                                                         JdbcConnection jdbcConnection,
                                                         EventDispatcher<P, T> dispatcher,
@@ -109,6 +115,12 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         this.progressListener = progressListener;
         this.dataListener = dataChangeEventListener;
         this.notificationService = notificationService;
+    }
+
+    @Override
+    public void setFailureHandler(ErrorHandler errorHandler, Runnable stopRequester) {
+        this.errorHandler = errorHandler;
+        this.stopRequester = stopRequester;
     }
 
     @Override
@@ -300,6 +312,9 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                         if (e instanceof SQLNonTransientConnectionException) {
                             closeJdbcConnection();
                         }
+                        if (connectorConfig.isIncrementalSnapshotFailOnError()) {
+                            failIncrementalSnapshot(partition, offsetContext, SQL_EXCEPTION, "Failed to read maximum key for table " + currentTableId, e);
+                        }
                         LOGGER.error("Failed to read maximum key for table {}", currentTableId, e);
                         notificationService.incrementalSnapshotNotificationService().notifyTableScanCompleted(context, partition, offsetContext, totalRowsScanned,
                                 SQL_EXCEPTION);
@@ -359,6 +374,10 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                     if (e instanceof SQLNonTransientConnectionException) {
                         closeJdbcConnection();
                     }
+                    if (connectorConfig.isIncrementalSnapshotFailOnError()) {
+                        failIncrementalSnapshot(partition, offsetContext, SQL_EXCEPTION,
+                                "Failed to read incremental snapshot chunk for table " + currentTableId, e);
+                    }
                     notificationService.incrementalSnapshotNotificationService().notifyTableScanCompleted(context, partition, offsetContext, totalRowsScanned,
                             SQL_EXCEPTION);
                     nextDataCollection(partition, offsetContext);
@@ -376,11 +395,8 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             if (e instanceof SQLNonTransientConnectionException) {
                 closeJdbcConnection();
             }
-            warnAndSkip(partition, offsetContext,
-                    SQL_EXCEPTION,
-                    "SQL error while executing incremental snapshot for table '%s', skipping and continuing streaming"
-                            .formatted(currentDataCollectionIdOrUnknown()),
-                    e);
+            failOrSkip(partition, offsetContext, SQL_EXCEPTION,
+                    "SQL error while executing incremental snapshot for table '%s'".formatted(currentDataCollectionIdOrUnknown()), e);
         }
         catch (Exception e) {
             // No rollback here, not even on PostgreSQL: a non-SQL failure (unknown column, invalid
@@ -388,10 +404,15 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             // Rolling back on a connector that streams changes through this same connection (DB2) would
             // close its result set and stop the connector.
             window.clear();
-            warnAndSkip(partition, offsetContext,
-                    SQL_EXCEPTION,
-                    "Error while executing incremental snapshot for table '%s', skipping and continuing streaming".formatted(currentDataCollectionIdOrUnknown()),
-                    e);
+            // the exception is our own, from failIncrementalSnapshot. just re-throw, instead of reporting twice
+            if (failureReported) {
+                throw (DebeziumException) e;
+            }
+            if (e instanceof InterruptedException interruptedException) {
+                throw interruptedException;
+            }
+            failOrSkip(partition, offsetContext, SQL_EXCEPTION,
+                    "Error while executing incremental snapshot for table '%s'".formatted(currentDataCollectionIdOrUnknown()), e);
         }
         finally {
             // A window left open would never be closed by a read-only source, stalling the round. Only
@@ -417,6 +438,37 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         }
     }
 
+    /**
+     * Fails the connector instead of skipping the current table. Failures are reported through the error handler, the
+     * streaming loop is signaled to stop, and the triggering exception is thrown to stop any further incremental
+     * processing. The snapshot state is deliberately left untouched, so the last committed offsets remain a valid
+     * resume point after a restart.
+     */
+    private void failIncrementalSnapshot(P partition, OffsetContext offsetContext, TableScanCompletionStatus status, String message,
+                                         Exception cause) {
+        notificationService.incrementalSnapshotNotificationService().notifyTableScanCompleted(context, partition, offsetContext, totalRowsScanned,
+                status);
+        failureReported = true;
+        DebeziumException failure = new DebeziumException(message, cause);
+        if (errorHandler != null) {
+            errorHandler.setProducerThrowable(failure);
+        }
+        stopRequester.run();
+        throw failure;
+    }
+
+    /**
+     * Handles the current table's snapshot failing or being impossible to run, according to
+     * 'incremental.snapshot.fail.on.error': when enabled, the connector is failed through its standard error
+     * handling; otherwise the reason is logged, the table is skipped, and streaming continues.
+     */
+    private void failOrSkip(P partition, OffsetContext offsetContext, TableScanCompletionStatus status, String reason, Exception cause) {
+        if (connectorConfig.isIncrementalSnapshotFailOnError()) {
+            failIncrementalSnapshot(partition, offsetContext, status, reason, cause);
+        }
+        warnAndSkip(partition, offsetContext, status, reason + ", skipping and continuing streaming", cause);
+    }
+
     private boolean isTableInvalid(P partition, OffsetContext offsetContext) {
         final TableId currentTableId = (TableId) context.currentDataCollectionId().getId();
         currentTable = databaseSchema.tableFor(currentTableId);
@@ -427,21 +479,21 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                 retrieveAndRefreshSchema(currentTableId, partition, offsetContext);
                 currentTable = databaseSchema.tableFor(currentTableId);
                 if (currentTable == null) {
-                    warnAndSkip(partition, offsetContext, UNKNOWN_SCHEMA,
+                    failOrSkip(partition, offsetContext, UNKNOWN_SCHEMA,
                             "Schema retrieval failed to populate the schema as expected for %s".formatted(currentTableId), null);
                     return true;
                 }
             }
             catch (Exception e) {
-                warnAndSkip(partition, offsetContext, UNKNOWN_SCHEMA,
+                failOrSkip(partition, offsetContext, UNKNOWN_SCHEMA,
                         "Schema retrieval failed due to an exception for %s".formatted(currentTableId), e);
                 return true;
             }
         }
         currentTable = chunkQueryBuilder.prepareTable(context, currentTable);
         if (chunkQueryBuilder.getQueryColumns(context, currentTable).isEmpty()) {
-            warnAndSkip(partition, offsetContext, NO_PRIMARY_KEY,
-                    "Incremental snapshot for table '%s' skipped because the table has no primary keys".formatted(currentTableId), null);
+            failOrSkip(partition, offsetContext, NO_PRIMARY_KEY,
+                    "Incremental snapshot for table '%s' cannot run because the table has no primary keys".formatted(currentTableId), null);
             return true;
         }
         return false;

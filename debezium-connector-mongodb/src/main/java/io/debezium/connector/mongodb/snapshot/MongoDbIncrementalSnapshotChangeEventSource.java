@@ -51,6 +51,7 @@ import io.debezium.connector.mongodb.MongoDbTaskContext;
 import io.debezium.connector.mongodb.connection.MongoDbConnection;
 import io.debezium.connector.mongodb.connection.MongoDbConnections;
 import io.debezium.connector.mongodb.recordemitter.MongoDbSnapshotRecordEmitter;
+import io.debezium.pipeline.ErrorHandler;
 import io.debezium.pipeline.EventDispatcher;
 import io.debezium.pipeline.notification.NotificationService;
 import io.debezium.pipeline.signal.SignalPayload;
@@ -99,6 +100,11 @@ public class MongoDbIncrementalSnapshotChangeEventSource
 
     protected final NotificationService<MongoDbPartition, ? extends OffsetContext> notificationService;
 
+    private ErrorHandler errorHandler;
+    private Runnable stopRequester = () -> {
+    };
+    private boolean failureReported;
+
     /**
      * Created on demand by {@link #incrementalSnapshotThreadPool()} and shut down once the snapshot completes, so a
      * connector that never runs an incremental snapshot does not hold on to any threads.
@@ -123,6 +129,12 @@ public class MongoDbIncrementalSnapshotChangeEventSource
         this.signallingCollectionId = connectorConfig.getSignalingDataCollectionIds().isEmpty() ? null
                 : CollectionId.parse(connectorConfig.getSignalingDataCollectionIds().get(0));
         this.notificationService = notificationService;
+    }
+
+    @Override
+    public void setFailureHandler(ErrorHandler errorHandler, Runnable stopRequester) {
+        this.errorHandler = errorHandler;
+        this.stopRequester = stopRequester;
     }
 
     private synchronized ExecutorService incrementalSnapshotThreadPool() {
@@ -323,6 +335,9 @@ public class MongoDbIncrementalSnapshotChangeEventSource
                 if (!context.maximumKey().isPresent()) {
                     context.maximumKey(readMaximumKey());
                     if (!context.maximumKey().isPresent()) {
+                        if (failOrSkipIfCollectionMissing(partition, offsetContext, currentDataCollectionId)) {
+                            continue;
+                        }
                         LOGGER.info(
                                 "No maximum key returned by the query, incremental snapshotting of collection '{}' finished as it is empty",
                                 currentDataCollectionId);
@@ -358,10 +373,15 @@ public class MongoDbIncrementalSnapshotChangeEventSource
             emitWindowClose(partition, offsetContext);
         }
         catch (Exception e) {
-            warnAndSkip(partition, offsetContext,
-                    "Error while executing incremental snapshot for collection '%s', skipping and continuing streaming"
-                            .formatted(context.currentDataCollectionId().getId()),
-                    e);
+            // the exception is our own, from failIncrementalSnapshot. just re-throw, instead of reporting twice
+            if (failureReported) {
+                throw (DebeziumException) e;
+            }
+            if (e instanceof InterruptedException interruptedException) {
+                throw interruptedException;
+            }
+            failOrSkip(partition, offsetContext,
+                    "Error while executing incremental snapshot for collection '%s'".formatted(currentDataCollectionIdOrUnknown()), e);
         }
         finally {
             postReadChunk(context);
@@ -369,6 +389,41 @@ public class MongoDbIncrementalSnapshotChangeEventSource
                 postIncrementalSnapshotCompleted();
             }
         }
+    }
+
+    /**
+     * Fails the connector instead of skipping the current table. Failures are reported through the error handler, the
+     * streaming loop is signaled to stop, and the triggering exception is thrown to stop any further incremental
+     * processing. The snapshot state is deliberately left untouched, so the last committed offsets remain a valid
+     * resume point after a restart.
+     */
+    private void failIncrementalSnapshot(MongoDbPartition partition, OffsetContext offsetContext, String message, Exception cause) {
+        notificationService.incrementalSnapshotNotificationService()
+                .notifyTableScanCompleted(context, partition, offsetContext, totalRowsScanned, UNKNOWN_SCHEMA);
+        failureReported = true;
+        DebeziumException failure = new DebeziumException(message, cause);
+        if (errorHandler != null) {
+            errorHandler.setProducerThrowable(failure);
+        }
+        stopRequester.run();
+        throw failure;
+    }
+
+    private String currentDataCollectionIdOrUnknown() {
+        final DataCollection<CollectionId> current = context.currentDataCollectionId();
+        return current != null ? current.getId().toString() : "<unknown>";
+    }
+
+    /**
+     * Handles the current collection's snapshot failing or being impossible to run, according to
+     * 'incremental.snapshot.fail.on.error': when enabled, the connector is failed through its standard error
+     * handling; otherwise the reason is logged, the collection is skipped, and streaming continues.
+     */
+    private void failOrSkip(MongoDbPartition partition, OffsetContext offsetContext, String reason, Exception cause) {
+        if (connectorConfig.isIncrementalSnapshotFailOnError()) {
+            failIncrementalSnapshot(partition, offsetContext, reason, cause);
+        }
+        warnAndSkip(partition, offsetContext, reason + ", skipping and continuing streaming", cause);
     }
 
     private void warnAndSkip(MongoDbPartition partition, OffsetContext offsetContext, String formattedReason, Throwable t) {
@@ -415,6 +470,30 @@ public class MongoDbIncrementalSnapshotChangeEventSource
             }
         });
         return key.get() != null ? new Object[]{ key.get() } : null;
+    }
+
+    /**
+     * A read of a nonexistent collection returns empty instead of failing, so an empty read is only a finished
+     * snapshot if the collection actually exists. Returns true if the collection is missing and its scan was
+     * failed or skipped.
+     */
+    private boolean failOrSkipIfCollectionMissing(MongoDbPartition partition, OffsetContext offsetContext,
+                                                  CollectionId currentDataCollectionId)
+            throws InterruptedException {
+        if (collectionExists(currentDataCollectionId)) {
+            return false;
+        }
+        failOrSkip(partition, offsetContext,
+                "Signalled collection '%s' does not exist".formatted(currentDataCollectionId), null);
+        return true;
+    }
+
+    private boolean collectionExists(CollectionId collectionId) throws InterruptedException {
+        return mongo.execute("existence check for '" + collectionId + "'",
+                client -> client.getDatabase(collectionId.dbName())
+                        .listCollectionNames()
+                        .filter(new Document("name", collectionId.name()))
+                        .first() != null);
     }
 
     @Override
