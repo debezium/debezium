@@ -71,7 +71,6 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
     // StarRocks identifiers may contain only letters, digits, and underscores, and must not start with a digit.
     // The catalog name is concatenated into a 'SET CATALOG' statement, so it is validated to avoid SQL injection.
     private static final Pattern STARROCKS_CATALOG_NAME_PATTERN = Pattern.compile("[a-zA-Z_][a-zA-Z0-9_]*");
-    public static final String USE_REDUCTION_BUFFER = "use.reduction.buffer";
     public static final String FLUSH_MAX_RETRIES = "flush.max.retries";
     public static final String FLUSH_RETRY_DELAY_MS = "flush.retry.delay.ms";
     public static final String CONNECTION_RESTART_ON_ERRORS = "connection.restart.on.errors";
@@ -270,16 +269,6 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
             .withDefault(1000L)
             .withDescription("Delay to retry when fail to flush");
 
-    public static final Field USE_REDUCTION_BUFFER_FIELD = Field.create(USE_REDUCTION_BUFFER)
-            .withDisplayName("Specifies whether to use the reduction buffer.")
-            .withType(Type.BOOLEAN)
-            .withGroup(Field.createGroupEntry(Field.Group.CONNECTOR))
-            .withWidth(ConfigDef.Width.SHORT)
-            .withImportance(ConfigDef.Importance.MEDIUM)
-            .withDefault(false)
-            .withDescription(
-                    "A reduction buffer consolidates the execution of SQL statements by primary key to reduce the SQL load on the target database. When set to false (the default), each incoming event is applied as a logical SQL change. When set to true, incoming events that refer to the same row will be reduced to a single logical change based on the most recent row state.");
-
     public static final Field CONNECTION_RESTART_ON_ERRORS_FIELD = Field.create(CONNECTION_RESTART_ON_ERRORS)
             .withDisplayName("Restart connection on errors")
             .withType(Type.BOOLEAN)
@@ -477,7 +466,6 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
     private final int flushMaxRetries;
     private final long flushRetryDelayMs;
     private final int batchSize;
-    private final boolean useReductionBuffer;
     private final BufferMode bufferMode;
     private final boolean connectionRestartOnErrors;
     private final boolean timestampClampOutOfRangeValues;
@@ -485,7 +473,6 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
     private final PrimaryKeyMode primaryKeyMode;
     private final Set<String> primaryKeyFields;
     private final FieldNameFilter fieldsFilter;
-    private final boolean isSharedChangeEventSinkEnabled;
 
     public JdbcSinkConnectorConfig(Map<String, String> props) {
         config = Configuration.from(props);
@@ -502,7 +489,6 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
         this.starRocksCatalogName = config.getString(STARROCKS_CATALOG_NAME_FIELD);
         this.singleStoreGeometryRepairEnabled = config.getBoolean(SINGLESTORE_GEOMETRY_REPAIR_ENABLED_FIELD);
         this.batchSize = config.getInteger(BATCH_SIZE_FIELD);
-        this.useReductionBuffer = config.getBoolean(USE_REDUCTION_BUFFER_FIELD);
         this.bufferMode = BufferMode.parse(config.getString(BUFFER_MODE_FIELD));
         this.flushMaxRetries = config.getInteger(FLUSH_MAX_RETRIES_FIELD);
         this.flushRetryDelayMs = config.getLong(FLUSH_RETRY_DELAY_MS_FIELD);
@@ -516,7 +502,6 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
         String fieldIncludeList = config.getString(SinkConnectorConfig.FIELD_INCLUDE_LIST_FIELD);
         String fieldExcludeList = config.getString(SinkConnectorConfig.FIELD_EXCLUDE_LIST_FIELD);
         this.fieldsFilter = FieldFilterFactory.createFieldFilter(fieldIncludeList, fieldExcludeList);
-        this.isSharedChangeEventSinkEnabled = config.getBoolean(ENABLE_SHARED_CHANGE_EVENT_SINK_FIELD);
     }
 
     public void validate() {
@@ -595,10 +580,6 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
     @Override
     public int getBatchSize() {
         return batchSize;
-    }
-
-    public boolean isUseReductionBuffer() {
-        return useReductionBuffer;
     }
 
     @Override
@@ -734,10 +715,6 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
         final ColumnNamingStrategy namingStrategy = config.getInstance(COLUMN_NAMING_STRATEGY_FIELD, ColumnNamingStrategy.class);
         namingStrategy.configure(properties);
         return namingStrategy;
-    }
-
-    public boolean isSharedChangeEventSinkEnabled() {
-        return isSharedChangeEventSinkEnabled;
     }
 
     private static int validateInsertMode(Configuration config, Field field, ValidationOutput problems) {

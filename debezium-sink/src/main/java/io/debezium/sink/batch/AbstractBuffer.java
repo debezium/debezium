@@ -57,10 +57,7 @@ public abstract class AbstractBuffer implements Buffer {
 
     @Override
     public List<Batch> forcePoll() {
-        if (!records.isEmpty()) {
-            return Collections.singletonList(new Batch(BufferExtractor.extractFirstEntries(records, records.size())));
-        }
-        return List.of();
+        return splitByBatchSize(records, true);
     }
 
 }

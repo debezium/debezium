@@ -168,9 +168,9 @@ class MongoDbSinkConnectorConfigTest {
         assertThat(MongoDbSinkConnectorConfig.ALL_FIELDS.fieldWithName("cloud.events.schema.name.pattern")).isNotNull();
     }
 
-    // --- primary.key.mode: inherited as-is from the shared SinkConnectorConfig interface, same
-    // default (NONE) as JDBC. Only consulted by the SCES-exclusive FilteringSinkDocumentResolver;
-    // the legacy RawSinkDocumentResolver never reads it. ---
+    // --- primary.key.mode: inherited as-is from the shared SinkConnectorConfig interface, so the
+    // default is RECORD_KEY (JDBC overrides it to NONE). Used by MongoDbSinkRecord to resolve the
+    // document key, and by AbstractChangeEventSink to decide whether records are buffered by key. ---
 
     @Test
     void shouldDefaultPrimaryKeyModeToRecordKey() {

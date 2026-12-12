@@ -53,7 +53,6 @@ public class JdbcSinkUnnestBytesIT extends AbstractJdbcSinkTest {
         properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.BASIC.getValue());
         properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, JdbcSinkConnectorConfig.PrimaryKeyMode.RECORD_KEY.getValue());
         properties.put(JdbcSinkConnectorConfig.INSERT_MODE, JdbcSinkConnectorConfig.InsertMode.UPSERT.getValue());
-        properties.put(JdbcSinkConnectorConfig.USE_REDUCTION_BUFFER, "true");
         properties.put(JdbcSinkConnectorConfig.POSTGRES_UNNEST_INSERT, "true");
 
         startSinkConnector(properties);

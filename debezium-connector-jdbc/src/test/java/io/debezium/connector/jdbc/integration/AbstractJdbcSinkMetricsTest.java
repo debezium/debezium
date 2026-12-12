@@ -56,9 +56,7 @@ public abstract class AbstractJdbcSinkMetricsTest extends AbstractJdbcSinkTest {
         properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, PrimaryKeyMode.RECORD_KEY.getValue());
         properties.put(JdbcSinkConnectorConfig.INSERT_MODE, InsertMode.UPSERT.getValue());
         properties.put(JdbcSinkConnectorConfig.DELETE_ENABLED, "true");
-        if ("true".equals(properties.get(JdbcSinkConnectorConfig.ENABLE_SHARED_CHANGE_EVENT_SINK_FIELD.name()))) {
-            properties.put(JdbcSinkConnectorConfig.BUFFER_MODE, SinkConnectorConfig.BufferMode.PASSTHROUGH.getValue());
-        }
+        properties.put(JdbcSinkConnectorConfig.BUFFER_MODE, SinkConnectorConfig.BufferMode.PASSTHROUGH.getValue());
         startSinkConnector(properties);
         assertSinkConnectorIsRunning();
 
@@ -110,6 +108,40 @@ public abstract class AbstractJdbcSinkMetricsTest extends AbstractJdbcSinkTest {
         consume(factory.createRecord(topicName, (byte) 2, config));
         assertThat(MBEAN_SERVER.getAttribute(objectName, JdbcSinkConnectorMetricsMXBean.METRIC_TOTAL_NUMBER_OF_TABLES_CREATED)).isEqualTo(1L);
         assertThat(MBEAN_SERVER.getAttribute(objectName, JdbcSinkConnectorMetricsMXBean.METRIC_TOTAL_NUMBER_OF_TABLES_ALTERED)).isEqualTo(1L);
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    public void testSinkMetricsCountFilteredEvents(SinkRecordFactory factory) throws Exception {
+        final Map<String, String> properties = getDefaultSinkConfig();
+        properties.put(ConfigurationNames.CONNECTOR_NAME_PROPERTY, CONNECTOR_NAME);
+        properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, SchemaEvolutionMode.BASIC.getValue());
+        properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, PrimaryKeyMode.RECORD_KEY.getValue());
+        properties.put(JdbcSinkConnectorConfig.INSERT_MODE, InsertMode.UPSERT.getValue());
+        properties.put(JdbcSinkConnectorConfig.DELETE_ENABLED, "false");
+        properties.put(JdbcSinkConnectorConfig.TRUNCATE_ENABLED, "false");
+        startSinkConnector(properties);
+        assertSinkConnectorIsRunning();
+
+        final ObjectName objectName = sinkMetricsObjectName();
+        assertThat(MBEAN_SERVER.isRegistered(objectName)).isTrue();
+
+        final String tableName = randomTableName();
+        final String topicName = topicName("server1", "schema", tableName);
+        final JdbcSinkConnectorConfig config = new JdbcSinkConnectorConfig(properties);
+
+        // one written record, plus a delete and a truncate that are skipped because they are disabled
+        consume(factory.createRecord(topicName, (byte) 1, config));
+        consume(factory.deleteRecord(topicName, config));
+        consume(factory.truncateRecord(topicName, config));
+
+        // flattened records cannot carry a truncate event, so the factory does not create one
+        final long expectedFilteredEvents = factory.isFlattened() ? 1L : 2L;
+
+        assertThat(MBEAN_SERVER.getAttribute(objectName, JdbcSinkConnectorMetricsMXBean.METRIC_TOTAL_NUMBER_OF_WRITES)).isEqualTo(1L);
+        assertThat(MBEAN_SERVER.getAttribute(objectName, JdbcSinkConnectorMetricsMXBean.METRIC_TOTAL_NUMBER_OF_DELETES)).isEqualTo(0L);
+        assertThat(MBEAN_SERVER.getAttribute(objectName, JdbcSinkConnectorMetricsMXBean.METRIC_TOTAL_NUMBER_OF_TRUNCATES)).isEqualTo(0L);
+        assertThat(MBEAN_SERVER.getAttribute(objectName, JdbcSinkConnectorMetricsMXBean.METRIC_NUMBER_OF_FILTERED_EVENTS)).isEqualTo(expectedFilteredEvents);
     }
 
     @ParameterizedTest

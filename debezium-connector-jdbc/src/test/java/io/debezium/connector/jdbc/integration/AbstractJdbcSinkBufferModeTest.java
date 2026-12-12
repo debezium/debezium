@@ -15,8 +15,6 @@ import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.assertj.db.api.TableAssert;
 import org.assertj.db.type.ValueType;
-import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ArgumentsSource;
 
@@ -35,8 +33,6 @@ import io.debezium.sink.SinkConnectorConfig.PrimaryKeyMode;
 /**
  * Integration tests for the shared sink framework buffer modes
  * ({@code buffer.mode=passthrough|deduplication}).
- * <p>
- * These tests require {@code -Denable.sces=true} to run against the shared sink framework.
  *
  * @author rk3rn3r
  */
@@ -44,12 +40,6 @@ public abstract class AbstractJdbcSinkBufferModeTest extends AbstractJdbcSinkTes
 
     public AbstractJdbcSinkBufferModeTest(Sink sink) {
         super(sink);
-    }
-
-    @BeforeEach
-    public void requireSharedSinkFramework() {
-        Assumptions.assumeTrue("true".equals(System.getProperty("enable.sces", "true")),
-                "Buffer mode tests require -Denable.sces=true");
     }
 
     // -----------------------------------------------------------------------

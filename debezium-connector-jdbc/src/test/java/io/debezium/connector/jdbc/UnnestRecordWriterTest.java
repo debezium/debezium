@@ -64,7 +64,7 @@ class UnnestRecordWriterTest extends AbstractBaseJdbcSinkTest {
         when(record.nonKeyFieldNames()).thenReturn(Set.of());
 
         String unnestSql = "INSERT INTO test_table SELECT * FROM UNNEST(?::int[])";
-        doReturn(new RecordWriter.SqlStatementInfo(unnestSql, true, false))
+        doReturn(new RecordWriter.SqlStatementInfo(unnestSql, true))
                 .when(writer).getSqlStatementInfo(any(TableDescriptor.class), any());
 
         when(conn.prepareStatement(unnestSql)).thenReturn(ps);
@@ -98,7 +98,7 @@ class UnnestRecordWriterTest extends AbstractBaseJdbcSinkTest {
         when(record.nonKeyFieldNames()).thenReturn(Set.of());
 
         String standardSql = "INSERT INTO test_table (col) VALUES (?)";
-        doReturn(new RecordWriter.SqlStatementInfo(standardSql, false, false))
+        doReturn(new RecordWriter.SqlStatementInfo(standardSql, false))
                 .when(writer).getSqlStatementInfo(any(TableDescriptor.class), any());
 
         when(conn.prepareStatement(standardSql)).thenReturn(ps);

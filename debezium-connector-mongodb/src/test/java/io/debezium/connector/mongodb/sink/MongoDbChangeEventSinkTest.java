@@ -111,8 +111,8 @@ class MongoDbChangeEventSinkTest {
 
     /**
      * Builds a real {@link MongoDbSinkConnectorConfig}.
-     * Sets {@code batch.size=1} by default so a single record is flushed immediately in the SCES
-     * path; the default batch size of 500 would hold records in the buffer indefinitely.
+     * Sets {@code batch.size=1} by default so a single record is flushed immediately; the default
+     * batch size of 500 would hold records in the buffer indefinitely.
      * Additional key-value pairs override any earlier setting.
      */
     private MongoDbSinkConnectorConfig createConfig(String... keyValues) {
@@ -196,7 +196,7 @@ class MongoDbChangeEventSinkTest {
         return new SinkRecord(topic, 0, keySchema, key, envelopeSchema, envelope, 0);
     }
 
-    // ─── Parameterised: same expected outcome in both legacy and SCES mode ───────
+    // ─── Write outcomes: successful writes and non-bulk write failures ──────────
 
     @Test
     void successfulWriteShouldNotReportErrors() {
@@ -222,7 +222,7 @@ class MongoDbChangeEventSinkTest {
                 .hasMessage("network error");
     }
 
-    // ─── SCES-only: MongoBulkWriteException is routed to the DLQ via framework isolation ──
+    // ─── MongoBulkWriteException is routed to the DLQ via framework isolation ──
 
     @Test
     void mongoBulkWriteExceptionShouldBeRoutedToErrorReporterViaFrameworkIsolation() {
@@ -280,13 +280,13 @@ class MongoDbChangeEventSinkTest {
         verify(mongoCollection, times(3)).bulkWrite(anyList(), any(BulkWriteOptions.class));
     }
 
-    // ─── SCES-only: field filtering through the full execute()->buffer->doWriteBatch() pipeline ──
+    // ─── Field filtering through the full execute()->buffer->doWriteBatch() pipeline ──
 
     @Test
     @SuppressWarnings("unchecked")
     void fieldExcludeListShouldFilterFieldThroughFullPipeline() {
-        // Unlike FilteringSinkDocumentResolverTest/FieldFilterTest (which construct
-        // MongoDbSinkRecord directly), this drives field filtering through the actual
+        // Unlike FieldFilterTest (which constructs MongoDbSinkRecord directly),
+        // this drives field filtering through the actual
         // execute() -> put() -> AbstractChangeEventSink buffer -> writeBatch() -> doWriteBatch()
         // chain, with a minimal (op/after-only) envelope matching a hand-written JSON record.
         when(mongoCollection.bulkWrite(anyList(), any(BulkWriteOptions.class))).thenReturn(successResult());

@@ -62,6 +62,7 @@ Information about the {prodname} sink connector for MongoDB and instructions abo
 * xref:example-configuration-of-debezium-mongodb-sink-connector[]
 * xref:monitoring-of-debezium-mongodb-sink-connector[]
 * xref:key-field-mapping-of-debezium-mongodb-sink-connector[]
+* xref:delivery-semantics-of-debezium-mongodb-sink-connector[]
 * xref:cloudevents-with-debezium-mongodb-sink-connector[]
 endif::product[]
 
@@ -256,7 +257,6 @@ Specify a custom `CollectionNameStrategy` implementation.
 
 |===
 
-ifdef::community[]
 .Primary key configuration
 [cols="30%a,25%a,45%a",options="header"]
 |===
@@ -321,7 +321,6 @@ Consider the implications before enabling this option in production environments
 ====
 
 |===
-endif::community[]
 
 .Common sink options
 [cols="30%a,25%a,45%a",options="header"]
@@ -342,14 +341,8 @@ Fully-qualified names for fields are of the form `_fieldName_` or `_topicName_:_
 
 If you include this property in the configuration, do not set the `field.include.list` property.
 
-ifdef::product[]
-|[[mongodb-sink-property-batch-size]]<<mongodb-sink-property-batch-size, `+batch.size+`>>
-| 500
-| Maximum number of records to write in a single batch.
-endif::product[]
 |===
 
-ifdef::community[]
 .Batching and buffering configuration
 [cols="30%a,25%a,45%a",options="header"]
 |===
@@ -357,7 +350,10 @@ ifdef::community[]
 
 |[[mongodb-sink-property-batch-size]]<<mongodb-sink-property-batch-size, `+batch.size+`>>
 | 500
-| Maximum number of records to buffer before writing them to MongoDB in a single bulk write operation.
+| Maximum number of records that the connector writes to MongoDB in a single batch.
+The connector writes a batch when the buffer holds `batch.size` records, and before offsets are committed, it writes all remaining buffered records, also in batches of at most `batch.size` records.
+The connector writes each batch as one bulk write operation per target collection.
+The value must be greater than `0`.
 
 |[[mongodb-sink-property-buffer-mode]]<<mongodb-sink-property-buffer-mode, `+buffer.mode+`>>
 | `deduplication`
@@ -369,12 +365,15 @@ ifdef::community[]
 [NOTE]
 ====
 When using `passthrough` mode with `primary.key.mode=none`, every record is written with a unique `ObjectId`.
-If a batch is retried after a transient failure, already-written records are re-inserted as new documents, resulting in duplicates.
+If records are re-delivered after a failure, for example, when the task is restarted after a transient error, already-written records are re-inserted as new documents, resulting in duplicates.
 To avoid this, set `primary.key.mode` to `kafka` or `record_key` so that writes are idempotent.
 ====
 
 |===
 
+// Type: concept
+// Title: Error handling and dead letter queues in the {prodname} MongoDB sink connector
+// ModuleID: error-handling-of-debezium-mongodb-sink-connector
 [[mongodb-sink-error-handling]]
 === Error handling and dead letter queues
 
@@ -382,7 +381,9 @@ When the connector fails to write a record to the target MongoDB database for a 
 
 The connector can route failing records to the ErrantRecordReporter that the Kafka Connect runtime provides (see link:https://cwiki.apache.org/confluence/display/KAFKA/KIP-610%3A+Error+Reporting+in+Sink+Connectors[KIP-610]).
 When a batch fails with a non-transient error, the connector retries the records in the batch one at a time to isolate the failing records, routes only those records to the reporter, and continues to process the remaining records.
-Transient failures, such as network errors (`MongoSocketException`), topology changes (`MongoNotPrimaryException`, `MongoNodeIsRecoveringException`), or errors labeled as `RetryableError` by the MongoDB server, are not routed to the reporter; they are propagated to the Kafka Connect framework for retry.
+Transient failures, such as network errors (`MongoSocketException`), topology changes (`MongoNotPrimaryException`, `MongoNodeIsRecoveringException`), or errors labeled as `RetryableError` by the MongoDB server, are not routed to the reporter.
+Instead, a transient failure stops the connector task, and the connector does not commit offsets for records that it did not write.
+After the task is restarted, the connector resumes processing from the last committed offset.
 
 Whether a failing record stops the task or is routed to a dead letter queue is controlled by the standard Kafka Connect error handling options:
 
@@ -408,7 +409,6 @@ When `primary.key.mode` is set to `record_key`, `kafka`, `record_value`, or `rec
 When `primary.key.mode` is set to `none`, each write generates a new `ObjectId`, so replaying a batch after a partial failure creates duplicate documents for the already-committed writes.
 See xref:mongodb-sink-delivery-semantics[] for details.
 ====
-endif::community[]
 
 
 // Type: reference
@@ -452,24 +452,12 @@ This release of the connector does not expose any metrics.
 [[mongodb-sink-key-field-mapping]]
 == Key field mapping
 
-ifdef::product[]
-When the connector processes events, it maps data to specific fields in the target MongoDB document.
-
-* Keys from {prodname} change events, such as Kafka message keys, are mapped to the MongoDB `_id` field by default.
-* Values are mapped into MongoDB documents.
-* Updates and deletes are resolved based on the key field mapping.
-
-The following example shows an event key in a Kafka topic:
-endif::product[]
-
-ifdef::community[]
 When the connector processes events, it resolves the MongoDB `_id` field based on the xref:mongodb-sink-property-primary-key-mode[`primary.key.mode`] configuration.
 
 When `primary.key.mode` is set to `none`, the connector generates a unique MongoDB `ObjectId` for each document.
 
 When `primary.key.mode` is set to `record_key`, the connector maps the event's record key to the `_id` field.
 For example, the following composite key in a Kafka topic:
-endif::community[]
 
 [source,json,indent=0,subs="+attributes"]
 ----
@@ -491,7 +479,6 @@ is mapped to the `_id` field in a MongoDB document as follows:
 }
 ----
 
-ifdef::community[]
 You can restrict which key fields compose the `_id` by setting the xref:mongodb-sink-property-primary-key-fields[`primary.key.fields`] property.
 For example, setting `primary.key.fields=userId` produces:
 
@@ -526,6 +513,9 @@ Key fields that are part of the `_id` are excluded from the document body to avo
 Because the `_id` is derived from the Kafka topic, partition, and offset, writes are idempotent: if a record is re-delivered after a transient error or task restart, it overwrites the existing document rather than creating a duplicate.
 ====
 
+// Type: concept
+// Title: Delivery semantics of the {prodname} MongoDB sink connector
+// ModuleID: delivery-semantics-of-debezium-mongodb-sink-connector
 [[mongodb-sink-delivery-semantics]]
 == Delivery semantics
 
@@ -542,13 +532,14 @@ A re-delivered record receives a new `ObjectId` and is inserted as a new documen
 +
 This applies to any scenario that triggers re-delivery:
 +
-* A transient MongoDB error (network interruption, primary failover) during a bulk write causes the Kafka Connect framework to restart the task and re-deliver records from the last committed offset.
+* A transient MongoDB error (network interruption, primary failover) during a bulk write stops the connector task.
+Kafka Connect does not restart failed tasks automatically.
+After the task is restarted, for example, through the Kafka Connect REST API, the connector re-delivers records from the last committed offset.
 * A consumer group rebalance when partitions are reassigned across tasks.
 * An ordered bulk write that partially succeeds: records written before the failure are re-delivered alongside the failed ones.
 +
 If your use case requires all records to be preserved without duplicates (for example, sinking log streams, audit events, or financial transactions), set `primary.key.mode` to `kafka`.
 The `kafka` mode derives the `_id` from the Kafka topic, partition, and offset, providing a stable, unique identifier that makes writes idempotent while preserving every distinct record.
-endif::community[]
 
 // Type: concept
 // Title: Using CloudEvents with the {prodname} MongoDB sink connector

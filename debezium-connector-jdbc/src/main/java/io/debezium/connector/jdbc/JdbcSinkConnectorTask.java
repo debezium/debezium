@@ -6,16 +6,12 @@
 package io.debezium.connector.jdbc;
 
 import static io.debezium.config.ConfigurationNames.TASK_ID_PROPERTY_NAME;
-import static io.debezium.openlineage.dataset.DatasetMetadata.STREAM_DATASET_TYPE;
-import static io.debezium.openlineage.dataset.DatasetMetadata.DataStore.KAFKA;
-import static io.debezium.openlineage.dataset.DatasetMetadata.DatasetKind.INPUT;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
@@ -47,8 +43,6 @@ import io.debezium.dlq.ErrorReporter;
 import io.debezium.dlq.ErrorReporters;
 import io.debezium.openlineage.ConnectorContext;
 import io.debezium.openlineage.DebeziumOpenLineageEmitter;
-import io.debezium.openlineage.dataset.DatasetDataExtractor;
-import io.debezium.openlineage.dataset.DatasetMetadata;
 import io.debezium.sink.spi.SinkProgressListener;
 import io.debezium.util.Stopwatch;
 import io.debezium.util.Strings;
@@ -64,9 +58,7 @@ public class JdbcSinkConnectorTask extends SinkTask {
     private static final Logger LOGGER = LoggerFactory.getLogger(JdbcSinkConnectorTask.class);
 
     private static final Class[] EMPTY_CLASS_ARRAY = new Class[0];
-    private static final DatasetDataExtractor DATASET_DATA_EXTRACTOR = new DatasetDataExtractor();
 
-    private JdbcSinkConnectorConfig config;
     private SessionFactory sessionFactory;
     private ConnectorContext connectorContext;
 
@@ -119,7 +111,7 @@ public class JdbcSinkConnectorTask extends SinkTask {
         stateLock.lock();
 
         try {
-            config = new JdbcSinkConnectorConfig(props);
+            final JdbcSinkConnectorConfig config = new JdbcSinkConnectorConfig(props);
             String connectorName = Strings.defaultIfBlank(props.get(ConfigurationNames.CONNECTOR_NAME_PROPERTY), config.getConnectorName());
             String taskId = props.getOrDefault(TASK_ID_PROPERTY_NAME, "0");
             connectorContext = new ConnectorContext(connectorName, Module.name(), taskId, Module.version(), UUIDUtils.generateNewUUID(),
@@ -183,12 +175,6 @@ public class JdbcSinkConnectorTask extends SinkTask {
         }
 
         LOGGER.debug("Received {} changes.", records.size());
-
-        // For legacy mode we emit Openlineage events here; sink framework handles this internally
-        if (!config.isSharedChangeEventSinkEnabled()) {
-            records.forEach(record -> DebeziumOpenLineageEmitter.emit(connectorContext, DebeziumTaskState.RUNNING,
-                    List.of(new DatasetMetadata(record.topic(), INPUT, STREAM_DATASET_TYPE, KAFKA, DATASET_DATA_EXTRACTOR.extract(record)))));
-        }
 
         try {
             executeStopWatch.start();
@@ -260,6 +246,13 @@ public class JdbcSinkConnectorTask extends SinkTask {
 
     @Override
     public Map<TopicPartition, OffsetAndMetadata> preCommit(Map<TopicPartition, OffsetAndMetadata> currentOffsets) {
+        if (previousPutException != null) {
+            // Records of the failed batch, and records buffered together with them, were not written.
+            // Don't commit their offsets and don't write any newer buffered records either.
+            LOGGER.warn("Skipping offset commit because a previous write failed");
+            return Map.of();
+        }
+
         // Check whether the sink task currently has any flushed offset data for the partition.
         // If the sink has offset details, those will be used; otherwise use the ones provided by connect.
         final Map<TopicPartition, OffsetAndMetadata> flushedOffsets = assignedPartitions.stream()
@@ -267,7 +260,16 @@ public class JdbcSinkConnectorTask extends SinkTask {
                         partition -> partition,
                         partition -> offsets.getOrDefault(partition, currentOffsets.get(partition))));
 
-        flush(flushedOffsets);
+        try {
+            flush(flushedOffsets);
+        }
+        catch (Throwable throwable) {
+            // Don't rethrow, Kafka Connect would then rewind and replay without any limit while this task keeps
+            // stale offsets. Skip the commit and fail the task on the next put() instead.
+            LOGGER.error("Failed to flush buffered records, skipping offset commit: {}", throwable.getMessage(), throwable);
+            previousPutException = throwable;
+            return Map.of();
+        }
 
         // Flush offsets
         LOGGER.debug("Flushing offsets: {}", flushedOffsets);

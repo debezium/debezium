@@ -19,8 +19,6 @@ import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.hibernate.SharedSessionContract;
-import org.hibernate.Transaction;
-import org.hibernate.jdbc.Work;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,19 +52,6 @@ public class UnnestRecordWriter extends DefaultRecordWriter {
     }
 
     @Override
-    public void write(TableDescriptor tableDescriptor, List<JdbcSinkRecord> records) {
-        // If it's a batch statement (UNNEST), use column-wise binding
-        // Otherwise delegate to parent's standard row-wise binding
-        SqlStatementInfo sqlStatementInfo = getSqlStatementInfo(tableDescriptor, records);
-        if (sqlStatementInfo.isBatchStatement()) {
-            writeUnnestBatch(sqlStatementInfo, records);
-        }
-        else {
-            super.write(tableDescriptor, records);
-        }
-    }
-
-    @Override
     protected void performTableWrite(Connection conn, TableDescriptor table, List<JdbcSinkRecord> records) throws SQLException {
         SqlStatementInfo statementInfo = getSqlStatementInfo(table, records);
         if (statementInfo.isBatchStatement()) {
@@ -75,26 +60,6 @@ public class UnnestRecordWriter extends DefaultRecordWriter {
         else {
             super.performTableWrite(conn, table, records);
         }
-    }
-
-    /**
-     * Write records using UNNEST approach with column-wise binding.
-     */
-    private void writeUnnestBatch(SqlStatementInfo statementInfo, List<JdbcSinkRecord> records) {
-        Stopwatch writeStopwatch = Stopwatch.reusable();
-        writeStopwatch.start();
-        final Transaction transaction = getSession().beginTransaction();
-        try {
-            getSession().doWork(processUnnestBatch(statementInfo.statement(), records));
-            transaction.commit();
-            processMetrics(records, statementInfo);
-        }
-        catch (Exception e) {
-            transaction.rollback();
-            throw e;
-        }
-        writeStopwatch.stop();
-        LOGGER.trace("[PERF] Total UNNEST write execution time {}", writeStopwatch.durations());
     }
 
     void performUnnestBatch(Connection conn, String sqlStatement, List<JdbcSinkRecord> records) throws SQLException {
@@ -121,16 +86,6 @@ public class UnnestRecordWriter extends DefaultRecordWriter {
             LOGGER.debug("UNNEST batch insert affected {} rows", updateCount);
             LOGGER.trace("[PERF] Execute UNNEST batch execution time {}", executeStopwatch.durations());
         }
-    }
-
-    /**
-     * Process a batch using UNNEST approach where each column's values are passed as a SQL array.
-     * Uses PreparedStatement.setArray() for optimal performance and query plan caching.
-     */
-    private Work processUnnestBatch(String sqlStatement, List<JdbcSinkRecord> records) {
-        return conn -> {
-            performUnnestBatch(conn, sqlStatement, records);
-        };
     }
 
     /**

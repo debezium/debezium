@@ -124,6 +124,26 @@ class SinkConnectorConfigTest {
         assertThat(isDeleteEnabledValid(false, mode)).isTrue();
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 500 })
+    void batchSizeFieldShouldAcceptPositiveValues(int batchSize) {
+        assertThat(isBatchSizeValid(batchSize)).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 0, -1 })
+    void batchSizeFieldShouldRejectNonPositiveValues(int batchSize) {
+        assertThat(isBatchSizeValid(batchSize)).isFalse();
+    }
+
+    private static boolean isBatchSizeValid(int batchSize) {
+        Configuration config = Configuration.create()
+                .with(SinkConnectorConfig.BATCH_SIZE, batchSize)
+                .build();
+        return SinkConnectorConfig.BATCH_SIZE_FIELD.validate(config, (field, value, problem) -> {
+        });
+    }
+
     private static boolean isDeleteEnabledValid(boolean deleteEnabled, PrimaryKeyMode mode) {
         Configuration config = Configuration.create()
                 .with(SinkConnectorConfig.DELETE_ENABLED, String.valueOf(deleteEnabled))
