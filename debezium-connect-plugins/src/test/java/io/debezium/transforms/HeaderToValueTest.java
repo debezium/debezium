@@ -37,6 +37,12 @@ public class HeaderToValueTest {
             .field("price", Schema.FLOAT32_SCHEMA)
             .field("product", Schema.STRING_SCHEMA)
             .build();
+    public static final Schema DEFAULTS_VALUE_SCHEMA = SchemaBuilder.struct()
+            .name("mysql-server-1.inventory.products.Value")
+            .field("id", Schema.INT64_SCHEMA)
+            .field("quantity", SchemaBuilder.int32().optional().defaultValue(5).build())
+            .field("stock", SchemaBuilder.int32().defaultValue(7).build())
+            .build();
     private final HeaderToValue<SourceRecord> headerToValue = new HeaderToValue<>();
 
     @Test
@@ -597,6 +603,57 @@ public class HeaderToValueTest {
         assertThat(firstValue.schema().fields()).extracting(Field::name).endsWith("f1", "f2");
         assertThat(firstValue.get("f1")).isEqualTo("a");
         assertThat(firstValue.get("f2")).isEqualTo("b");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3305")
+    public void whenAFieldWithADefaultIsNullItStaysNull() {
+
+        headerToValue.configure(Map.of(
+                "headers", "h1",
+                "fields", "f1",
+                "operation", "copy"));
+
+        Struct row = new Struct(DEFAULTS_VALUE_SCHEMA)
+                .put("id", 101L)
+                .put("quantity", null);
+
+        SourceRecord record = new SourceRecord(new HashMap<>(), new HashMap<>(), "topic", DEFAULTS_VALUE_SCHEMA, row);
+        record.headers().add("h1", "a", Schema.STRING_SCHEMA);
+
+        Struct value = Requirements.requireStruct(headerToValue.apply(record).value(), "");
+        assertThat(value.getWithoutDefault("quantity")).isNull();
+        assertThat(value.getWithoutDefault("stock")).isNull();
+        assertThat(value.get("f1")).isEqualTo("a");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3305")
+    public void whenAFieldWithADefaultInANestedStructIsNullItStaysNull() {
+
+        headerToValue.configure(Map.of(
+                "headers", "h1",
+                "fields", "after.f1",
+                "operation", "copy"));
+
+        Struct row = new Struct(DEFAULTS_VALUE_SCHEMA)
+                .put("id", 101L)
+                .put("quantity", null);
+
+        Envelope createEnvelope = Envelope.defineSchema()
+                .withName("mysql-server-1.inventory.product.Envelope")
+                .withRecord(DEFAULTS_VALUE_SCHEMA)
+                .withSource(Schema.STRING_SCHEMA)
+                .build();
+
+        Struct payload = createEnvelope.create(row, null, Instant.now());
+        SourceRecord record = new SourceRecord(new HashMap<>(), new HashMap<>(), "topic", createEnvelope.schema(), payload);
+        record.headers().add("h1", "a", Schema.STRING_SCHEMA);
+
+        Struct after = Requirements.requireStruct(headerToValue.apply(record).value(), "").getStruct("after");
+        assertThat(after.getWithoutDefault("quantity")).isNull();
+        assertThat(after.getWithoutDefault("stock")).isNull();
+        assertThat(after.get("f1")).isEqualTo("a");
     }
 
     private SourceRecord createRecordWithHeaders() {
