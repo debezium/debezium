@@ -78,6 +78,9 @@ public class OcpMongoShardedCluster implements Startable {
             initMongos();
         }
         catch (IOException | TemplateException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             throw new RuntimeException(e);
         }
         isRunning = true;

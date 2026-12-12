@@ -288,6 +288,9 @@ public class MongoDbContainer extends GenericContainer<MongoDbContainer> {
             return execMongoInContainer(containerPath);
         }
         catch (IOException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             throw new IllegalStateException(e);
         }
     }
@@ -365,6 +368,9 @@ public class MongoDbContainer extends GenericContainer<MongoDbContainer> {
             return response;
         }
         catch (IOException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             throw new IllegalStateException(e);
         }
     }

@@ -102,6 +102,9 @@ public class SchemaGeneratorMojo extends AbstractMojo {
             getLog().info("Generated API spec at " + outputDirectory.getAbsolutePath());
         }
         catch (IOException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             throw new MojoExecutionException("Couldn't generate API spec", e);
         }
     }

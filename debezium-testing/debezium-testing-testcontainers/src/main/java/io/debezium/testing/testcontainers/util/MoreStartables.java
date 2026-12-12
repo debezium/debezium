@@ -32,6 +32,9 @@ public final class MoreStartables {
             Startables.deepStart(startables).get();
         }
         catch (InterruptedException | ExecutionException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             throw new IllegalStateException(e);
         }
     }
@@ -51,6 +54,9 @@ public final class MoreStartables {
                     .get();
         }
         catch (InterruptedException | ExecutionException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             throw new IllegalStateException(e);
         }
     }

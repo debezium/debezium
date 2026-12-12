@@ -39,6 +39,7 @@ public class MongoShardedUtil {
                     command);
         }
         catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             throw new RuntimeException("Failed executing mongosh command", e);
         }
     }
