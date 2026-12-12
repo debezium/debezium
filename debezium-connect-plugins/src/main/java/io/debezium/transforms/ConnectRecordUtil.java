@@ -107,14 +107,15 @@ public class ConnectRecordUtil {
                                             int level) {
         Struct updatedValue = new Struct(updatedSchema);
         for (org.apache.kafka.connect.data.Field field : originalValue.schema().fields()) {
-            if (originalValue.get(field) != null) {
+            final Object fieldValue = originalValue.getWithoutDefault(field.name());
+            if (fieldValue != null) {
                 if (isContainedIn(field.name(), nestedFields)) {
-                    Struct nestedField = requireStruct(originalValue.get(field), "Nested field");
+                    Struct nestedField = requireStruct(fieldValue, "Nested field");
                     updatedValue.put(field.name(),
                             buildUpdatedValue(field.name(), nestedField, newEntries, updatedSchema.field(field.name()).schema(), nestedFields, level + 1));
                 }
                 else {
-                    updatedValue.put(field.name(), originalValue.get(field));
+                    updatedValue.put(field.name(), fieldValue);
                 }
             }
         }
