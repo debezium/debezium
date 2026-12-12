@@ -287,6 +287,7 @@ public class MongoDbIncrementalSnapshotChangeEventSource
             readChunk(partition, offsetContext);
         }
         catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             throw new DebeziumException("Reading of an initial chunk after connector restart has been interrupted");
         }
         LOGGER.info("Incremental snapshot in progress, loading of initial chunk completed");

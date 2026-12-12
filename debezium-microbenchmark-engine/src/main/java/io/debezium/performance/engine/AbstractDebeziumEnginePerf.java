@@ -64,6 +64,7 @@ public abstract class AbstractDebeziumEnginePerf<R> {
                     executors.awaitTermination(60, TimeUnit.SECONDS);
                 }
                 catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                     executors.shutdownNow();
                 }
             }
