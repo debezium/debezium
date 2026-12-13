@@ -661,11 +661,7 @@ public abstract class AbstractPartialRollbackFilterTest {
         // Each rollback row after the first reverts the next row of the statement without a walk back over the
         // rollback rows before it and the rows still left
         final int rows = 20_000;
-        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        final String[] rowIds = new String[rows];
-        for (int i = 0; i < rows; i++) {
-            rowIds[i] = "CCCCCCCCCCCCCCC" + alphabet.charAt(i / 4096) + alphabet.charAt(i / 64 % 64) + alphabet.charAt(i % 64);
-        }
+        final String[] rowIds = rowIds(rows);
 
         LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         final List<LogMinerEvent> events = new ArrayList<>();
@@ -705,11 +701,7 @@ public abstract class AbstractPartialRollbackFilterTest {
         // The rollback rows revert the rows in reverse order, and each steps back over the run of rollback rows
         // before it at once rather than over each of them
         final int rows = 20_000;
-        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        final String[] rowIds = new String[rows];
-        for (int i = 0; i < rowIds.length; i++) {
-            rowIds[i] = "CCCCCCCCCCCCCCC" + alphabet.charAt(i / 4096) + alphabet.charAt(i / 64 % 64) + alphabet.charAt(i % 64);
-        }
+        final String[] rowIds = rowIds(rows);
 
         LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         final List<LogMinerEvent> events = new ArrayList<>();
@@ -751,11 +743,7 @@ public abstract class AbstractPartialRollbackFilterTest {
         // Each rollback starts a run of rollback rows of its own, which becomes one run with the rollback rows before
         // it once the insert between them is undone
         final int rows = 10_000;
-        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        final String[] rowIds = new String[2 * rows];
-        for (int i = 0; i < rowIds.length; i++) {
-            rowIds[i] = "CCCCCCCCCCCCCCC" + alphabet.charAt(i / 4096) + alphabet.charAt(i / 64 % 64) + alphabet.charAt(i % 64);
-        }
+        final String[] rowIds = rowIds(2 * rows);
 
         LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         final List<LogMinerEvent> events = new ArrayList<>();
@@ -794,11 +782,7 @@ public abstract class AbstractPartialRollbackFilterTest {
         // The rollback rows revert rows that are not in the transaction, so none is applied and each is reported; each
         // still steps back over the run of rollback rows before it at once
         final int rows = 2_000;
-        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        final String[] rowIds = new String[rows];
-        for (int i = 0; i < rowIds.length; i++) {
-            rowIds[i] = "CCCCCCCCCCCCCCC" + alphabet.charAt(i / 4096) + alphabet.charAt(i / 64 % 64) + alphabet.charAt(i % 64);
-        }
+        final String[] rowIds = rowIds(rows);
 
         LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         final List<LogMinerEvent> events = new ArrayList<>();
@@ -830,11 +814,7 @@ public abstract class AbstractPartialRollbackFilterTest {
         // The rollback rows revert rows that are not rows of the statement, so none is applied and each is reported; the
         // rows of the statement are searched by row id rather than one by one for each rollback row
         final int rows = 2_000;
-        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        final String[] rowIds = new String[2 * rows];
-        for (int i = 0; i < rowIds.length; i++) {
-            rowIds[i] = "CCCCCCCCCCCCCCC" + alphabet.charAt(i / 4096) + alphabet.charAt(i / 64 % 64) + alphabet.charAt(i % 64);
-        }
+        final String[] rowIds = rowIds(2 * rows);
 
         LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         final List<LogMinerEvent> events = new ArrayList<>();
@@ -869,11 +849,7 @@ public abstract class AbstractPartialRollbackFilterTest {
         // The rollback rows revert every other row of the statement, so none reverts the row after the one reverted
         // before it and each is resolved by a walk, which finds its row by row id
         final int rows = 2_000;
-        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        final String[] rowIds = new String[rows];
-        for (int i = 0; i < rowIds.length; i++) {
-            rowIds[i] = "CCCCCCCCCCCCCCC" + alphabet.charAt(i / 4096) + alphabet.charAt(i / 64 % 64) + alphabet.charAt(i % 64);
-        }
+        final String[] rowIds = rowIds(rows);
 
         LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         final List<LogMinerEvent> events = new ArrayList<>();
@@ -902,6 +878,38 @@ public abstract class AbstractPartialRollbackFilterTest {
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
         assertThat(filter.walks()).isEqualTo(rows / 2);
         assertThat(filter.steps()).isLessThanOrEqualTo(4 * rows);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3192")
+    public void testRollbackRowOfMultiRowInsertTwice() throws Exception {
+        // INSERT INTO MULTIROW SELECT LEVEL, 'kept' FROM DUAL CONNECT BY LEVEL <= 4;
+        // The first two rollback rows revert rows that are not rows of the statement, so its rows are collected by row
+        // id. A row of the statement is then reverted twice: the second time its row id is found for a row that is no
+        // longer live, so the rows are collected again and the rollback row is reported rather than applied
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "1"),
+                event(EventType.INSERT, 0, "DDDDDDDDDDDDDDDDDD", "1"),
+                event(EventType.INSERT, 0, "EEEEEEEEEEEEEEEEEE", "1"),
+                event(EventType.DELETE, 1, "FFFFFFFFFFFFFFFFFF", "2"),
+                event(EventType.DELETE, 1, "GGGGGGGGGGGGGGGGGG", "3"),
+                event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "4"),
+                event(EventType.DELETE, 1, "HHHHHHHHHHHHHHHHHH", "5"),
+                event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "6"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INSERT, 0, "DDDDDDDDDDDDDDDDDD", "1"),
+                event(EventType.INSERT, 0, "EEEEEEEEEEEEEEEEEE", "1"),
+                event(EventType.DELETE, 1, "FFFFFFFFFFFFFFFFFF", "2"),
+                event(EventType.DELETE, 1, "GGGGGGGGGGGGGGGGGG", "3"),
+                event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "4"),
+                event(EventType.DELETE, 1, "HHHHHHHHHHHHHHHHHH", "5"),
+                event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "6"), };
+        assertThat(cache(events)).isEqualTo(expected);
+        // Every rollback row but the first one of the row
+        assertThat(logInterceptor.countOccurrences("Manual investigation is required")).isEqualTo(4);
     }
 
     @Test
@@ -2295,6 +2303,18 @@ public abstract class AbstractPartialRollbackFilterTest {
             addEvent(cache, transaction, event);
         }
         return events(cache, transaction);
+    }
+
+    /**
+     * @return the given number of distinct row ids, none of them a row id that the tests use otherwise
+     */
+    private static String[] rowIds(int count) {
+        final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        final String[] rowIds = new String[count];
+        for (int i = 0; i < count; i++) {
+            rowIds[i] = "CCCCCCCCCCCCCCC" + alphabet.charAt(i / 4096) + alphabet.charAt(i / 64 % 64) + alphabet.charAt(i % 64);
+        }
+        return rowIds;
     }
 
     private Transaction transaction(String transactionId) {
