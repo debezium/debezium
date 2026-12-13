@@ -913,6 +913,50 @@ public abstract class AbstractPartialRollbackFilterTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3192")
+    public void testRollbackRowsOfMultiRowInsertAfterItsLastRow() throws Exception {
+        // INSERT INTO MULTIROW SELECT LEVEL, 'kept' FROM DUAL CONNECT BY LEVEL <= 4;
+        // The first two rollback rows revert rows that are not rows of the statement, so its rows are collected by row
+        // id. Its last row is then reverted, which leaves the row before it as the last one; the rollback rows that
+        // follow are still resolved from the collected rows rather than by a search of the statement
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INSERT, 0, "CCCCCCCCCCCCCCCCCC", "1"),
+                event(EventType.INSERT, 0, "DDDDDDDDDDDDDDDDDD", "1"),
+                event(EventType.INSERT, 0, "EEEEEEEEEEEEEEEEEE", "1"),
+                event(EventType.DELETE, 1, "FFFFFFFFFFFFFFFFFF", "2"),
+                event(EventType.DELETE, 1, "GGGGGGGGGGGGGGGGGG", "3"),
+                event(EventType.DELETE, 1, "EEEEEEEEEEEEEEEEEE", "4"),
+                event(EventType.DELETE, 1, "HHHHHHHHHHHHHHHHHH", "5"),
+                event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "6"), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.INSERT, 0, "BBBBBBBBBBBBBBBBBB", "1"),
+                event(EventType.INSERT, 0, "DDDDDDDDDDDDDDDDDD", "1"),
+                event(EventType.DELETE, 1, "FFFFFFFFFFFFFFFFFF", "2"),
+                event(EventType.DELETE, 1, "GGGGGGGGGGGGGGGGGG", "3"),
+                event(EventType.DELETE, 1, "EEEEEEEEEEEEEEEEEE", "4"),
+                event(EventType.DELETE, 1, "HHHHHHHHHHHHHHHHHH", "5"),
+                event(EventType.DELETE, 1, "CCCCCCCCCCCCCCCCCC", "6"), };
+
+        final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+        final Transaction transaction = transaction("1");
+        for (LogMinerEvent event : events) {
+            addEvent(cache, transaction, event);
+        }
+
+        final PartialRollbackFilter filter = (PartialRollbackFilter) PartialRollbackFilter.forTransaction(cache, transaction, isLobMined(cache, transaction));
+        final List<LogMinerEvent> result = new ArrayList<>();
+        cache.forEachEventFiltered(transaction, filter, result::add);
+        assertThat(result).containsExactly(expected);
+        // The three rollback rows that revert no row of the statement
+        assertThat(logInterceptor.countOccurrences("Manual investigation is required")).isEqualTo(3);
+        // The other three rows of the statement are looked at by the search of the first rollback row and when they
+        // are collected for the second, and by no rollback row after that; the walks look at nine events besides
+        assertThat(filter.steps()).isEqualTo(15);
+    }
+
+    @Test
     @FixFor("debezium/dbz#2935")
     public void testRollbackMultiRowInsertOutOfOrder() throws Exception {
         // When a rollback row does not revert the next row of the statement, it is resolved by the walk instead
@@ -2306,7 +2350,7 @@ public abstract class AbstractPartialRollbackFilterTest {
     }
 
     /**
-     * @return the given number of distinct row ids, none of them a row id that the tests use otherwise
+     * @return the given number of distinct row ids
      */
     private static String[] rowIds(int count) {
         final String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
