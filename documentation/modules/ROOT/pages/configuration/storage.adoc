@@ -488,15 +488,18 @@ INSERT INTO %s(id, history_data, history_data_seq, record_insert_ts, record_inse
 
 == Redis
 
-{prodname} can use a https://redis.io/docs/latest/develop/clients/jedis/[Jedis client] (default) or a https://github.com/redis/lettuce[Lettuce client] to store data in a Redis cache.
-To select the client driver, set the `redis.client.library` property to `jedis` or `lettuce`.
+{prodname} can use a https://redis.io/docs/latest/develop/clients/jedis/[Jedis client] or a https://github.com/redis/lettuce[Lettuce client] to store data in a Redis cache.
+Each client is provided by its own module, so you choose the client by adding the matching module to the runtime classpath:
 
-The Lettuce driver is not part of a {prodname} distribution, because deployments that use the default Jedis driver would otherwise carry Lettuce and its Netty and Reactor dependencies without ever loading them.
-If you set `redis.client.library` to `lettuce`, add the `io.lettuce:lettuce-core` artifact and its dependencies to the runtime classpath yourself; otherwise the connector fails at startup with an error that names the missing artifact.
-The Jedis driver remains a dependency of the Redis storage module, but the Lettuce client does not load any of its classes, so an application that uses only the Lettuce driver, for example, a Spring Boot application that already includes Lettuce, can exclude the `redis.clients:jedis` artifact.
-Also be aware of the following differences from the Jedis driver:
+* `debezium-storage-redis-jedis` for the Jedis client.
+* `debezium-storage-redis-lettuce` for the Lettuce client.
 
-* Redis Cluster mode is not supported. For cluster mode, use the Jedis driver.
+Each module brings only its own driver, so an application that uses only the Lettuce client, for example, a Spring Boot application that already includes Lettuce, does not carry Jedis.
+If both modules are on the classpath, {prodname} uses the Jedis client, unless you set the `redis.client.library` property to `lettuce`.
+
+When you use the Lettuce client, be aware of the following differences from the Jedis client:
+
+* Redis Cluster mode is not supported. For cluster mode, use the Jedis client.
 * Lettuce applies one store type to both the trust store and the key store. If you configure both stores, set `redis.ssl.truststore.type` and `redis.ssl.keystore.type` to the same value; otherwise the connector fails at startup.
 
 {prodname} can use either a single Redis instance or use https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/[Redis Cluster mode]:
@@ -614,10 +617,11 @@ If a data packet is not transferred with the specified interval, {prodname} clos
 Set the value to `true` to configure {prodname} to use a https://redis.io/docs/latest/develop/clients/jedis/connect/#connect-to-a-redis-cluster[JedisCluster client] to route offset data to Redis nodes.
 
 |[[offset-storage-redis-client-library]]<<offset-storage-redis-client-library, `offset.storage.redis.client.library`>>
-|jedis
-|Specifies the Redis client driver library that {prodname} uses to store offset data.
-Set the value to `jedis` (default) or `lettuce`.
-The `lettuce` driver supports single instance mode only and requires the optional `io.lettuce:lettuce-core` artifact on the runtime classpath.
+|No default
+|Specifies the Redis client library that {prodname} uses to store offset data, `jedis` or `lettuce`.
+Set this property only when both the `debezium-storage-redis-jedis` and the `debezium-storage-redis-lettuce` modules are on the classpath; otherwise {prodname} uses the client of the module that is present.
+If both modules are present and the property is not set, {prodname} uses the Jedis client.
+The `lettuce` client supports single instance mode only.
 
 |===
 
@@ -727,10 +731,11 @@ If a data packet is not transferred with the specified interval, {prodname} clos
 Set the value to `true` to configure {prodname} to use a https://redis.io/docs/latest/develop/clients/jedis/connect/#connect-to-a-redis-cluster[JedisCluster client] to route history data to Redis nodes.
 
 |[[schema-history-internal-redis-client-library]]<<schema-history-internal-redis-client-library, `schema.history.internal.redis.client.library`>>
-|jedis
-|Specifies the Redis client driver library that {prodname} uses to store schema history data.
-Set the value to `jedis` (default) or `lettuce`.
-The `lettuce` driver supports single instance mode only and requires the optional `io.lettuce:lettuce-core` artifact on the runtime classpath.
+|No default
+|Specifies the Redis client library that {prodname} uses to store schema history data, `jedis` or `lettuce`.
+Set this property only when both the `debezium-storage-redis-jedis` and the `debezium-storage-redis-lettuce` modules are on the classpath; otherwise {prodname} uses the client of the module that is present.
+If both modules are present and the property is not set, {prodname} uses the Jedis client.
+The `lettuce` client supports single instance mode only.
 
 |===
 
