@@ -201,6 +201,11 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     }
 
     @Override
+    public boolean hasExplicitSafepoints() {
+        return true;
+    }
+
+    @Override
     public void execute(ChangeEventSourceContext context, OraclePartition partition, OracleOffsetContext offsetContext)
             throws InterruptedException {
         try {

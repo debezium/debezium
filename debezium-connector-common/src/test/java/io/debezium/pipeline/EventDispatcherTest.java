@@ -8,9 +8,11 @@ package io.debezium.pipeline;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.StreamSupport;
@@ -254,6 +256,37 @@ public class EventDispatcherTest {
         dispatcher.dispatchSnapshotEvent(partition, dataCollectionId, changeRecordEmitter, new PartitionSnapshotReceiver());
 
         assertThat(connectHeaders).isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2806")
+    public void shouldProcessSynchronousSignalsAsBaselineUnlessExplicitSafepointsAreEnabled() throws InterruptedException {
+
+        final DebeziumHeaderProducer debeziumHeaderProducer = new DebeziumHeaderProducer(cdcSourceTaskContext);
+        when(config.getServiceRegistry()).thenReturn(serviceRegistry);
+        when(config.getRelationalMetadataFactory()).thenReturn(DefaultRelationalMetadataFactory.INSTANCE);
+        when(serviceRegistry.tryGetService(PostProcessorRegistry.class)).thenReturn(postProcessorRegistry);
+        when(config.getSourceInfoStructMaker()).thenReturn(sourceInfoStructMaker);
+        when(sourceInfoStructMaker.schema()).thenReturn(schema);
+        when(config.supportsOperationFiltering()).thenReturn(true);
+        when(signalProcessor.getSignalChannel(any())).thenReturn(sourceSignalChannel);
+        when(config.getTransactionMetadataFactory()).thenReturn(transactionMetadataFactory);
+        when(config.getTransactionMetadataFactory().getTransactionStructMaker()).thenReturn(transactionStructMaker);
+
+        dispatcher = new EventDispatcher<>(config, topicNamingStrategy, databaseSchema, changeEventQueue, dataCollectionFilters, changeEventCreator,
+                eventMetadataProvider,
+                schemaNameAdjuster, signalProcessor, debeziumHeaderProducer);
+
+        dispatcher.dispatchFilteredEvent(partition, offsetContext);
+        dispatcher.dispatchTransactionCommittedEvent(partition, offsetContext, Instant.now());
+
+        verify(signalProcessor, times(2)).processSynchronousSignals();
+
+        dispatcher.setExplicitSafepoints(true);
+        dispatcher.dispatchFilteredEvent(partition, offsetContext);
+        dispatcher.dispatchTransactionCommittedEvent(partition, offsetContext, Instant.now());
+
+        verify(signalProcessor, times(2)).processSynchronousSignals();
     }
 
     private static class PartitionSnapshotReceiver implements EventDispatcher.SnapshotReceiver<Partition> {

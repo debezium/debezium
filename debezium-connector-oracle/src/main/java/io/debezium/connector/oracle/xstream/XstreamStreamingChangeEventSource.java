@@ -129,6 +129,7 @@ public class XstreamStreamingChangeEventSource implements StreamingChangeEventSo
                     LOGGER.trace("Receiving LCR");
                     xsOut.receiveLCRCallback(eventHandler, XStreamOut.DEFAULT_MODE);
                     dispatcher.dispatchHeartbeatEvent(partition, offsetContext);
+                    dispatcher.processSynchronousSignals();
 
                     offsetActivityMonitorService.pulse(partition, offsetContext);
 

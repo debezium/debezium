@@ -56,4 +56,14 @@ public abstract class AbstractSnapshotSignal<P extends Partition> implements Sig
         }
     }
 
+    @Override
+    public boolean isSynchronous() {
+        return true;
+    }
+
+    @Override
+    public boolean deferSourceChannelSignals() {
+        return false;
+    }
+
 }

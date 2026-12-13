@@ -360,6 +360,7 @@ public class ChangeEventSourceCoordinator<P extends Partition, O extends OffsetC
     protected void initStreamEvents(P partition, O offsetContext) throws InterruptedException {
 
         streamingSource = changeEventSourceFactory.getStreamingChangeEventSource();
+        eventDispatcher.setExplicitSafepoints(streamingSource.hasExplicitSafepoints());
         eventDispatcher.setEventListener(streamingMetrics);
         streamingConnected(true);
         streamingSource.init(offsetContext);

@@ -197,13 +197,18 @@ public class PostgresReadOnlyIncrementalSnapshotChangeEventSource<P extends Post
             return;
         }
 
-        while (getContext().snapshotRunning() && getContext().isTransactionVisible(eventTxId)) {
+        while (getContext().snapshotRunning() && (!getContext().isSnapshotPaused() || !window.isEmpty()) && getContext().isTransactionVisible(eventTxId)) {
 
             LOGGER.debug("Finishing snapshot, snapshot is running {}, reachedHighWatermark {}", getContext().snapshotRunning(),
                     getContext().isTransactionVisible(eventTxId));
 
             getContext().closeWindow();
             sendWindowEvents(partition, offsetContext);
+            dispatcher.processSynchronousSignals();
+            if (getContext().isSnapshotPaused()) {
+                LOGGER.info("Incremental snapshot was paused.");
+                return;
+            }
             readChunk(partition, offsetContext);
             if (getContext().watermarksChanged()) {
                 LOGGER.trace("Watermarks changed");

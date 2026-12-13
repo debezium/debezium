@@ -140,7 +140,9 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             context.resumeSnapshot();
             progressListener.snapshotResumed(partition);
             notificationService.incrementalSnapshotNotificationService().notifyResumed(context, partition, offsetContext);
-            readChunk(partition, offsetContext);
+            if (window.isEmpty()) {
+                readChunk(partition, offsetContext);
+            }
         }
     }
 

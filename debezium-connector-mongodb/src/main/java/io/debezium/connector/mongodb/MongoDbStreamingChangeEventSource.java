@@ -112,6 +112,11 @@ public class MongoDbStreamingChangeEventSource implements StreamingChangeEventSo
         return Optional.of(offsetActivityMonitor);
     }
 
+    @Override
+    public boolean hasExplicitSafepoints() {
+        return true;
+    }
+
     private void readChangeStream(MongoClient client, ChangeEventSourceContext context, MongoDbPartition partition) {
         LOGGER.info("Reading change stream");
         final SplitEventHandler<BsonDocument> splitHandler = new SplitEventHandler<>();
@@ -138,6 +143,10 @@ public class MongoDbStreamingChangeEventSource implements StreamingChangeEventSo
                             if (result == StreamStatus.ERROR) {
                                 return;
                             }
+                        }
+
+                        if (splitHandler.isEmpty()) {
+                            dispatcher.processSynchronousSignals();
                         }
 
                         offsetActivityMonitorService.pulse(partition, effectiveOffset);
@@ -200,6 +209,7 @@ public class MongoDbStreamingChangeEventSource implements StreamingChangeEventSo
                 return true;
             }
 
+            dispatcher.processSynchronousSignals();
             offsetActivityMonitorService.pulse(partition, effectiveOffset);
             metronome.pause();
         }

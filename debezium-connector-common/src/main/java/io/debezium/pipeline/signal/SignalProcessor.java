@@ -18,6 +18,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -69,6 +71,10 @@ public class SignalProcessor<P extends Partition, O extends OffsetContext> {
     private final Semaphore semaphore = new Semaphore(1);
 
     private final Queue<DeferredSignal<P>> synchronousSignals = new ConcurrentLinkedQueue<>();
+
+    private final ReentrantLock synchronousSignalLock = new ReentrantLock();
+
+    private final Condition synchronousSignalAvailable = synchronousSignalLock.newCondition();
 
     private final int synchronousBatchSize;
 
@@ -148,6 +154,7 @@ public class SignalProcessor<P extends Partition, O extends OffsetContext> {
                     synchronousSignals.stream().map(deferred -> deferred.signalRecord().getId()).collect(Collectors.toList()));
             synchronousSignals.clear();
         }
+        signalSynchronousSignalWaiters();
 
         LOGGER.info("SignalProcessor stopped");
     }
@@ -165,7 +172,7 @@ public class SignalProcessor<P extends Partition, O extends OffsetContext> {
             enabledChannelReaders.stream()
                     .map(SignalChannelReader::read)
                     .flatMap(Collection::stream)
-                    .forEach(signalRecord -> processSignal(signalRecord, null));
+                    .forEach(signalRecord -> processSignal(signalRecord, null, false));
         });
     }
 
@@ -177,7 +184,7 @@ public class SignalProcessor<P extends Partition, O extends OffsetContext> {
                     .filter(isSignal(SourceSignalChannel.class))
                     .map(SignalChannelReader::read)
                     .flatMap(Collection::stream)
-                    .forEach(signalRecord -> processSignal(signalRecord, partition));
+                    .forEach(signalRecord -> processSignal(signalRecord, partition, true));
         });
     }
 
@@ -228,6 +235,38 @@ public class SignalProcessor<P extends Partition, O extends OffsetContext> {
     }
 
     /**
+     * Waits up to {@code timeout} for at least one synchronous signal to be queued.
+     * Returns immediately if a synchronous signal is already queued.
+     *
+     * @param timeout the maximum duration to wait
+     * @throws InterruptedException if interrupted while waiting
+     */
+    public void awaitSynchronousSignals(Duration timeout) throws InterruptedException {
+        if (!synchronousSignals.isEmpty()) {
+            return;
+        }
+        synchronousSignalLock.lockInterruptibly();
+        try {
+            if (synchronousSignals.isEmpty()) {
+                synchronousSignalAvailable.await(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            }
+        }
+        finally {
+            synchronousSignalLock.unlock();
+        }
+    }
+
+    private void signalSynchronousSignalWaiters() {
+        synchronousSignalLock.lock();
+        try {
+            synchronousSignalAvailable.signalAll();
+        }
+        finally {
+            synchronousSignalLock.unlock();
+        }
+    }
+
+    /**
      * The method permits to get specified SignalChannelReader instance from the available SPI implementations
      * @param channel the class of the channel to get
      * @return the specified instance from the available SPI implementations
@@ -261,7 +300,7 @@ public class SignalProcessor<P extends Partition, O extends OffsetContext> {
         }
     }
 
-    private void processSignal(SignalRecord signalRecord, P knownPartition) {
+    private void processSignal(SignalRecord signalRecord, P knownPartition, boolean fromSourceChannel) {
 
         LOGGER.debug("Signal Processor partition offsets: {}", partitionOffsets.keySet());
         LOGGER.debug("Received signal id = '{}', type = '{}', data = '{}'", signalRecord.getId(), signalRecord.getType(), signalRecord.getData());
@@ -277,7 +316,7 @@ public class SignalProcessor<P extends Partition, O extends OffsetContext> {
             Offsets<P, O> finalOffsets = getOffsets(knownPartition, jsonData);
 
             for (Map.Entry<P, O> entry : finalOffsets.getOffsets().entrySet()) {
-                executeSignal(action, signalRecord, jsonData, entry.getKey(), entry.getValue());
+                executeSignal(action, signalRecord, jsonData, entry.getKey(), entry.getValue(), fromSourceChannel);
             }
         }
         catch (IOException e) {
@@ -368,12 +407,13 @@ public class SignalProcessor<P extends Partition, O extends OffsetContext> {
     }
 
     private void executeSignal(SignalAction<P> action, SignalRecord signalRecord,
-                               Document jsonData, P partition, O offset)
+                               Document jsonData, P partition, O offset, boolean fromSourceChannel)
             throws InterruptedException {
-        if (action.isSynchronous()) {
+        if (action.isSynchronous() && (!fromSourceChannel || action.deferSourceChannelSignals())) {
             LOGGER.debug("Signal '{}' of type '{}' deferred until the streaming source processes synchronous signals",
                     signalRecord.getId(), signalRecord.getType());
             synchronousSignals.add(new DeferredSignal<>(action, signalRecord, jsonData, partition));
+            signalSynchronousSignalWaiters();
             return;
         }
         invokeAction(action, signalRecord, jsonData, partition, offset);

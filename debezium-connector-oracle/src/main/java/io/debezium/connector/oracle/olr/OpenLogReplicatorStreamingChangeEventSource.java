@@ -122,6 +122,11 @@ public class OpenLogReplicatorStreamingChangeEventSource implements StreamingCha
         return Optional.of(offsetActivityMonitor);
     }
 
+    @Override
+    public boolean hasExplicitSafepoints() {
+        return true;
+    }
+
     private OracleOffsetContext emptyContext() {
         return OracleOffsetContext.create().logicalName(connectorConfig)
                 .snapshotPendingTransactions(Collections.emptyMap())
@@ -163,6 +168,8 @@ public class OpenLogReplicatorStreamingChangeEventSource implements StreamingCha
                         if (event != null) {
                             onEvent(event);
                         }
+
+                        dispatcher.processSynchronousSignals();
 
                         offsetActivityMonitorService.pulse(partition, offsetContext);
 

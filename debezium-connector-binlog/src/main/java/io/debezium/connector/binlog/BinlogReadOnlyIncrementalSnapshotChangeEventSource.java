@@ -167,9 +167,14 @@ public abstract class BinlogReadOnlyIncrementalSnapshotChangeEventSource<P exten
 
     private void readUntilGtidChange(P partition, OffsetContext offsetContext) throws InterruptedException {
         String currentGtid = getContext().getCurrentGtid(offsetContext);
-        while (getContext().snapshotRunning() && getContext().reachedHighWatermark(currentGtid)) {
+        while (getContext().snapshotRunning() && (!getContext().isSnapshotPaused() || !window.isEmpty()) && getContext().reachedHighWatermark(currentGtid)) {
             getContext().closeWindow();
             sendWindowEvents(partition, offsetContext);
+            dispatcher.processSynchronousSignals();
+            if (getContext().isSnapshotPaused()) {
+                LOGGER.info("Incremental snapshot was paused.");
+                return;
+            }
             readChunk(partition, offsetContext);
             if (currentGtid == null && getContext().watermarksChanged()) {
                 return;

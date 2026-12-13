@@ -88,6 +88,15 @@ public interface StreamingChangeEventSource<P extends Partition, O extends Offse
         return Optional.empty();
     }
 
+    /**
+     * Indicates whether this streaming source invokes {@link io.debezium.pipeline.EventDispatcher#processSynchronousSignals()}
+     * at its own explicit safepoints. When {@code false} (the default), {@link io.debezium.pipeline.EventDispatcher}
+     * drains pending synchronous signals as a baseline after dispatching events.
+     */
+    default boolean hasExplicitSafepoints() {
+        return false;
+    }
+
     @Override
     default void close() {
     }

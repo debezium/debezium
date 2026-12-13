@@ -9,12 +9,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,6 +41,7 @@ import io.debezium.pipeline.CommonOffsetContext;
 import io.debezium.pipeline.signal.actions.Log;
 import io.debezium.pipeline.signal.actions.SignalAction;
 import io.debezium.pipeline.signal.channels.SignalChannelReader;
+import io.debezium.pipeline.signal.channels.SourceSignalChannel;
 import io.debezium.pipeline.spi.OffsetContext;
 import io.debezium.pipeline.spi.Offsets;
 import io.debezium.pipeline.spi.Partition;
@@ -503,6 +506,132 @@ public class SignalProcessorTest {
         finally {
             semaphore.release();
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2806")
+    public void shouldReturnImmediatelyWhenSynchronousSignalAlreadyQueued() throws Exception {
+        final SignalChannelReader genericChannel = mock(SignalChannelReader.class);
+        when(genericChannel.name()).thenReturn("generic");
+        when(genericChannel.read()).thenReturn(
+                List.of(new SignalRecord("sync-1", "custom", "{}", Map.of("channelOffset", -1L))),
+                List.of());
+
+        final SignalAction<TestPartition> testAction = new SynchronousAction(signalPayload -> true);
+
+        signalProcess = new SignalProcessor<>(SourceConnector.class, baseConfig(), Map.of("custom", testAction), List.of(genericChannel), documentReader,
+                initialOffset);
+        signalProcess.process();
+
+        final long startNanos = System.nanoTime();
+        signalProcess.awaitSynchronousSignals(Duration.ofSeconds(5));
+        final Duration elapsed = Duration.ofNanos(System.nanoTime() - startNanos);
+
+        assertThat(elapsed).isLessThan(Duration.ofSeconds(1));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2806")
+    public void shouldWakePromptlyWhenSynchronousSignalArrives() throws Exception {
+        final SignalChannelReader genericChannel = mock(SignalChannelReader.class);
+        when(genericChannel.name()).thenReturn("generic");
+        when(genericChannel.read()).thenReturn(
+                List.of(new SignalRecord("sync-2", "custom", "{}", Map.of("channelOffset", -1L))),
+                List.of());
+
+        final AtomicInteger executed = new AtomicInteger();
+        final SignalAction<TestPartition> testAction = new SynchronousAction(signalPayload -> {
+            executed.incrementAndGet();
+            return true;
+        });
+
+        signalProcess = new SignalProcessor<>(SourceConnector.class, baseConfig(), Map.of("custom", testAction), List.of(genericChannel), documentReader,
+                initialOffset);
+
+        final CountDownLatch waiterStarted = new CountDownLatch(1);
+        final CountDownLatch waiterFinished = new CountDownLatch(1);
+        final long startNanos = System.nanoTime();
+
+        final Thread waiter = new Thread(() -> {
+            waiterStarted.countDown();
+            try {
+                signalProcess.awaitSynchronousSignals(Duration.ofSeconds(5));
+                signalProcess.processSynchronousSignals();
+                waiterFinished.countDown();
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "sync-signal-waiter");
+        waiter.start();
+
+        assertThat(waiterStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        Thread.sleep(50);
+        signalProcess.process();
+
+        assertThat(waiterFinished.await(2, TimeUnit.SECONDS)).isTrue();
+        final Duration elapsed = Duration.ofNanos(System.nanoTime() - startNanos);
+        assertThat(elapsed).isLessThan(Duration.ofSeconds(2));
+        assertThat(executed.get()).isEqualTo(1);
+        waiter.join(5000);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2806")
+    public void shouldRespectDeferSourceChannelSignalsOnSourceVsExternalChannels() throws Exception {
+        final SourceSignalChannel sourceChannel = new SourceSignalChannel();
+        final SignalChannelReader genericChannel = mock(SignalChannelReader.class);
+        when(genericChannel.name()).thenReturn("generic");
+        when(genericChannel.read()).thenReturn(
+                List.of(new SignalRecord("ext-inline", "inline-source", "{}", Map.of("channelOffset", -1L))),
+                List.of());
+
+        final List<String> executed = new CopyOnWriteArrayList<>();
+        final SignalAction<TestPartition> inlineSourceAction = new SignalAction<>() {
+            @Override
+            public boolean arrived(SignalPayload<TestPartition> signalPayload) {
+                executed.add(signalPayload.id);
+                return true;
+            }
+
+            @Override
+            public boolean isSynchronous() {
+                return true;
+            }
+
+            @Override
+            public boolean deferSourceChannelSignals() {
+                return false;
+            }
+        };
+        final SignalAction<TestPartition> deferredSourceAction = new SynchronousAction(signalPayload -> {
+            executed.add(signalPayload.id);
+            return true;
+        });
+
+        signalProcess = new SignalProcessor<>(SourceConnector.class,
+                baseConfig(),
+                Map.of("inline-source", inlineSourceAction, "deferred-source", deferredSourceAction),
+                List.of(sourceChannel, genericChannel),
+                documentReader,
+                initialOffset);
+
+        final TestPartition partition = initialOffset.getTheOnlyPartition();
+        sourceChannel.signals.add(new SignalRecord("src-inline", "inline-source", "{}", Map.of()));
+        sourceChannel.signals.add(new SignalRecord("src-deferred", "deferred-source", "{}", Map.of()));
+
+        // inline-source executes immediately on processSourceSignal; deferred-source waits
+        signalProcess.processSourceSignal(partition);
+        signalProcess.processSourceSignal(partition);
+        assertThat(executed).containsExactly("src-inline");
+
+        // External channel defers even when deferSourceChannelSignals() is false
+        signalProcess.process();
+        assertThat(executed).containsExactly("src-inline");
+
+        // Draining synchronous signals executes the deferred source and external signals in order
+        signalProcess.processSynchronousSignals();
+        assertThat(executed).containsExactly("src-inline", "src-deferred", "ext-inline");
     }
 
     private static Semaphore signalProcessorSemaphore(SignalProcessor<?, ?> processor) throws Exception {
