@@ -795,6 +795,9 @@ public final class PartialRollbackFilter implements IntPredicate {
                 ends[size - 1] = rollback;
             }
             else {
+                // Not expected
+                // The rollback row directly before was resolved and so ended a run; without one the walks step over
+                // the rollback rows one by one.
                 clear();
                 push(rollback, rollback, rollback - 1);
             }
