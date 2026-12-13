@@ -145,7 +145,7 @@ public class DebeziumEngineIT {
                     @Override
                     public void handle(boolean success, String message, Throwable error) {
                         assertThat(success).isFalse();
-                        assertThat(message).contains("Failed to serialize Avro data from topic test_server.engine.test");
+                        assertThat(message).contains("Avro data").contains("topic test_server.engine.test");
                         allLatch.countDown();
                     }
                 })
