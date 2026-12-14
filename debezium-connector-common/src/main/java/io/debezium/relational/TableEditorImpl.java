@@ -219,6 +219,12 @@ public class TableEditorImpl implements TableEditor {
             throw new IllegalArgumentException("No column with name '" + columnName + "'");
         }
         Column afterColumn = afterColumnName == null ? null : columnWithName(afterColumnName);
+        if (afterColumnName != null && afterColumn == null) {
+            throw new IllegalArgumentException("No column with name '" + afterColumnName + "'");
+        }
+        if (afterColumn == columnToMove) {
+            return this;
+        }
         if (afterColumn != null && afterColumn.position() == sortedColumns.size()) {
             // Just append ...
             sortedColumns.remove(columnName);
