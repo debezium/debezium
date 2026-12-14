@@ -6,7 +6,6 @@
 package io.debezium.pipeline.source.snapshot.incremental;
 
 import java.sql.SQLException;
-import java.sql.SQLNonTransientConnectionException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -225,7 +224,7 @@ public class ParallelIncrementalSnapshotReadStrategy<P extends Partition, T exte
                             completedThisRound.add(tableId);
                         }
                     }
-                    catch (SQLNonTransientConnectionException e) {
+                    catch (SQLException e) {
                         discardConnection = true;
                         throw e;
                     }

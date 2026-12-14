@@ -109,7 +109,7 @@ public class TableSnapshotWorker<P extends Partition, T extends DataCollectionId
                 maximumKey = readMaximumKey(conn);
             }
             catch (SQLException e) {
-                return giveUp(TableScanCompletionStatus.SQL_EXCEPTION, "Failed to read maximum key for table '{}' after retries", tableId, e);
+                return giveUpUnlessConnectionLost(conn, "Failed to read maximum key for table '{}' after retries", tableId, e);
             }
             if (maximumKey == null) {
                 return giveUp(TableScanCompletionStatus.EMPTY,
@@ -131,11 +131,43 @@ public class TableSnapshotWorker<P extends Partition, T extends DataCollectionId
 
         LOGGER.trace("Chunk query for table '{}': {}", tableId, selectStatement);
 
-        final boolean hasData = retryPolicy.executeWithRetry(
-                () -> executeChunkQuery(selectStatement, conn),
-                "read chunk for table " + tableId);
+        final boolean hasData;
+        try {
+            hasData = retryPolicy.executeWithRetry(
+                    () -> executeChunkQuery(selectStatement, conn),
+                    "read chunk for table " + tableId);
+        }
+        catch (SQLException e) {
+            return giveUpUnlessConnectionLost(conn, "Failed to read a chunk of table '{}' after retries, skipping its incremental snapshot", tableId, e);
+        }
+        catch (RuntimeException e) {
+            windowBuffer.clear();
+            return giveUp(TableScanCompletionStatus.SQL_EXCEPTION, "Failed to read a chunk of table '{}', skipping its incremental snapshot", tableId, e);
+        }
 
         return hasData && !isComplete();
+    }
+
+    /**
+     * A failure on a connection that is still usable is a problem of this table, which leaves the snapshot as it does
+     * in the sequential reader. A lost connection, or an interrupted read, fails the round instead, so that the
+     * table resumes from its last emitted row after the restart.
+     */
+    private boolean giveUpUnlessConnectionLost(JdbcConnection conn, String message, TableId tableId, SQLException failure) throws SQLException {
+        if (Thread.currentThread().isInterrupted() || !isUsable(conn)) {
+            throw failure;
+        }
+        windowBuffer.clear();
+        return giveUp(TableScanCompletionStatus.SQL_EXCEPTION, message, tableId, failure);
+    }
+
+    private static boolean isUsable(JdbcConnection conn) {
+        try {
+            return conn.isValid();
+        }
+        catch (SQLException e) {
+            return false;
+        }
     }
 
     /**

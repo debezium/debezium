@@ -33,7 +33,7 @@ import io.debezium.util.Threads;
  * <p>The pool is opened on demand and released once the owner reports that no work is left, after a configurable
  * delay so that back-to-back signals reuse the same connections. A release scheduled while new work arrives is
  * cancelled through a generation counter. Borrowed connections are validated and replaced when stale, and a
- * connection that failed with a non-transient error is discarded and replaced so the pool keeps its size.
+ * connection that was lost is discarded and replaced so the pool keeps its size.
  */
 public class SnapshotConnectionPool implements AutoCloseable {
 
@@ -233,7 +233,7 @@ public class SnapshotConnectionPool implements AutoCloseable {
     }
 
     /**
-     * Drops a connection that failed with a non-transient error and opens a replacement so the pool keeps its size.
+     * Drops a connection that was lost and opens a replacement so the pool keeps its size.
      * If the replacement cannot be opened the pool shrinks by one; borrowers already cope with an empty pool.
      */
     public void discard(JdbcConnection connection) {
@@ -241,7 +241,7 @@ public class SnapshotConnectionPool implements AutoCloseable {
             return;
         }
         all.remove(connection);
-        closeQuietly(connection, "non-transient connection failure");
+        closeQuietly(connection, "connection failure");
         if (closed.get()) {
             return;
         }
@@ -254,7 +254,7 @@ public class SnapshotConnectionPool implements AutoCloseable {
             all.add(fresh);
             available.add(fresh);
         }
-        catch (SQLException e) {
+        catch (SQLException | RuntimeException e) {
             LOGGER.warn("Failed to replace a discarded snapshot connection, the pool shrinks by one", e);
         }
     }
