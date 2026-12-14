@@ -60,9 +60,18 @@ public interface ChunkQueryBuilder<T extends DataCollectionId> {
 
     /**
      * Prepares a statement for reading the next incremental snapshot chunk from a table using the SQL statement returned by buildChunkQuery.
-     * The supplied connection is used to allocate the statement so parallel snapshot workers do not contend on a shared connection.
      */
-    PreparedStatement readTableChunkStatement(IncrementalSnapshotContext<T> context, Table table, String sql, JdbcConnection connection) throws SQLException;
+    PreparedStatement readTableChunkStatement(IncrementalSnapshotContext<T> context, Table table, String sql) throws SQLException;
+
+    /**
+     * Same as {@link #readTableChunkStatement(IncrementalSnapshotContext, Table, String)} but allocates the statement on
+     * the given connection, for callers that run on a connection other than the builder's own (the parallel snapshot
+     * workers). A builder that cannot read through another connection does not support the parallel snapshot.
+     */
+    default PreparedStatement readTableChunkStatement(IncrementalSnapshotContext<T> context, Table table, String sql, JdbcConnection connection)
+            throws SQLException {
+        throw new UnsupportedOperationException(getClass().getName() + " cannot read a chunk through another connection");
+    }
 
     /**
      * Builds a query for reading the maximum primary key value from a table.

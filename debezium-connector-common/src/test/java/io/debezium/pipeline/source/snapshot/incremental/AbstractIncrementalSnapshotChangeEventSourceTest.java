@@ -547,7 +547,7 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
 
         chunkStatement = mock(PreparedStatement.class);
         lenient().when(chunkStatement.executeQuery()).thenReturn(chunkResultSet);
-        when(chunkQueryBuilder.readTableChunkStatement(any(), any(), any(), any())).thenReturn(chunkStatement);
+        when(chunkQueryBuilder.readTableChunkStatement(any(), any(), any())).thenReturn(chunkStatement);
 
         final RelationalDatabaseSchema databaseSchema = mock(RelationalDatabaseSchema.class);
         when(databaseSchema.tableFor(CHUNK_TABLE_ID)).thenReturn(table);

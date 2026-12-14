@@ -230,6 +230,11 @@ public abstract class AbstractChunkQueryBuilder<T extends DataCollectionId>
     }
 
     @Override
+    public PreparedStatement readTableChunkStatement(IncrementalSnapshotContext<T> context, Table table, String sql) throws SQLException {
+        return readTableChunkStatement(context, table, sql, jdbcConnection);
+    }
+
+    @Override
     public PreparedStatement readTableChunkStatement(IncrementalSnapshotContext<T> context, Table table, String sql, JdbcConnection connection) throws SQLException {
         final PreparedStatement statement = connection.readTablePreparedStatement(connectorConfig, sql,
                 OptionalLong.empty());

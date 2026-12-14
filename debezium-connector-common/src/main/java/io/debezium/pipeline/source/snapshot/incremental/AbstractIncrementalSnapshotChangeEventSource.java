@@ -668,7 +668,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         final String selectStatement = chunkQueryBuilder.buildChunkQuery(context, currentTable, 0, Optional.empty());
         LOGGER.debug("Reading schema for table '{}' using select statement: '{}'", currentTable.id(), selectStatement);
 
-        try (PreparedStatement statement = chunkQueryBuilder.readTableChunkStatement(context, currentTable, selectStatement, jdbcConnection);
+        try (PreparedStatement statement = chunkQueryBuilder.readTableChunkStatement(context, currentTable, selectStatement);
                 ResultSet rs = statement.executeQuery()) {
             return getTable(rs);
         }
@@ -958,7 +958,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         final T dataCollectionId = context.currentDataCollectionId().getId();
         final Map<Struct, Object[]> currentWindow = getWindowForDataCollection(dataCollectionId);
 
-        try (PreparedStatement statement = chunkQueryBuilder.readTableChunkStatement(context, currentTable, selectStatement, jdbcConnection);
+        try (PreparedStatement statement = chunkQueryBuilder.readTableChunkStatement(context, currentTable, selectStatement);
                 ResultSet rs = statement.executeQuery()) {
             if (checkSchemaChanges(rs)) {
                 return false;
