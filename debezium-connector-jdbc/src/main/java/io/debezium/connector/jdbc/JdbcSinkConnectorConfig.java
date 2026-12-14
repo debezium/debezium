@@ -81,6 +81,14 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
     public static final Field PRIMARY_KEY_MODE_FIELD = SinkConnectorConfig.PRIMARY_KEY_MODE_FIELD
             .withEnum(PrimaryKeyMode.class, PrimaryKeyMode.NONE);
 
+    // Relational datastores rely on records being written early, e.g. for foreign key constraints (best effort),
+    // so the 'deduplication_append' buffer mode is rejected
+    public static final Field BUFFER_MODE_FIELD = SinkConnectorConfig.BUFFER_MODE_FIELD
+            .withValidation(JdbcSinkConnectorConfig::validateBufferMode)
+            .withDescription("Controls how keyed records are handled by the buffer. "
+                    + "'deduplication' (default) deduplicates records by key within a batch (last-write-wins). "
+                    + "'passthrough' preserves all events and splits batches at duplicate-key boundaries.");
+
     public static final Field CONNECTION_PROVIDER_FIELD = Field.create(CONNECTION_PROVIDER)
             .withDisplayName("Connection provider")
             .withType(Type.STRING)
@@ -738,6 +746,18 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
 
     public boolean isSharedChangeEventSinkEnabled() {
         return isSharedChangeEventSinkEnabled;
+    }
+
+    private static int validateBufferMode(Configuration config, Field field, ValidationOutput problems) {
+        if (BufferMode.DEDUPLICATION_APPEND.equals(BufferMode.parse(config.getString(field)))) {
+            problems.accept(field, config.getString(field), String.format(
+                    "The JDBC sink connector does not support the '%s' buffer mode. Moving a deduplicated record to the end of the buffer "
+                            + "can write it after records that depend on it, for example rows that reference it by a foreign key. "
+                            + "Use '%s' or '%s' instead.",
+                    BufferMode.DEDUPLICATION_APPEND.getValue(), BufferMode.DEDUPLICATION.getValue(), BufferMode.PASSTHROUGH.getValue()));
+            return 1;
+        }
+        return 0;
     }
 
     private static int validateInsertMode(Configuration config, Field field, ValidationOutput problems) {
