@@ -479,7 +479,7 @@ public class EnforceRecordSize<R extends ConnectRecord<R>> implements Transforma
         Schema schema = dataStruct.schema();
 
         for (org.apache.kafka.connect.data.Field field : schema.fields()) {
-            Object value = dataStruct.get(field);
+            Object value = dataStruct.getWithoutDefault(field.name());
             if (value == null) {
                 continue;
             }
