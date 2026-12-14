@@ -198,6 +198,7 @@ public class ParallelIncrementalSnapshotCoordinator<P extends Partition, T exten
         // rereadChunk does.
         buffer.clear();
         worker.getContext().revertChunk();
+        completedTables.remove(tableId);
         LOGGER.info("Invalidated schema cache, discarded the buffered chunk and reverted the position of table {} after schema change", tableId);
         return true;
     }
@@ -206,6 +207,7 @@ public class ParallelIncrementalSnapshotCoordinator<P extends Partition, T exten
         final boolean removedPending = pendingTables.removeIf(dc -> dc.getId().equals(tableId));
         final boolean removedActive = activeWorkers.remove(tableId) != null;
         windowBuffers.remove(tableId);
+        completedTables.remove(tableId);
         // A stop signal invalidates any restored resume position: a later
         // re-signal of the same table is a fresh snapshot request.
         pendingRestoredState.remove(tableId);
