@@ -257,6 +257,7 @@ marian-derias,Marian Derias
 markallanson,Mark Allanson
 markducommun,Mark Ducommun
 marmichalski,Marcin Michalski
+martinzuern,Martin Zürn
 martper2,Martín Pérez
 Martynov Maxim,Maxim Martynov
 matan-cohen,Matan Cohen
