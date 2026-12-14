@@ -187,6 +187,7 @@ JacobF7,Jacob Falzon
 JanHendrikDolling,Jan Hendrik Dolling
 janjwerner-confluent,Jan Werner
 janwaleed09,Jan Mohr
+Jayaram-max,Jayaram H R
 jbarrieault,Jacob Barrieault
 jbragg,Jordan Bragg
 jcechace,Jakub Cechacek
