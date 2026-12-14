@@ -27,9 +27,10 @@ import org.apache.kafka.connect.data.Struct;
  * {@code {elementId, eventType, operation, type, start, end, keys, state}} for a relationship;</li>
  * <li>{@code eventType} is {@code "NODE"} / {@code "RELATIONSHIP"} and {@code operation} is {@code "CREATE"} /
  * {@code "UPDATE"} / {@code "DELETE"};</li>
- * <li>a node's {@code keys} is a struct keyed by label, each value an <em>array</em> of key-groups (a struct of key
- * property to value); an endpoint ({@code start}/{@code end}) is a node struct {@code {elementId, labels, keys}} with
- * the same by-label key shape;</li>
+ * <li>a node's {@code keys} is, in connector 5.x, a struct keyed by label, each value an <em>array</em> of key-groups
+ * (a struct of key property to value); in 6.x it is an array of {@code {name, rows: [{properties}]}} entries. Both
+ * layouts are supported. An endpoint ({@code start}/{@code end}) is a node struct {@code {elementId, labels, keys}}
+ * with the same {@code keys} shape;</li>
  * <li>{@code state.before}/{@code state.after} carry {@code {labels, properties}}, where {@code properties} is a
  * {@code MAP} from property name to a {@code Neo4jPropertyType} union struct.</li>
  * </ul>
@@ -156,7 +157,7 @@ public class Neo4jCdcEvent {
      * (no Neo4j key/uniqueness constraint on that label).
      */
     public Map<String, Struct> keysFor(String label) {
-        return firstKeyGroup(optStruct(event, "keys"), label);
+        return firstKeyGroup(optValue(event, "keys"), label);
     }
 
     /** The {@code state.after.properties} map (property name -&gt; value struct), empty when absent. */
@@ -219,7 +220,7 @@ public class Neo4jCdcEvent {
         }
 
         public Map<String, Struct> keysFor(String label) {
-            return firstKeyGroup(optStruct(struct, "keys"), label);
+            return firstKeyGroup(optValue(struct, "keys"), label);
         }
     }
 
@@ -266,25 +267,62 @@ public class Neo4jCdcEvent {
     }
 
     /**
-     * Reads the first key-group of a by-label {@code keys} struct: {@code keys.<label>} is an array of key-groups
-     * (each a struct of key-property to {@code Neo4jPropertyType} value); the first group is the record's key.
-     * Returns {@code null} when the label has no populated key entry.
+     * Reads the first key-group for a label from the {@code keys} value, which differs by connector version:
+     * <ul>
+     * <li>5.x: a struct keyed by label, {@code {<label>: [ {keyProp: value} ]}};</li>
+     * <li>6.x: an array of entries, {@code [ {name: <label>, rows: [ {properties: {keyProp: value}} ]} ]}.</li>
+     * </ul>
+     * Either way the result maps key-property name to its {@code Neo4jPropertyType} value struct, taken from the
+     * first group/row; {@code null} when the label has no populated key entry.
      */
-    private static Map<String, Struct> firstKeyGroup(Struct keys, String label) {
-        if (keys == null || keys.schema().field(label) == null) {
-            return null;
+    private static Map<String, Struct> firstKeyGroup(Object keys, String label) {
+        if (keys instanceof Struct byLabel) {
+            if (byLabel.schema().field(label) == null || !(byLabel.get(label) instanceof List<?> groups)) {
+                return null;
+            }
+            return propertyColumns(groups.isEmpty() ? null : groups.get(0));
         }
-        final var value = keys.get(label);
-        if (!(value instanceof List<?> groups) || groups.isEmpty() || !(groups.get(0) instanceof Struct group)) {
-            return null;
-        }
-        final Map<String, Struct> columns = new LinkedHashMap<>();
-        for (final var field : group.schema().fields()) {
-            if (group.get(field) instanceof Struct propertyType) {
-                columns.put(field.name(), propertyType);
+        if (keys instanceof List<?> entries) {
+            for (final var entry : entries) {
+                if (entry instanceof Struct named && label.equals(optString(named, "name"))) {
+                    if (!(optValue(named, "rows") instanceof List<?> rows) || rows.isEmpty()
+                            || !(rows.get(0) instanceof Struct row)) {
+                        return null;
+                    }
+                    return propertyColumns(optValue(row, "properties"));
+                }
             }
         }
-        return columns;
+        return null;
+    }
+
+    /** Reads a key-group (a struct, or a map, of key property to {@code Neo4jPropertyType}) into an ordered map. */
+    private static Map<String, Struct> propertyColumns(Object group) {
+        final Map<String, Struct> columns = new LinkedHashMap<>();
+        if (group instanceof Struct struct) {
+            for (final var field : struct.schema().fields()) {
+                if (struct.get(field) instanceof Struct propertyType) {
+                    columns.put(field.name(), propertyType);
+                }
+            }
+            return columns;
+        }
+        if (group instanceof Map<?, ?> map) {
+            for (final var entry : map.entrySet()) {
+                if (entry.getValue() instanceof Struct propertyType) {
+                    columns.put(String.valueOf(entry.getKey()), propertyType);
+                }
+            }
+            return columns;
+        }
+        return null;
+    }
+
+    private static Object optValue(Struct struct, String field) {
+        if (struct == null || struct.schema().field(field) == null) {
+            return null;
+        }
+        return struct.get(field);
     }
 
     private static Struct optStruct(Struct struct, String field) {

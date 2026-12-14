@@ -12,6 +12,11 @@
     <name>Debezium Kafka Connect Plugins</name>
     <packaging>jar</packaging>
 
+    <properties>
+        <!-- Version of the Neo4j Kafka source connector used by the neo4j-source-it profile -->
+        <version.neo4j.kafka.connector>6.1.0</version.neo4j.kafka.connector>
+    </properties>
+
     <dependencies>
         <!-- Debezium dependencies -->
         <dependency>
@@ -177,7 +182,7 @@
                 <dependency>
                     <groupId>org.neo4j.connectors.kafka</groupId>
                     <artifactId>neo4j-kafka-connect-neo4j</artifactId>
-                    <version>5.5.4</version>
+                    <version>${version.neo4j.kafka.connector}</version>
                     <scope>test</scope>
                 </dependency>
                 <!-- Only the IT uses the Neo4j testcontainer, so it lives in this profile, not the default build. -->
@@ -229,6 +234,20 @@
                     </plugin>
                 </plugins>
             </build>
+        </profile>
+
+        <!--
+            Switches the neo4j-source-it profile to the 5.x Neo4j Kafka source connector, whose CDC `keys` layout differs
+            from 6.x. The 5.x connector calls org.apache.kafka.common.utils.AppInfoParser, which Kafka 4.4 moved to the
+            `internals` package, so it cannot start on Kafka 4.4. Kafka cannot be pinned from this profile, because the
+            upstream modules in the reactor are built against 4.4 too, so also pass -Dversion.kafka=4.3.0 on the command
+            line: -Pneo4j-source-it,neo4j-5-source-it -Dversion.kafka=4.3.0
+        -->
+        <profile>
+            <id>neo4j-5-source-it</id>
+            <properties>
+                <version.neo4j.kafka.connector>5.5.4</version.neo4j.kafka.connector>
+            </properties>
         </profile>
     </profiles>
 </project>
