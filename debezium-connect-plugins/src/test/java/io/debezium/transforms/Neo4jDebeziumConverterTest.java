@@ -102,6 +102,47 @@ class Neo4jDebeziumConverterTest {
     }
 
     @Nested
+    @DisplayName("Neo4j connector 6.x key layout")
+    class Connector6Keys {
+
+        @Test
+        @DisplayName("node keys in the 6.x array layout yield the same record key and row as the 5.x layout")
+        void nodeKeys() {
+            final var value = CdcBuilder.node("c", List.of("Customer"))
+                    .connector6Keys()
+                    .keys("Customer", "id", 1004L)
+                    .after("id", 1004L, "first_name", "John")
+                    .build();
+
+            final var result = newTransform(Map.of()).apply(recordOf(value));
+
+            assertThat(result.topic()).isEqualTo("Customer");
+            assertThat(((Struct) result.key()).get("id")).isEqualTo(1004L);
+            assertThat(((Struct) result.value()).getStruct("after").get("first_name")).isEqualTo("John");
+        }
+
+        @Test
+        @DisplayName("relationship endpoint keys in the 6.x array layout yield a join-table row with composite key")
+        void relationshipKeys() {
+            final var value = CdcBuilder.relationship("c", "CONTAINS")
+                    .connector6Keys()
+                    .start("Order", "id", 5001L)
+                    .end("Product", "id", 200L)
+                    .after("quantity", 3L)
+                    .build();
+
+            final var result = newTransform(Map.of(
+                    "column.naming", "snake_case",
+                    "relationship.CONTAINS.table", "order_items")).apply(recordOf(value));
+
+            assertThat(result.topic()).isEqualTo("order_items");
+            final var key = (Struct) result.key();
+            assertThat(key.get("order_id")).isEqualTo(5001L);
+            assertThat(key.get("product_id")).isEqualTo(200L);
+        }
+    }
+
+    @Nested
     @DisplayName("Naming and label overrides")
     class Overrides {
 

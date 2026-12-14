@@ -41,6 +41,7 @@ final class CdcBuilder {
         private final LinkedHashMap<String, Struct> keyGroups = new LinkedHashMap<>();
         private LinkedHashMap<String, Object> before;
         private LinkedHashMap<String, Object> after;
+        private boolean connector6Keys;
 
         NodeBuilder(String operation, List<String> labels) {
             this.operation = operation;
@@ -49,6 +50,12 @@ final class CdcBuilder {
 
         NodeBuilder keys(String label, Object... kv) {
             keyGroups.put(label, keyGroup(label, ordered(kv)));
+            return this;
+        }
+
+        /** Emits {@code keys} in the Neo4j connector 6.x layout instead of the 5.x by-label struct. */
+        NodeBuilder connector6Keys() {
+            connector6Keys = true;
             return this;
         }
 
@@ -68,7 +75,7 @@ final class CdcBuilder {
             event.put("operation", wire(operation));
             event.put("labels", labels);
             if (!keyGroups.isEmpty()) {
-                event.put("keys", keysByLabel(keyGroups));
+                event.put("keys", connector6Keys ? keysAsEntries(keyGroups) : keysByLabel(keyGroups));
             }
             event.put("state", buildState(before, after));
             return root(event);
@@ -81,19 +88,26 @@ final class CdcBuilder {
         private Struct start;
         private Struct end;
         private LinkedHashMap<String, Object> after;
+        private boolean connector6Keys;
 
         RelationshipBuilder(String operation, String type) {
             this.operation = operation;
             this.type = type;
         }
 
+        /** Emits endpoint {@code keys} in the 6.x layout; call before {@link #start} / {@link #end}. */
+        RelationshipBuilder connector6Keys() {
+            connector6Keys = true;
+            return this;
+        }
+
         RelationshipBuilder start(String label, Object... kv) {
-            start = endpoint(label, kv);
+            start = endpoint(connector6Keys, label, kv);
             return this;
         }
 
         RelationshipBuilder end(String label, Object... kv) {
-            end = endpoint(label, kv);
+            end = endpoint(connector6Keys, label, kv);
             return this;
         }
 
@@ -117,11 +131,15 @@ final class CdcBuilder {
             return root(event);
         }
 
-        private static Struct endpoint(String label, Object... kv) {
-            final var keys = keysByLabel(Map.of(label, keyGroup(label, ordered(kv))));
+        @SuppressWarnings("unchecked")
+        private static Struct endpoint(boolean connector6Keys, String label, Object... kv) {
+            final var groups = Map.of(label, keyGroup(label, ordered(kv)));
+            final Object keys = connector6Keys ? keysAsEntries(groups) : keysByLabel(groups);
+            final var keysSchema = keys instanceof Struct struct ? struct.schema()
+                    : SchemaBuilder.array(((List<Struct>) keys).get(0).schema()).optional().build();
             final var schema = SchemaBuilder.struct().name("Node." + label).optional()
                     .field("labels", SchemaBuilder.array(Schema.STRING_SCHEMA).build())
-                    .field("keys", keys.schema())
+                    .field("keys", keysSchema)
                     .build();
             return new Struct(schema).put("labels", List.of(label)).put("keys", keys);
         }
@@ -189,6 +207,25 @@ final class CdcBuilder {
             struct.put(entry.getKey(), List.of(entry.getValue()));
         }
         return struct;
+    }
+
+    /**
+     * Builds the connector 6.x {@code keys} value: {@code [ {name: <label>, rows: [ {properties: {keyProp: ...}} ]} ]}.
+     */
+    private static List<Struct> keysAsEntries(Map<String, Struct> keyGroups) {
+        final var entries = new java.util.ArrayList<Struct>();
+        for (final var entry : keyGroups.entrySet()) {
+            final var group = entry.getValue();
+            final var rowSchema = SchemaBuilder.struct().name("KeyRow").field("properties", group.schema()).build();
+            final var entrySchema = SchemaBuilder.struct().name("KeyEntry")
+                    .field("name", Schema.STRING_SCHEMA)
+                    .field("rows", SchemaBuilder.array(rowSchema).build())
+                    .build();
+            entries.add(new Struct(entrySchema)
+                    .put("name", entry.getKey())
+                    .put("rows", List.of(new Struct(rowSchema).put("properties", group))));
+        }
+        return entries;
     }
 
     /** Builds one key-group struct: {@code {keyProp: Neo4jPropertyType, ...}}. */

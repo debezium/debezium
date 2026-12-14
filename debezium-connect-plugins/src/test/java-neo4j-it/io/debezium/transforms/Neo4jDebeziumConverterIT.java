@@ -52,10 +52,15 @@ import io.debezium.embedded.async.AbstractAsyncEngineConnectorTest;
  *
  * <pre>
  *   # one-time: install the connector fat jar (download from github.com/neo4j/neo4j-kafka-connector/releases)
- *   ./mvnw install:install-file -Dfile=neo4j-kafka-connect-neo4j-5.5.4.jar \
- *       -DgroupId=org.neo4j.connectors.kafka -DartifactId=neo4j-kafka-connect-neo4j -Dversion=5.5.4 -Dpackaging=jar
+ *   ./mvnw install:install-file -Dfile=neo4j-kafka-connect-neo4j-6.1.0.jar \
+ *       -DgroupId=org.neo4j.connectors.kafka -DartifactId=neo4j-kafka-connect-neo4j -Dversion=6.1.0 -Dpackaging=jar
  *
  *   ./mvnw -pl debezium-connect-plugins verify -Pneo4j-source-it -Dit.test=Neo4jDebeziumConverterIT
+ *
+ *   # against the 5.x connector (install the 5.5.4 jar the same way first). 5.x cannot start on Kafka 4.4, so
+ *   # Kafka must be lowered for the whole build, not only this module
+ *   ./mvnw -pl debezium-connect-plugins verify -Pneo4j-source-it,neo4j-5-source-it -Dversion.kafka=4.3.0 \
+ *       -Dit.test=Neo4jDebeziumConverterIT
  * </pre>
  */
 public class Neo4jDebeziumConverterIT extends AbstractAsyncEngineConnectorTest {
