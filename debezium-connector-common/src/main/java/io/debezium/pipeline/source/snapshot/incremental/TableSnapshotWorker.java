@@ -86,22 +86,21 @@ public class TableSnapshotWorker<P extends Partition, T extends DataCollectionId
     public boolean readOneChunk(JdbcConnection conn) throws SQLException {
         final TableId tableId = (TableId) context.currentDataCollectionId().getId();
 
+        // Resolved for every chunk, as the sequential reader does: streaming may have changed the schema since the last one.
+        currentTable = databaseSchema.tableFor(tableId);
         if (currentTable == null) {
-            currentTable = databaseSchema.tableFor(tableId);
-            if (currentTable == null) {
-                return giveUp(TableScanCompletionStatus.UNKNOWN_SCHEMA, "Schema not found for table '{}', skipping its incremental snapshot", tableId, null);
-            }
-            currentTable = chunkQueryBuilder.prepareTable(context, currentTable);
-            try {
-                keyColumns = chunkQueryBuilder.getQueryColumns(context, currentTable);
-            }
-            catch (IllegalArgumentException e) {
-                return giveUp(TableScanCompletionStatus.SKIPPED, "Incremental snapshot for table '{}' skipped", tableId, e);
-            }
-            if (keyColumns.isEmpty()) {
-                return giveUp(TableScanCompletionStatus.NO_PRIMARY_KEY,
-                        "Incremental snapshot for table '{}' skipped because the table has no primary keys", tableId, null);
-            }
+            return giveUp(TableScanCompletionStatus.UNKNOWN_SCHEMA, "Schema not found for table '{}', skipping its incremental snapshot", tableId, null);
+        }
+        currentTable = chunkQueryBuilder.prepareTable(context, currentTable);
+        try {
+            keyColumns = chunkQueryBuilder.getQueryColumns(context, currentTable);
+        }
+        catch (IllegalArgumentException e) {
+            return giveUp(TableScanCompletionStatus.SKIPPED, "Incremental snapshot for table '{}' skipped", tableId, e);
+        }
+        if (keyColumns.isEmpty()) {
+            return giveUp(TableScanCompletionStatus.NO_PRIMARY_KEY,
+                    "Incremental snapshot for table '{}' skipped because the table has no primary keys", tableId, null);
         }
 
         if (context.maximumKey().isEmpty()) {
@@ -235,11 +234,6 @@ public class TableSnapshotWorker<P extends Partition, T extends DataCollectionId
             return false;
         }
         return Arrays.equals(currentPos, maxKey);
-    }
-
-    public void invalidateSchemaCache() {
-        this.currentTable = null;
-        this.keyColumns = null;
     }
 
     public TableSnapshotContext<T> getContext() {

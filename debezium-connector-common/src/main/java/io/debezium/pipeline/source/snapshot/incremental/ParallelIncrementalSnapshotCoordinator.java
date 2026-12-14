@@ -188,10 +188,8 @@ public class ParallelIncrementalSnapshotCoordinator<P extends Partition, T exten
         if (worker == null) {
             return false;
         }
-        worker.invalidateSchemaCache();
         final Map<Struct, Object[]> buffer = windowBuffers.get(tableId);
         if (buffer == null || buffer.isEmpty()) {
-            LOGGER.info("Invalidated schema cache of table {} after schema change", tableId);
             return true;
         }
         // Undrained rows were read with the old schema: discard them and re-read the chunk, as the sequential
@@ -199,7 +197,7 @@ public class ParallelIncrementalSnapshotCoordinator<P extends Partition, T exten
         buffer.clear();
         worker.getContext().revertChunk();
         completedTables.remove(tableId);
-        LOGGER.info("Invalidated schema cache, discarded the buffered chunk and reverted the position of table {} after schema change", tableId);
+        LOGGER.info("Discarded the buffered chunk and reverted the position of table {} after schema change", tableId);
         return true;
     }
 
