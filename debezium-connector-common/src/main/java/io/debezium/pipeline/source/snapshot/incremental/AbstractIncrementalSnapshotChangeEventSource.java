@@ -395,15 +395,25 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                     Object[] maximumKey;
                     try {
                         maximumKey = retryPolicy.executeWithRetry(
-                                () -> jdbcConnection.queryAndMap(
-                                        chunkQueryBuilder.buildMaxPrimaryKeyQuery(context, currentTable, context.currentDataCollectionId().getAdditionalCondition()),
-                                        rs -> {
-                                            if (!rs.next()) {
-                                                return null;
-                                            }
-                                            return keyFromRow(jdbcConnection.rowToArray(currentTable, rs,
-                                                    ColumnUtils.toArray(rs, currentTable)));
-                                        }),
+                                () -> {
+                                    try {
+                                        return jdbcConnection.queryAndMap(
+                                                chunkQueryBuilder.buildMaxPrimaryKeyQuery(context, currentTable,
+                                                        context.currentDataCollectionId().getAdditionalCondition()),
+                                                rs -> {
+                                                    if (!rs.next()) {
+                                                        return null;
+                                                    }
+                                                    return keyFromRow(jdbcConnection.rowToArray(currentTable, rs,
+                                                            ColumnUtils.toArray(rs, currentTable)));
+                                                });
+                                    }
+                                    catch (SQLException e) {
+                                        // Without it PostgreSQL rejects every further attempt in the aborted transaction.
+                                        rollbackQuietly();
+                                        throw e;
+                                    }
+                                },
                                 "read maximum key for table " + currentTableId);
                         context.maximumKey(maximumKey);
                     }
@@ -743,8 +753,8 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
     }
 
     /**
-     * Same refresh the sequential reader applies before the maximum key query, done here because the worker is
-     * created on the streaming thread and connectors refresh through the streaming connection.
+     * Same refresh the sequential reader applies before the maximum key query, done here because connectors refresh
+     * through the streaming connection, which the workers never use.
      */
     private void refreshSchemaForWorker(TableId tableId) {
         final Table table = databaseSchema.tableFor(tableId);
@@ -755,6 +765,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             refreshTableSchema(table);
         }
         catch (SQLException e) {
+            rollbackQuietly();
             LOGGER.warn("Failed to refresh the schema of table '{}' before its parallel snapshot, using the cached schema", tableId, e);
         }
     }
