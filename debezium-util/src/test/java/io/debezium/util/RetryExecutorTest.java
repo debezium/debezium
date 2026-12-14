@@ -87,7 +87,15 @@ public class RetryExecutorTest {
     }
 
     @Test
-    public void shouldRejectZeroAttempts() {
-        assertThatThrownBy(() -> executor(0)).isInstanceOf(IllegalArgumentException.class);
+    public void shouldStillRunTheOperationOnceWithZeroAttempts() throws Exception {
+        final AtomicInteger calls = new AtomicInteger();
+
+        final String result = executor(0).executeWithRetry(() -> {
+            calls.incrementAndGet();
+            return "ok";
+        }, "operation");
+
+        assertThat(result).isEqualTo("ok");
+        assertThat(calls).hasValue(1);
     }
 }

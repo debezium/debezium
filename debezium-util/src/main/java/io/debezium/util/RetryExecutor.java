@@ -33,9 +33,6 @@ public class RetryExecutor {
                          long maxDelayMs,
                          double backoffMultiplier,
                          Clock clock) {
-        if (maxAttempts == 0) {
-            throw new IllegalArgumentException("The maximum number of attempts must be positive, or negative for unlimited attempts");
-        }
         this.maxAttempts = maxAttempts;
         this.initialDelayMs = initialDelayMs;
         this.maxDelayMs = maxDelayMs;
@@ -96,7 +93,7 @@ public class RetryExecutor {
     }
 
     private boolean shouldRetry(int attempt) {
-        return maxAttempts < 0 || attempt < maxAttempts;
+        return maxAttempts < 0 || attempt < Math.max(1, maxAttempts);
     }
 
     private long calculateDelay(int attempt) {
