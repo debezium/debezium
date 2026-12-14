@@ -1,6 +1,59 @@
 # Change log
 
 All notable changes are documented in this file. Release numbers follow [Semantic Versioning](http://semver.org)
+## 3.8.0.CR1
+December 14th 2026 [Detailed release notes](https://github.com/orgs/debezium/projects/5/views/6?filterQuery=status%3AReleased+iteration%3A3.8.0.CR1)
+
+### New features since 3.8.0.Beta1
+
+* Introduce SQL Server 2025 Support [debezium/dbz#2589](https://github.com/debezium/dbz/issues/2589)
+* Oracle LogMiner: configure behavior when redo for a snapshot-boundary transaction is missing [debezium/dbz#2713](https://github.com/debezium/dbz/issues/2713)
+* CockroachDB connector: source.ts_ms should be the per-row commit time, not the last resolved checkpoint [debezium/dbz#2925](https://github.com/debezium/dbz/issues/2925)
+* Support Auth0 Device Authorization Flow on Debezium CLI [debezium/dbz#3075](https://github.com/debezium/dbz/issues/3075)
+* IAM support for the Debezium platform UI [debezium/dbz#3193](https://github.com/debezium/dbz/issues/3193)
+* SQL Server: delete and create events from one primary-key update share commit_lsn, change_lsn and event_serial_no (direct query mode); command_id is not exposed [debezium/dbz#3284](https://github.com/debezium/dbz/issues/3284)
+* Add support for Gemini Decisions [debezium/dbz#3288](https://github.com/debezium/dbz/issues/3288)
+
+
+### Breaking changes since 3.8.0.Beta1
+
+* IBMi Connector: Support retrieving RRN from journal entries [debezium/dbz#1795](https://github.com/debezium/dbz/issues/1795)
+
+
+### Fixes since 3.8.0.Beta1
+
+* RabbitMQ Native Stream: Configuration is not being used [DBZ-7909] [debezium/dbz#1289](https://github.com/debezium/dbz/issues/1289)
+* Debezium Platform: Pipeline log API giving 504 Gateway Time-out after initial couple of successfull request [debezium/dbz#1463](https://github.com/debezium/dbz/issues/1463)
+* LogMiner START row with an all-zero XID creates a phantom transaction that holds back the offset [debezium/dbz#2683](https://github.com/debezium/dbz/issues/2683)
+* Oracle streaming offsets omit snapshot_pending_tx, causing event loss after restart [debezium/dbz#2779](https://github.com/debezium/dbz/issues/2779)
+* Oracle LogMiner: ROLLBACK TO SAVEPOINT is not applied to an index-organized table; in 3.7.0 this also leaks earlier rows of other tables [debezium/dbz#2785](https://github.com/debezium/dbz/issues/2785)
+* IBMi: from.ccsid/to.ccsid override bypassed for CHAR/VARCHAR FOR BIT DATA columns during CDC streaming [debezium/dbz#2955](https://github.com/debezium/dbz/issues/2955)
+* IBM i connector does not apply configured truststore to secure journal connection [debezium/dbz#3187](https://github.com/debezium/dbz/issues/3187)
+* Oracle LogMiner: Potential O(n²) complexity when processing large numbers of unmatched rollback events causes streaming stalls [debezium/dbz#3192](https://github.com/debezium/dbz/issues/3192)
+* per-record-key routing defeats batching (throughput regression) [debezium/dbz#3210](https://github.com/debezium/dbz/issues/3210)
+* NPE with `dynamicpartitionrouting: partitionid` [debezium/dbz#3211](https://github.com/debezium/dbz/issues/3211)
+* Debezium Operator: the schema reference shows the annotation of a constrained field as its type [debezium/dbz#3213](https://github.com/debezium/dbz/issues/3213)
+* Decision SMT sends the column default instead of skipping a NULL state field [debezium/dbz#3215](https://github.com/debezium/dbz/issues/3215)
+* StringifyFields replaces NULL column values with the schema default [debezium/dbz#3229](https://github.com/debezium/dbz/issues/3229)
+* MySQL binlog client cannot read binary logs written with checksums after binlog_checksum changes [debezium/dbz#3235](https://github.com/debezium/dbz/issues/3235)
+* GeometryFormatTransformer and SwapGeometryCoordinates replace NULL with the column default [debezium/dbz#3268](https://github.com/debezium/dbz/issues/3268)
+* IBMi: ReceiverPagination reads past delayed journal head on receiver rollover, causing InvalidPositionException (CPF7054) [debezium/dbz#3281](https://github.com/debezium/dbz/issues/3281)
+* JDBC sink: Byte Buddy missing at runtime under the Quarkus 3.40 BOM (NoClassDefFoundError net/bytebuddy/...) [debezium/dbz#3282](https://github.com/debezium/dbz/issues/3282)
+* ConcurrentTransactionIT leaves the DBZ8924_1 and DBZ8924_2 tables behind in the Oracle test schema [debezium/dbz#3291](https://github.com/debezium/dbz/issues/3291)
+* OracleConnectorIT shouldSuccessfullyConnectAndStreamWithDatabaseUrl ignores the configured database host and port [debezium/dbz#3294](https://github.com/debezium/dbz/issues/3294)
+* PostgreSQL Alpine images fail to build [debezium/dbz#3295](https://github.com/debezium/dbz/issues/3295)
+* BlockingSnapshotIT#readsSchemaOnlyForSignaledTables fails on Oracle databases with extended strings [debezium/dbz#3299](https://github.com/debezium/dbz/issues/3299)
+* VectorToJsonConverter replaces NULL column values with the schema default [debezium/dbz#3300](https://github.com/debezium/dbz/issues/3300)
+
+
+### Other changes since 3.8.0.Beta1
+
+* Platform stage API client cleanup [debezium/dbz#2851](https://github.com/debezium/dbz/issues/2851)
+* Use the UBI8 OpenJDK 21 runtime image for the Debezium Server final stage [debezium/dbz#2427](https://github.com/debezium/dbz/issues/2427)
+* Remove skipping Avro validation in tests [debezium/dbz#3212](https://github.com/debezium/dbz/issues/3212)
+* Support Neo4j Kafka source connector 6.1 in the Neo4j converter for Kafka 4.4 compatibility [debezium/dbz#3310](https://github.com/debezium/dbz/issues/3310)
+
+
 ## 3.8.0.Beta1
 December 8th 2026 [Detailed release notes](https://github.com/orgs/debezium/projects/5/views/6?filterQuery=status%3AReleased+iteration%3A3.8.0.Beta1)
 

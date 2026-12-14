@@ -561,6 +561,7 @@ Martin Sillence
 Martin Tosney
 Martin Vlk
 Martin Walsh
+Martin Zürn
 Martín Pérez
 Masazumi Kobayashi
 Massimo Fortunat
@@ -886,6 +887,7 @@ Vibha Marpalle
 Victar Malinouski
 Victor Castaño
 Victor Xiang
+Ville Tähkävuori
 Vincentius Adrian
 Vincenzo Santonastaso
 Vineeth Yelagandula
