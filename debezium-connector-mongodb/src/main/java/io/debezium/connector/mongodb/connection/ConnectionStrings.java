@@ -37,7 +37,7 @@ public final class ConnectionStrings {
     }
 
     public static ConnectionString appendParameter(ConnectionString connectionString, String name, String value) {
-        return new ConnectionString(appendParameter(connectionString.toString(), name, value));
+        return new ConnectionString(appendParameter(connectionString.getConnectionString(), name, value));
     }
 
     /**
@@ -129,7 +129,9 @@ public final class ConnectionStrings {
     }
 
     public static String mask(ConnectionString connectionString) {
-        return mask(connectionString.toString());
+        // Use getConnectionString() rather than toString(), which redacts all query option values;
+        // Debezium masks only credentials so non-sensitive options remain visible in logs.
+        return mask(connectionString.getConnectionString());
     }
 
     private static String connectionString(String rsName, String host) {

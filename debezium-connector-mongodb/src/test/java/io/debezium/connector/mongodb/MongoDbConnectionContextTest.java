@@ -78,4 +78,14 @@ public class MongoDbConnectionContextTest {
             assertThat(masked).isEqualTo("mongodb://***@localhost:27017/?authMechanism=MONGODB-X509");
         }
     }
+
+    @Test
+    @FixFor("debezium/dbz#3304")
+    void shouldMaskCredentialsWithValidatedOptions() {
+        var config = getConfig("mongodb://appuser:secret123@localhost:27017/?replicaSet=rs0&uuidRepresentation=standard", false);
+        try (var connectionContext = new MongoDbConnectionContext(config)) {
+            var masked = connectionContext.getMaskedConnectionString();
+            assertThat(masked).isEqualTo("mongodb://***:***@localhost:27017/?replicaSet=rs0&uuidRepresentation=standard");
+        }
+    }
 }
