@@ -144,6 +144,39 @@ public class EnforceRecordSizeTest {
     }
 
     @Test
+    public void shouldKeepNullValueOfColumnWithDefaultWhenTruncating() {
+        int maxBytes = 600;
+        Map<String, String> config = new HashMap<>();
+        config.put(EnforceRecordSize.MAX_BYTES_CONF, String.valueOf(maxBytes));
+        config.put(EnforceRecordSize.MIN_FIELD_SIZE_CONF, "0");
+        transform.configure(config);
+
+        SourceRecord record = createRecordWithNullColumnWithDefault("a".repeat(5000), "n".repeat(200));
+        SourceRecord result = transform.apply(record);
+
+        Struct after = getAfterStruct(result);
+        assertThat(after.getWithoutDefault("default_col")).isNull();
+        assertThat(after.getString("text_col").length()).isLessThan(5000);
+        long resultSize = ApproximateStructSizeCalculator.getApproximateRecordSize(result);
+        assertThat(resultSize).isLessThanOrEqualTo(maxBytes);
+    }
+
+    @Test
+    public void shouldNotTruncateMoreBecauseOfNullColumnWithDefault() {
+        int maxBytes = 600;
+        Map<String, String> config = new HashMap<>();
+        config.put(EnforceRecordSize.MAX_BYTES_CONF, String.valueOf(maxBytes));
+        config.put(EnforceRecordSize.MIN_FIELD_SIZE_CONF, "0");
+        transform.configure(config);
+
+        SourceRecord withDefault = transform.apply(createRecordWithNullColumnWithDefault("a".repeat(5000), "n".repeat(200)));
+        SourceRecord withoutDefault = transform.apply(createRecordWithNullColumnWithDefault("a".repeat(5000), null));
+
+        assertThat(getAfterStruct(withDefault).getString("text_col"))
+                .isEqualTo(getAfterStruct(withoutDefault).getString("text_col"));
+    }
+
+    @Test
     public void shouldHandleNullRecord() {
         Map<String, String> config = new HashMap<>();
         config.put(EnforceRecordSize.MAX_BYTES_CONF, "200");
@@ -435,6 +468,21 @@ public class EnforceRecordSizeTest {
         Struct afterStruct = new Struct(recordSchema)
                 .put("int_col", 1)
                 .put("text_col", null);
+        return createRecord(recordSchema, afterStruct);
+    }
+
+    private SourceRecord createRecordWithNullColumnWithDefault(String textValue, String defaultValue) {
+        SchemaBuilder defaultColSchema = SchemaBuilder.string().optional();
+        if (defaultValue != null) {
+            defaultColSchema.defaultValue(defaultValue);
+        }
+        Schema recordSchema = SchemaBuilder.struct()
+                .field("text_col", Schema.OPTIONAL_STRING_SCHEMA)
+                .field("default_col", defaultColSchema.build())
+                .build();
+        Struct afterStruct = new Struct(recordSchema)
+                .put("text_col", textValue)
+                .put("default_col", null);
         return createRecord(recordSchema, afterStruct);
     }
 
