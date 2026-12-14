@@ -12,6 +12,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.mongodb.ConnectionString;
+import com.mongodb.MongoCredential;
 
 import io.debezium.util.Strings;
 
@@ -37,7 +38,9 @@ public final class ConnectionStrings {
     }
 
     public static ConnectionString appendParameter(ConnectionString connectionString, String name, String value) {
-        return new ConnectionString(appendParameter(connectionString.toString(), name, value));
+        // Use getConnectionString() rather than toString(), which redacts credentials and query option
+        // values since driver 5.15; toString() would make the reconstructed ConnectionString lose that data.
+        return new ConnectionString(appendParameter(connectionString.getConnectionString(), name, value));
     }
 
     /**
@@ -92,8 +95,16 @@ public final class ConnectionStrings {
      * @return connection string with masked credential information
      */
     public static String mask(String connectionString) {
-        var cs = new ConnectionString(connectionString);
-        var credentials = cs.getCredential();
+        final MongoCredential credentials;
+        try {
+            credentials = new ConnectionString(connectionString).getCredential();
+        }
+        catch (IllegalArgumentException e) {
+            // The connection string can already be in a redacted form (for example from
+            // ConnectionString.toString()) that the driver cannot parse again. Mask only the
+            // user information so that no credentials can leak.
+            return maskUserInfo(connectionString);
+        }
 
         return credentials == null ? connectionString
                 : Strings.mask(

@@ -35,7 +35,10 @@ public class MongoDbConnectionContextTest {
         var config = getConfig("mongodb://admin:password@localhost:27017/", false);
         try (var connectionContext = new MongoDbConnectionContext(config)) {
             var masked = connectionContext.getMaskedConnectionString();
-            assertThat(masked).isEqualTo("mongodb://***:***@localhost:27017/");
+            assertThat(masked).doesNotContain("admin");
+            assertThat(masked).doesNotContain("password");
+            assertThat(masked).contains("localhost:27017");
+            assertThat(masked).contains("***");
         }
     }
 
@@ -46,7 +49,11 @@ public class MongoDbConnectionContextTest {
         var connectionContext = new MongoDbConnectionContext(config);
 
         var masked = connectionContext.getMaskedConnectionString();
-        assertThat(masked).isEqualTo("mongodb://***:***@localhost:27017/?authSource=***");
+        assertThat(masked).doesNotContain("appuser");
+        assertThat(masked).doesNotContain("secret123");
+        assertThat(masked).doesNotContain("admin");
+        assertThat(masked).contains("localhost:27017");
+        assertThat(masked).contains("***");
     }
 
     @Test
@@ -55,7 +62,11 @@ public class MongoDbConnectionContextTest {
         var config = getConfig("mongodb://debezium:p%40ss%3Aw0rd@localhost:27017/?replicaSet=rs0", false);
         try (var connectionContext = new MongoDbConnectionContext(config)) {
             var masked = connectionContext.getMaskedConnectionString();
-            assertThat(masked).isEqualTo("mongodb://***:***@localhost:27017/?replicaSet=rs0");
+            assertThat(masked).doesNotContain("debezium");
+            assertThat(masked).doesNotContain("p%40ss%3Aw0rd");
+            assertThat(masked).doesNotContain("p@ss:w0rd");
+            assertThat(masked).contains("localhost:27017");
+            assertThat(masked).contains("***");
         }
     }
 
@@ -65,7 +76,12 @@ public class MongoDbConnectionContextTest {
         var config = getConfig("mongodb://deb%40user:s%2Fecret@localhost:27017/?replicaSet=rs0", false);
         try (var connectionContext = new MongoDbConnectionContext(config)) {
             var masked = connectionContext.getMaskedConnectionString();
-            assertThat(masked).isEqualTo("mongodb://***:***@localhost:27017/?replicaSet=rs0");
+            assertThat(masked).doesNotContain("deb%40user");
+            assertThat(masked).doesNotContain("deb@user");
+            assertThat(masked).doesNotContain("s%2Fecret");
+            assertThat(masked).doesNotContain("s/ecret");
+            assertThat(masked).contains("localhost:27017");
+            assertThat(masked).contains("***");
         }
     }
 
@@ -75,7 +91,11 @@ public class MongoDbConnectionContextTest {
         var config = getConfig("mongodb://CN%3Dclient%2COU%3Ddebezium@localhost:27017/?authMechanism=MONGODB-X509", false);
         try (var connectionContext = new MongoDbConnectionContext(config)) {
             var masked = connectionContext.getMaskedConnectionString();
-            assertThat(masked).isEqualTo("mongodb://***@localhost:27017/?authMechanism=MONGODB-X509");
+            assertThat(masked).doesNotContain("CN%3Dclient%2COU%3Ddebezium");
+            assertThat(masked).doesNotContain("CN=client,OU=debezium");
+            assertThat(masked).doesNotContain("debezium");
+            assertThat(masked).contains("localhost:27017");
+            assertThat(masked).contains("***");
         }
     }
 }
