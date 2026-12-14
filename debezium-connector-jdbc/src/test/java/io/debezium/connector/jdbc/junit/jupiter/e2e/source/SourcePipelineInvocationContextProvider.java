@@ -444,8 +444,7 @@ public class SourcePipelineInvocationContextProvider implements BeforeAllCallbac
     private List<SourceType> getSourcesToStart() {
         final String sourceConnectors = System.getProperty("source.connectors");
         if (sourceConnectors == null || sourceConnectors.isEmpty()) {
-            // By default, the ORACLE source connector is not tested.
-            return List.of(SourceType.MYSQL, SourceType.POSTGRES, SourceType.SQLSERVER);
+            return List.of(SourceType.MYSQL, SourceType.POSTGRES, SourceType.SQLSERVER, SourceType.ORACLE);
         }
         else {
             if (sourceConnectors.equalsIgnoreCase("all")) {
