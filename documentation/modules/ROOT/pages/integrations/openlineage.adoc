@@ -622,6 +622,7 @@ Kafka output dataset (for source connectors)::
 * Schema: Complete CDC event structure including metadata fields
 
 
+// Type: reference
 [id="debezium-openlineage-output-dataset-namespaces-for-sink-connectors"]
 === Output dataset namespaces for sink connectors
 

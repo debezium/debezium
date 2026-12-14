@@ -26,6 +26,13 @@ Column values are likewise converted to match the schema type of the destination
 For each connector, a default mapping specifies how the connector converts each data type.
 These default mappings are described in the data types documentation for each connector.
 
+// Type: concept
+// Title: How custom converters change data type mappings
+[id="how-custom-converters-change-data-type-mappings"]
+== How custom converters change data type mappings
+
+A custom converter overrides the default mapping of source data types to Kafka Connect schema types for the columns that you specify.
+
 While the default mappings are generally sufficient, for some applications you might want to apply an alternate mapping.
 For example, you might need a custom mapping if the default mapping exports a column using the format of milliseconds since the UNIX epoch, but your downstream application can only consume the column values as formatted strings.
 You customize data type mappings by developing and deploying a custom converter.
@@ -52,6 +59,12 @@ You cannot use this information to create a custom converter for the {prodname} 
 // ModuleID: creating-a-debezium-custom-data-type-converter
 [id="implementing-a-custom-converter"]
 == Implementing custom converters
+
+To create a custom converter, you write a Java class that implements the {prodname} `CustomConverter` service provider interface (SPI).
+
+// Type: reference
+[id="debezium-custom-converter-interface"]
+=== The CustomConverter interface
 
 The following example shows a converter implementation of a Java class that implements the interface `io.debezium.spi.converter.CustomConverter`:
 
@@ -89,6 +102,7 @@ Should not be invoked more than once for the same field.
 `converterFor()`::
 Registers the customized value and schema converter for use with a specific field.
 
+// Type: reference
 [id="debezium-custom-converter-methods"]
 === Custom converter methods
 
@@ -201,12 +215,8 @@ Represents the version of Apache Kafka in your environment.
 
 Custom converters act on specific columns or column types in a source table to specify how to convert the data types in the source to Kafka Connect schema types.
 To use a custom converter with a connector, you deploy the converter JAR file alongside the connector file, and then configure the connector to use the converter.
-
-[IMPORTANT]
-====
-Custom converters are designed to modify messages emitted by {prodname} relational database source connectors.
-You cannot configure either the {prodname} MongoDB connector, or the {prodname} JDBC sink connector to use a custom converter.
-====
+Custom converters are designed to modify messages that {prodname} relational database source connectors emit.
+You cannot configure the {prodname} MongoDB connector or the {prodname} JDBC sink connector to use a custom converter.
 
 // Type: procedure
 [id="deploying-a-debezium-custom-converter"]
