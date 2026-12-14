@@ -812,9 +812,10 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
      * @throws InterruptedException if this thread is interrupted while recording the DDL statements
      */
     protected void handleQueryEvent(P partition, O offsetContext, Event event) throws InterruptedException {
+        long queryStart = System.currentTimeMillis();
         Instant eventTime = Conversions.toInstantFromMillis(eventTimestamp.toEpochMilli());
         QueryEventData command = unwrapData(event);
-        LOGGER.debug("Received query command: {}", event);
+        LOGGER.info("[instrument] handleQueryEvent start sql='{}' at {}", command.getSql().trim(), queryStart);
         String sql = command.getSql().trim();
         if (sql.equalsIgnoreCase("BEGIN")) {
             handleTransactionBegin(partition, offsetContext, event, command.getThreadId());
@@ -888,6 +889,8 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
         catch (InterruptedException e) {
             LOGGER.info("Processing interrupted");
         }
+        LOGGER.info("[instrument] handleQueryEvent done sql='{}' took {} ms, produced {} schemaChangeEvents", sql,
+                System.currentTimeMillis() - queryStart, schemaChangeEvents.size());
     }
 
     private String removeSetStatement(String sql) {

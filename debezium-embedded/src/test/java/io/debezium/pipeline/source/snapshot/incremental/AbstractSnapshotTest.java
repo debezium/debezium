@@ -24,6 +24,8 @@ import java.util.stream.Collectors;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceConnector;
 import org.apache.kafka.connect.source.SourceRecord;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import io.debezium.config.Configuration;
 import io.debezium.embedded.async.AbstractAsyncEngineConnectorTest;
@@ -33,6 +35,8 @@ import io.debezium.pipeline.signal.actions.AbstractSnapshotSignal;
 import io.debezium.util.Strings;
 
 public abstract class AbstractSnapshotTest<T extends SourceConnector> extends AbstractAsyncEngineConnectorTest {
+
+    protected static final Logger LOGGER = LoggerFactory.getLogger(AbstractSnapshotTest.class);
 
     protected static final int ROW_COUNT = 1000;
     protected static final Path SCHEMA_HISTORY_PATH = Files.createTestingPath("file-schema-history-is.txt")
@@ -221,11 +225,15 @@ public abstract class AbstractSnapshotTest<T extends SourceConnector> extends Ab
             throws InterruptedException {
         final Map<Integer, V> dbChanges = new HashMap<>();
         int noRecords = 0;
+        long consumeStart = System.currentTimeMillis();
         for (;;) {
             final SourceRecords records = consumeRecordsByTopic(1, assertRecords);
             final List<SourceRecord> dataRecords = records.recordsForTopic(topicName);
             if (records.allRecordsInOrder().isEmpty()) {
                 noRecords++;
+                long elapsed = System.currentTimeMillis() - consumeStart;
+                LOGGER.info("[instrument] empty poll #{} after {} ms, got {}/{} records, allRecordsInOrder empty", noRecords, elapsed, dbChanges.size(),
+                        recordCount);
                 assertThat(noRecords).describedAs(String.format("Too many no data record results, %d < %d", dbChanges.size(), recordCount))
                         .isLessThanOrEqualTo(MAXIMUM_NO_RECORDS_CONSUMES);
                 continue;
@@ -244,6 +252,8 @@ public abstract class AbstractSnapshotTest<T extends SourceConnector> extends Ab
             }
             if (dbChanges.size() >= recordCount) {
                 if (!dbChanges.entrySet().stream().anyMatch(dataCompleted.negate())) {
+                    LOGGER.info("[instrument] completed: got {}/{} in {} ms, empty polls in last stretch: {}", dbChanges.size(), recordCount,
+                            System.currentTimeMillis() - consumeStart, noRecords);
                     break;
                 }
             }

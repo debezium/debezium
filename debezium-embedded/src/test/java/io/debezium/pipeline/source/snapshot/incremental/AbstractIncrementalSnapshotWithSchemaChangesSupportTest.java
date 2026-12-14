@@ -209,12 +209,14 @@ public abstract class AbstractIncrementalSnapshotWithSchemaChangesSupportTest<T 
         assertNoRecordsToConsume();
 
         sendAdHocSnapshotSignal();
+        LOGGER.info("[instrument] columnDefaultChanges: sent snapshot signal at {}", System.currentTimeMillis());
 
         final int expectedRecordCount = ROW_COUNT * 4;
         try (JdbcConnection connection = databaseConnection()) {
             connection.setAutoCommit(false);
             connection.execute(alterColumnSetDefaultStatement(tableName(), "aa", "INTEGER", "-6"));
             connection.commit();
+            LOGGER.info("[instrument] columnDefaultChanges: ALTER SET DEFAULT -6 committed at {}", System.currentTimeMillis());
 
             for (int i = 0; i < ROW_COUNT; i++) {
                 connection.executeWithoutCommitting(String.format("INSERT INTO %s (pk) VALUES (%s)",
@@ -222,27 +224,34 @@ public abstract class AbstractIncrementalSnapshotWithSchemaChangesSupportTest<T 
                         i + ROW_COUNT + 1));
             }
             connection.commit();
+            LOGGER.info("[instrument] columnDefaultChanges: INSERT batch 1 (1001-2000) committed at {}", System.currentTimeMillis());
 
             connection.executeWithoutCommitting(alterColumnDropDefaultStatement(tableName(), "aa", "INTEGER"));
             connection.executeWithoutCommitting(alterColumnSetDefaultStatement(tableName(), "aa", "INTEGER", "-9"));
             connection.commit();
+            LOGGER.info("[instrument] columnDefaultChanges: ALTER DROP+SET -9 committed at {}", System.currentTimeMillis());
             for (int i = 0; i < ROW_COUNT; i++) {
                 connection.executeWithoutCommitting(String.format("INSERT INTO %s (pk) VALUES (%s)",
                         tableName(),
                         i + 2 * ROW_COUNT + 1));
             }
             connection.commit();
+            LOGGER.info("[instrument] columnDefaultChanges: INSERT batch 2 (2001-3000) committed at {}", System.currentTimeMillis());
 
             connection.executeWithoutCommitting(alterColumnDropDefaultStatement(tableName(), "aa", "INTEGER"));
             connection.commit();
+            LOGGER.info("[instrument] columnDefaultChanges: ALTER DROP DEFAULT committed at {}", System.currentTimeMillis());
             for (int i = 0; i < ROW_COUNT; i++) {
                 connection.executeWithoutCommitting(String.format("INSERT INTO %s (pk) VALUES (%s)",
                         tableName(),
                         i + 3 * ROW_COUNT + 1));
             }
             connection.commit();
+            LOGGER.info("[instrument] columnDefaultChanges: INSERT batch 3 (3001-4000) committed at {}", System.currentTimeMillis());
         }
+        LOGGER.info("[instrument] columnDefaultChanges: starting consume of {} records at {}", expectedRecordCount, System.currentTimeMillis());
         final Map<Integer, SourceRecord> dbChanges = consumeRecordsMixedWithIncrementalSnapshot(expectedRecordCount);
+        LOGGER.info("[instrument] columnDefaultChanges: consume finished {} records at {}", dbChanges.size(), System.currentTimeMillis());
 
         for (int i = 0; i < ROW_COUNT; i++) {
             SourceRecord record = dbChanges.get(i + 1);
