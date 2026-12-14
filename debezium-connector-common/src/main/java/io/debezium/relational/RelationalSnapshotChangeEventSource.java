@@ -124,7 +124,7 @@ public abstract class RelationalSnapshotChangeEventSource<P extends Partition, O
         }
         final String snapshotMode = connectorConfig.getConfig().getString(CommonConnectorConfig.SNAPSHOT_MODE_PROPERTY_NAME);
         if (connectorConfig.isIncrementalSnapshotPreserveStateEnabled()) {
-            if ("configuration_based".equals(snapshotMode) || "custom".equals(snapshotMode)) {
+            if (isUserComposedSnapshotMode(snapshotMode)) {
                 LOGGER.info("Preserving the pending incremental snapshot of {} collection(s) across the startup snapshot ('{}' is enabled)",
                         pending.dataCollectionsToBeSnapshottedCount(), CommonConnectorConfig.INCREMENTAL_SNAPSHOT_PRESERVE_STATE.name());
                 return pending;
@@ -135,6 +135,14 @@ public abstract class RelationalSnapshotChangeEventSource<P extends Partition, O
         LOGGER.warn("A pending incremental snapshot of {} collection(s) is discarded because the connector performs a snapshot at startup (snapshot.mode='{}')",
                 pending.dataCollectionsToBeSnapshottedCount(), snapshotMode);
         return null;
+    }
+
+    private static boolean isUserComposedSnapshotMode(String snapshotMode) {
+        if (snapshotMode == null) {
+            return false;
+        }
+        final String mode = snapshotMode.trim();
+        return "configuration_based".equalsIgnoreCase(mode) || "custom".equalsIgnoreCase(mode);
     }
 
     protected Queue<JdbcConnection> connectionPool;
