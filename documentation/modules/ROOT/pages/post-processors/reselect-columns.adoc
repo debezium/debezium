@@ -23,6 +23,23 @@ To reduce I/O overhead and increase query speed, when data changes in a table ro
 As a result, the value of the externally stored column is not recorded in the database log, and {prodname} subsequently omits the column when it emits the event record.
 Downstream consumers that receive event records that omit required values can experience processing errors.
 
+ifdef::product[]
+For details about using the `ReselectColumnsPostProcessor` post processor, see the following topics:
+
+* xref:how-the-debezium-reselect-columns-post-processor-restores-missing-column-values[]
+* xref:use-of-the-debezium-reselect-columns-post-processor-with-keyless-tables[]
+* xref:use-of-value-caching-with-the-debezium-reselect-columns-post-processor[]
+* xref:example-debezium-reselect-columns-post-processor-configuration[]
+* xref:descriptions-of-debezium-reselect-columns-post-processor-configuration-properties[]
+endif::product[]
+
+// Type: concept
+// Title: How the {prodname} reselect columns post processor restores missing column values
+[id="how-the-debezium-reselect-columns-post-processor-restores-missing-column-values"]
+== How the post processor restores missing column values
+
+The {prodname} reselect columns post processor (`ReselectColumnsPostProcessor`) retrieves current values for columns that a connector omits, or replaces with a sentinel value, when it emits a change event record.
+
 If a value for an externally stored column is not present in the database log entry for an event, when {prodname} emits a record for the event, it replaces the missing value with an `unavailable.value.placeholder` sentinel value.
 These sentinel values are inserted into appropriately typed fields, for example, a byte array for bytes, a string for strings, or a key-value map for maps.
 
@@ -33,22 +50,11 @@ When it detects an event with the specified columns, the post processor re-queri
 
 You can configure the post processor to reselect the following column types:
 
- * `null` columns.
- * Columns that contain the `unavailable.value.placeholder` sentinel value.
-
+* `null` columns.
+* Columns that contain the `unavailable.value.placeholder` sentinel value.
 
 NOTE: You can use the `ReselectColumnsPostProcessor` post processor only with {prodname} source connectors.
 The post processor is not designed to work with the {prodname} JDBC sink connector.
-
-ifdef::product[]
-For details about using the `ReselectColumnsPostProcessor` post processor, see the following topics:
-
-* xref:use-of-the-debezium-reselect-columns-post-processor-with-keyless-tables[]
-* xref:use-of-value-caching-with-the-debezium-reselect-columns-post-processor[]
-* xref:example-debezium-reselect-columns-post-processor-configuration[]
-* xref:descriptions-of-debezium-reselect-columns-post-processor-configuration-properties[]
-
-endif::product[]
 
 // Type: concept
 // ModuleID: use-of-the-debezium-reselect-columns-post-processor-with-keyless-tables

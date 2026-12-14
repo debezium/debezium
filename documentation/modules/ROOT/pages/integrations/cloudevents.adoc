@@ -23,6 +23,22 @@ Informix,
 endif::community[]
 MongoDB, MySQL, Oracle, PostgreSQL, or SQL Server connector to emit change event records that conform to the CloudEvents specification.
 
+ifdef::product[]
+Information about emitting change events in CloudEvents format is organized as follows:
+
+* xref:how-the-debezium-cloudevents-converter-emits-change-event-records[]
+* xref:example-debezium-change-event-records-in-cloudevents-format[]
+* xref:example-of-configuring-debezium-cloudevents-converter[]
+* xref:debezium-cloudevents-converter-configuration-options[]
+endif::product[]
+
+// Type: concept
+// Title: How the {prodname} CloudEvents converter emits change event records
+[id="how-the-debezium-cloudevents-converter-emits-change-event-records"]
+== How the CloudEvents converter emits change event records
+
+CloudEvents support enables {prodname} connectors to emit change event records in a standardized format that services and platforms can consume in a uniform way.
+
 ifdef::community[]
 [NOTE]
 ====
@@ -52,18 +68,10 @@ The CloudEvents change event envelope can be JSON or Avro, and you can use JSON 
 ifdef::community[]
 It is expected that a future {prodname} release will support binary mapping mode.
 endif::community[]
-ifdef::product[]
-Information about emitting change events in CloudEvents format is organized as follows:
 
-* xref:example-debezium-change-event-records-in-cloudevents-format[]
-* xref:example-of-configuring-debezium-cloudevents-converter[]
-* xref:debezium-cloudevents-converter-configuration-options[]
-endif::product[]
-
-For information about using Avro, see:
+.Additional resources
 
 * {link-prefix}:{link-avro-serialization}#avro-serialization[Avro serialization]
-
 * link:https://github.com/Apicurio/apicurio-registry[Apicurio Registry]
 
 // Type: concept
