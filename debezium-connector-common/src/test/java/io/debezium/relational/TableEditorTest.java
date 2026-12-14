@@ -191,6 +191,41 @@ public class TableEditorTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3308")
+    void shouldNotReorderColumnIfAfterColumnNameDoesNotMatch() {
+        editor.tableId(id);
+        Column c1 = columnEditor.name("C1").type("VARCHAR").jdbcType(Types.VARCHAR).length(10).position(1).create();
+        Column c2 = columnEditor.name("C2").type("NUMBER").jdbcType(Types.NUMERIC).length(5).autoIncremented(true).create();
+        Column c3 = columnEditor.name("C3").type("DATE").jdbcType(Types.DATE).autoIncremented(true).create();
+        editor.addColumns(c1, c2, c3);
+
+        assertThrows(IllegalArgumentException.class, () -> editor.reorderColumn("C2", "WOOPS"));
+
+        assertThat(editor.columns()).containsExactly(editor.columnWithName("C1"),
+                editor.columnWithName("C2"),
+                editor.columnWithName("C3"));
+        assertValidPositions(editor);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3308")
+    void shouldKeepColumnWhenReorderingAfterItself() {
+        editor.tableId(id);
+        Column c1 = columnEditor.name("C1").type("VARCHAR").jdbcType(Types.VARCHAR).length(10).position(1).create();
+        Column c2 = columnEditor.name("C2").type("NUMBER").jdbcType(Types.NUMERIC).length(5).autoIncremented(true).create();
+        Column c3 = columnEditor.name("C3").type("DATE").jdbcType(Types.DATE).autoIncremented(true).create();
+        editor.addColumns(c1, c2, c3);
+
+        editor.reorderColumn("C1", "c1");
+        editor.reorderColumn("C3", "C3");
+
+        assertThat(editor.columns()).containsExactly(editor.columnWithName("C1"),
+                editor.columnWithName("C2"),
+                editor.columnWithName("C3"));
+        assertValidPositions(editor);
+    }
+
+    @Test
     public void shouldRemoveColumnByName() {
         editor.tableId(id);
         Column c1 = columnEditor.name("C1").type("VARCHAR").jdbcType(Types.VARCHAR).length(10).position(1).create();
