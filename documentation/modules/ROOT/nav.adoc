@@ -4,6 +4,7 @@
 ** xref:install.adoc[Installation]
 *** xref:install-kafka-connect.adoc[Kafka Connect]
 *** xref:install-operator.adoc[Operator]
+*** xref:install-platform.adoc[Management Platform]
 *** xref:postgres-plugins.adoc[PostgreSQL Decoding Plugins]
 ** xref:architecture.adoc[Architecture]
 ** xref:features.adoc[Features]

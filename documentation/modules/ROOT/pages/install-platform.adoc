@@ -1,0 +1,73 @@
+[id="installing-debezium-platform"]
+= Installing the {prodname} Management Platform
+
+:toc:
+:toc-placement: macro
+:sectanchors:
+:linkattrs:
+:icons: font
+
+toc::[]
+
+ifdef::community[]
+[NOTE]
+====
+This project is currently in an incubating state.
+The exact semantics, configuration options, and so forth are subject to change, based on the feedback that we receive.
+====
+endif::community[]
+
+== Overview
+
+The {prodname} Management Platform provides a web UI (Stage) and backend orchestration service (Conductor) to deploy and manage {prodname} pipelines on Kubernetes using {prodname} Server.
+
+[NOTE]
+====
+Currently, the only supported deployment environment is Kubernetes.
+====
+
+== Prerequisites
+
+* https://helm.sh/[Helm]
+* A Kubernetes cluster with an ingress controller
+
+== Installing via Helm (Recommended)
+
+Installation is provided through the official {prodname} https://helm.sh/[Helm] chart.
+
+1. Add the {prodname} Helm repository:
++
+[source,shell]
+----
+helm repo add debezium https://charts.debezium.io
+helm repo update
+----
+
+2. Install the {prodname} Management Platform:
++
+[source,shell]
+----
+helm install debezium-platform debezium/debezium-platform --set database.enabled=true --set domain.name=platform.debezium.io
+----
++
+The `domain.name` property is the only required property; it is used as the `host` in the `Ingress` definition.
++
+[NOTE]
+====
+Setting `database.enabled=true` automatically deploys a PostgreSQL instance for the Conductor service, which is convenient for testing and evaluation environments.
+For production deployments, connect to an existing database instance by configuring `database.name`, `database.host`, and authentication properties instead of enabling the embedded database.
+====
+
+== Installing via OCI Artifact
+
+Alternatively, you can install the chart directly from the OCI registry without adding the Helm repository:
+
+[source,shell]
+----
+helm install debezium-platform --set database.enabled=true --set domain.name=platform.debezium.io oci://quay.io/debezium-charts/debezium-platform
+----
+
+== Next Steps
+
+After installing the platform, access the Stage UI at your configured `domain.name` to create connections, sources, destinations, and pipelines.
+For the full Helm chart configuration reference, monitoring, alerting, and usage guides, see the xref:operations/debezium-platform.adoc[{prodname} Management Platform Documentation].

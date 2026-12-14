@@ -13,6 +13,7 @@ There are several ways to install and use {prodname}, depending on your architec
 
 * xref:install-kafka-connect.adoc[Installing Kafka Connect Connectors] - Deploy {prodname} connectors via Apache Kafka Connect.
 * xref:install-operator.adoc[Installing the Debezium Operator] - Deploy {prodname} Server using the Kubernetes Operator and Helm.
+* xref:install-platform.adoc[Installing the Debezium Management Platform] - Deploy the {prodname} Management Platform on Kubernetes using Helm.
 * Debezium Server (Coming soon)
 * Debezium CLI (Coming soon)
 
