@@ -31,7 +31,7 @@ public class LettuceClientFactory implements RedisClientFactory {
     public RedisClient create(RedisConnection connection, String clientName) {
         if (connection.isClusterEnabled()) {
             throw new DebeziumException(
-                    "The Lettuce client does not yet support Redis Cluster mode; use the Jedis client (debezium-storage-redis-jedis) for cluster mode.");
+                    "The Lettuce client does not yet support Redis Cluster mode; use the Jedis client (debezium-storage-redis) for cluster mode.");
         }
         return LettuceClient.create(connection, clientName);
     }

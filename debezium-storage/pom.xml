@@ -22,7 +22,7 @@
         <module>debezium-storage-kafka</module>
         <module>debezium-storage-file</module>
         <module>debezium-storage-redis-common</module>
-        <module>debezium-storage-redis-jedis</module>
+        <module>debezium-storage-redis</module>
         <module>debezium-storage-redis-lettuce</module>
         <module>debezium-storage-rocksdb</module>
         <module>debezium-storage-s3</module>

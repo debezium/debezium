@@ -29,7 +29,6 @@ public class RedisConnection {
     public static final String DEBEZIUM_OFFSETS_CLIENT_NAME = "debezium:offsets";
     public static final String DEBEZIUM_SCHEMA_HISTORY = "debezium:schema_history";
     private static final String HOST_PORT_ERROR = "Invalid host:port format in '<...>.redis.address' property.";
-    private static final String CLIENT_MODULE_PREFIX = "debezium-storage-redis-";
 
     private final String address;
     private final int dbIndex;
@@ -209,13 +208,13 @@ public class RedisConnection {
             final RedisClientFactory factory = factories.get(requested);
             if (factory == null) {
                 throw new DebeziumException("redis.client.library=" + requested.getValue() + " requires the '"
-                        + CLIENT_MODULE_PREFIX + requested.getValue() + "' module on the classpath, but it is missing.");
+                        + requested.getModule() + "' module on the classpath, but it is missing.");
             }
             return factory;
         }
         if (factories.isEmpty()) {
-            throw new DebeziumException("No Redis client found on the classpath. Add either the '" + CLIENT_MODULE_PREFIX
-                    + RedisClientLibrary.JEDIS.getValue() + "' or the '" + CLIENT_MODULE_PREFIX + RedisClientLibrary.LETTUCE.getValue() + "' module.");
+            throw new DebeziumException("No Redis client found on the classpath. Add either the '" + RedisClientLibrary.JEDIS.getModule()
+                    + "' or the '" + RedisClientLibrary.LETTUCE.getModule() + "' module.");
         }
         if (factories.size() == 1) {
             return factories.values().iterator().next();

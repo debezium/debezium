@@ -9,29 +9,38 @@ import io.debezium.config.EnumeratedValue;
 
 /**
  * The Redis driver library used to communicate with Redis. Each library is provided by its own client
- * module, {@code debezium-storage-redis-jedis} or {@code debezium-storage-redis-lettuce}.
+ * module, {@code debezium-storage-redis} or {@code debezium-storage-redis-lettuce}.
  */
 public enum RedisClientLibrary implements EnumeratedValue {
 
     /**
      * Use the Jedis driver. Supports both single instance and cluster mode.
      */
-    JEDIS("jedis"),
+    JEDIS("jedis", "debezium-storage-redis"),
 
     /**
      * Use the Lettuce driver. Supports single instance mode only.
      */
-    LETTUCE("lettuce");
+    LETTUCE("lettuce", "debezium-storage-redis-lettuce");
 
     private final String value;
+    private final String module;
 
-    RedisClientLibrary(String value) {
+    RedisClientLibrary(String value, String module) {
         this.value = value;
+        this.module = module;
     }
 
     @Override
     public String getValue() {
         return value;
+    }
+
+    /**
+     * @return the artifact id of the module that provides this library's client
+     */
+    public String getModule() {
+        return module;
     }
 
     /**

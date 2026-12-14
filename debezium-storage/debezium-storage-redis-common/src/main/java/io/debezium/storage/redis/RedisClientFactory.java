@@ -7,7 +7,7 @@ package io.debezium.storage.redis;
 
 /**
  * Creates the {@link RedisClient} of one Redis driver library. Each client module, such as
- * {@code debezium-storage-redis-jedis} or {@code debezium-storage-redis-lettuce}, registers one
+ * {@code debezium-storage-redis} or {@code debezium-storage-redis-lettuce}, registers one
  * implementation through {@link java.util.ServiceLoader}, and {@link RedisConnection} picks the client
  * from the modules on the classpath.
  */

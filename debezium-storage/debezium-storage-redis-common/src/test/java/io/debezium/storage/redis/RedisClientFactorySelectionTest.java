@@ -60,8 +60,8 @@ public class RedisClientFactorySelectionTest {
         final DebeziumException thrown = assertThrows(DebeziumException.class,
                 () -> RedisConnection.selectClientFactory(List.of(), null));
 
-        assertTrue(thrown.getMessage().contains("debezium-storage-redis-jedis")
-                && thrown.getMessage().contains("debezium-storage-redis-lettuce"),
+        assertTrue(thrown.getMessage().contains("'debezium-storage-redis'")
+                && thrown.getMessage().contains("'debezium-storage-redis-lettuce'"),
                 "the error should name both client modules, but was: " + thrown.getMessage());
     }
 

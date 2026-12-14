@@ -917,7 +917,7 @@
             </dependency>
             <dependency>
                 <groupId>io.debezium</groupId>
-                <artifactId>debezium-storage-redis-jedis</artifactId>
+                <artifactId>debezium-storage-redis</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

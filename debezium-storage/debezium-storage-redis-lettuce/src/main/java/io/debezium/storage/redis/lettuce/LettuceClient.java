@@ -211,7 +211,7 @@ public class LettuceClient implements RedisClient {
         if (truststoreType != null && keystoreType != null && !truststoreType.equalsIgnoreCase(keystoreType)) {
             throw new DebeziumException("The Lettuce client applies one store type to both the trust store and the key store, but "
                     + "redis.ssl.truststore.type is '" + truststoreType + "' and redis.ssl.keystore.type is '" + keystoreType
-                    + "'. Convert both stores to the same type, or use the Jedis client (debezium-storage-redis-jedis).");
+                    + "'. Convert both stores to the same type, or use the Jedis client (debezium-storage-redis).");
         }
         return truststoreType != null ? truststoreType : keystoreType;
     }

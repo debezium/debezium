@@ -134,7 +134,7 @@ public class RedisCommonConfig {
     // Client driver library selection
     private static final Field PROP_CLIENT_LIBRARY = Field.create(CONFIGURATION_FIELD_PREFIX_STRING + "client.library")
             .withDescription("The Redis client driver library to use, 'jedis' or 'lettuce'. Only needed when both the "
-                    + "debezium-storage-redis-jedis and the debezium-storage-redis-lettuce modules are on the classpath, in which case "
+                    + "debezium-storage-redis and the debezium-storage-redis-lettuce modules are on the classpath, in which case "
                     + "'jedis' is used unless set otherwise; the 'lettuce' driver supports single instance mode only.")
             .withEnum(RedisClientLibrary.class);
 
