@@ -8,6 +8,7 @@ package io.debezium.connector.jdbc;
 import java.sql.Array;
 import java.sql.Blob;
 import java.sql.Clob;
+import java.sql.NClob;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -59,6 +60,12 @@ public class PreparedStatementQueryBinder implements QueryBinder {
                         final Clob clob = binder.getConnection().createClob();
                         clob.setString(1, (String) valueBindDescriptor.getValue());
                         binder.setClob(valueBindDescriptor.getIndex(), clob);
+                    }
+                    case Types.NCLOB -> {
+                        LOGGER.trace("Binding parameter #{} as NCLOB", valueBindDescriptor.getIndex());
+                        final NClob nclob = binder.getConnection().createNClob();
+                        nclob.setString(1, (String) valueBindDescriptor.getValue());
+                        binder.setNClob(valueBindDescriptor.getIndex(), nclob);
                     }
                     case Types.BLOB -> {
                         LOGGER.trace("Binding parameter #{} as BLOB", valueBindDescriptor.getIndex());
