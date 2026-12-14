@@ -424,8 +424,8 @@ xref:{context}-property-incremental-snapshot-retry-max-attempts[`incremental.sna
 Default value::: `5`
 
 Description:::
-Maximum number of retry attempts for transient JDBC failures during an incremental snapshot chunk read.
-Set to `-1` to retry indefinitely.
+Maximum number of attempts, the first one included, at an incremental snapshot query that fails with a JDBC error.
+Set to `1` to disable the retries, or to `-1` to retry indefinitely.
 
 
 

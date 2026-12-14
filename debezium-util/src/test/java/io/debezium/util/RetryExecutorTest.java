@@ -85,4 +85,9 @@ public class RetryExecutorTest {
                 .isInstanceOf(SQLException.class);
         assertThat(calls).hasValue(1);
     }
+
+    @Test
+    public void shouldRejectZeroAttempts() {
+        assertThatThrownBy(() -> executor(0)).isInstanceOf(IllegalArgumentException.class);
+    }
 }

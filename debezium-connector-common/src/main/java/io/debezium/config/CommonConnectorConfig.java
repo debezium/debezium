@@ -806,9 +806,10 @@ public abstract class CommonConnectorConfig {
             .withType(Type.INT)
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
-            .withDescription("Maximum retry attempts for transient JDBC failures during an incremental snapshot chunk read. -1 means unlimited.")
+            .withDescription("Maximum number of attempts, the first one included, at an incremental snapshot query that fails with a JDBC error. "
+                    + "1 disables the retries, -1 means unlimited.")
             .withDefault(DEFAULT_INCREMENTAL_SNAPSHOT_RETRY_MAX_ATTEMPTS)
-            .withValidation(Field::isInteger);
+            .withValidation(Field::isInteger, CommonConnectorConfig::validateIncrementalSnapshotRetryMaxAttempts);
 
     public static final Field INCREMENTAL_SNAPSHOT_RETRY_INITIAL_DELAY_MS = Field.create("incremental.snapshot.retry.initial.delay.ms")
             .withDisplayName("Incremental snapshot retry initial delay (ms)")
@@ -1637,6 +1638,8 @@ public abstract class CommonConnectorConfig {
                     EVENT_CONVERTING_FAILURE_HANDLING_MODE)
             .group(Field.Group.CONNECTOR_ADVANCED, PROVIDE_TRANSACTION_METADATA, CUSTOM_CONVERTERS, CUSTOM_POST_PROCESSORS,
                     INCREMENTAL_SNAPSHOT_CHUNK_SIZE, INCREMENTAL_SNAPSHOT_ALLOW_SCHEMA_CHANGES,
+                    INCREMENTAL_SNAPSHOT_RETRY_MAX_ATTEMPTS, INCREMENTAL_SNAPSHOT_RETRY_INITIAL_DELAY_MS, INCREMENTAL_SNAPSHOT_RETRY_MAX_DELAY_MS,
+                    INCREMENTAL_SNAPSHOT_RETRY_BACKOFF_MULTIPLIER, INCREMENTAL_SNAPSHOT_POOL_RELEASE_DELAY_MS,
                     SIGNAL_DATA_COLLECTION, SIGNAL_DATA_COLLECTION_VALIDATION_ENABLED, SIGNAL_ENABLED_CHANNELS, NOTIFICATION_ENABLED_CHANNELS,
                     SinkNotificationChannel.NOTIFICATION_TOPIC, HttpNotificationChannel.NOTIFICATION_URL, HttpNotificationChannel.NOTIFICATION_TIMEOUT_MS,
                     HttpNotificationChannel.NOTIFICATION_RETRIES, HttpNotificationChannel.NOTIFICATION_ALLOW_PRIVATE_NETWORKS,
@@ -2253,6 +2256,15 @@ public abstract class CommonConnectorConfig {
      */
     public boolean validateAndRecord(Iterable<Field> fields, Consumer<String> problems) {
         return config.validateAndRecord(fields, problems);
+    }
+
+    private static int validateIncrementalSnapshotRetryMaxAttempts(Configuration config, Field field, ValidationOutput problems) {
+        final int maxAttempts = config.getInteger(field);
+        if (maxAttempts == 0 || maxAttempts < -1) {
+            problems.accept(field, maxAttempts, "Must be a positive number of attempts, or -1 for unlimited attempts");
+            return 1;
+        }
+        return 0;
     }
 
     private static int validateMaxQueueSize(Configuration config, Field field, ValidationOutput problems) {

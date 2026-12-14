@@ -4758,8 +4758,8 @@ The setting only has an effect when `snapshot.max.threads` is greater than 1, si
 
 |[[postgresql-property-incremental-snapshot-retry-max-attempts]]<<postgresql-property-incremental-snapshot-retry-max-attempts, `+incremental.snapshot.retry.max.attempts+`>>
 |`5`
-|Maximum number of retry attempts for transient JDBC failures during an incremental snapshot chunk read.
-Set to `-1` to retry indefinitely.
+|Maximum number of attempts, the first one included, at an incremental snapshot query that fails with a JDBC error.
+Set to `1` to disable the retries, or to `-1` to retry indefinitely.
 
 |[[postgresql-property-incremental-snapshot-retry-initial-delay-ms]]<<postgresql-property-incremental-snapshot-retry-initial-delay-ms, `+incremental.snapshot.retry.initial.delay.ms+`>>
 |`1000`
