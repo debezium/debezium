@@ -261,9 +261,7 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
 
         sendAdHocSnapshotSignalWithAdditionalConditionsWithSurrogateKey(Map.of(tableDataCollectionId(), "no_such_column = 1"), "", tableDataCollectionId());
 
-        assertThat(engineStoppedWithError.await(getWaitDurationInSeconds().toSeconds(), TimeUnit.SECONDS))
-                .describedAs("Connector should fail when an incremental snapshot chunk cannot be read")
-                .isTrue();
+        awaitEngineFailure(engineStoppedWithError, "Connector should fail when an incremental snapshot chunk cannot be read");
         assertConnectorNotRunning();
         assertThat(notificationLogInterceptor.containsMessage("SQL_EXCEPTION"))
                 .describedAs("A failure notification should be emitted before the connector fails")
@@ -336,10 +334,21 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
             }
         }
 
-        assertThat(engineStoppedWithError.await(getWaitDurationInSeconds().toSeconds(), TimeUnit.SECONDS))
-                .describedAs("Connector should fail when an incremental snapshot chunk cannot be read, even when the signal arrived over an external channel")
-                .isTrue();
+        awaitEngineFailure(engineStoppedWithError,
+                "Connector should fail when an incremental snapshot chunk cannot be read, even when the signal arrived over an external channel");
         assertConnectorNotRunning();
+    }
+
+    /**
+     * Consumes records until a failure is encountered. Exceptions that are propagated to the streaming thread, from out
+     * of band, need the consumer to poll in order to take effect. Continuous consumption forces that poll to occur.
+     */
+    protected void awaitEngineFailure(CountDownLatch engineStoppedWithError, String description) {
+        Awaitility.await(description).atMost(getWaitDurationInSeconds()).until(() -> {
+            consumeAvailableRecords(record -> {
+            });
+            return engineStoppedWithError.getCount() == 0;
+        });
     }
 
     @Test
