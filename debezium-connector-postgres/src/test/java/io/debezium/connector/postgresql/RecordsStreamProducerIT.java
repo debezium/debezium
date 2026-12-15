@@ -47,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.IntConsumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -4300,7 +4301,37 @@ public class RecordsStreamProducerIT extends AbstractRecordsProducerTest {
     @Test
     @FixFor("debezium/dbz#1337")
     public void shouldWarnWhenWalPositionSearchIsNotAdvancing() throws Exception {
+        assertWarnsWhenWalPositionSearchIsNotAdvancing(attempt -> {
+        });
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3322")
+    public void shouldWarnWhenWalPositionSearchIsNotAdvancingAfterUnrelatedTransactionEndsSearch() throws Exception {
+        // ANALYZE of a non-empty table only writes pg_statistic, like an autovacuum analyze. Decoderbufs still
+        // emits a BEGIN and a COMMIT for it, which ends the search on the first restart before it can warn
+        final int attempts = assertWarnsWhenWalPositionSearchIsNotAdvancing(attempt -> {
+            if (attempt == 1) {
+                TestHelper.execute("ANALYZE public.test_table;");
+            }
+        });
+        if (TestHelper.decoderPlugin() == PostgresConnectorConfig.LogicalDecoder.DECODERBUFS) {
+            assertThat(attempts).isEqualTo(2);
+        }
+    }
+
+    /**
+     * Restarts the connector on a drained slot and asserts that the search for the WAL resume position warns
+     * that it is not advancing.
+     *
+     * @param afterSlotCleared called with the attempt number after the slot is drained and before the restart
+     * @return the number of restarts it took to observe the warning
+     */
+    private int assertWarnsWhenWalPositionSearchIsNotAdvancing(IntConsumer afterSlotCleared) throws Exception {
         final LogInterceptor logInterceptor = new LogInterceptor(PostgresStreamingChangeEventSource.class);
+        final String warning = "The search for the WAL resume position has been running for";
+        final String discovered = "' discovered";
+        final int maxAttempts = 5;
 
         Function<Configuration.Builder, Configuration.Builder> configMapper = config -> config
                 .with(PostgresConnectorConfig.SNAPSHOT_MODE, SnapshotMode.NO_DATA)
@@ -4324,28 +4355,44 @@ public class RecordsStreamProducerIT extends AbstractRecordsProducerTest {
         stopConnector();
         consumeAvailableRecords(null);
 
-        // Consume everything pending in the slot so the restarted connector waits in the WAL position search.
-        // Draining the slot moves its restart LSN past the stored offset, which the default strategy refuses,
-        // so the restart trusts the slot; the search still runs because the stored offset has a processed position
-        clearReplicationSlotChanges();
+        int attempt = 1;
+        while (true) {
+            // Consume everything pending in the slot so the restarted connector waits in the WAL position search.
+            // Draining the slot moves its restart LSN past the stored offset, which the default strategy refuses,
+            // so the restart trusts the slot; the search still runs because the stored offset has a processed position
+            clearReplicationSlotChanges();
+            afterSlotCleared.accept(attempt);
 
-        startConnector(config -> configMapper.apply(config)
-                .with(PostgresConnectorConfig.OFFSET_SLOT_MISMATCH_STRATEGY, "trust_slot"));
-        waitForStreamingToStart();
+            logInterceptor.clear();
+            startConnector(config -> configMapper.apply(config)
+                    .with(PostgresConnectorConfig.OFFSET_SLOT_MISMATCH_STRATEGY, "trust_slot"));
+            waitForStreamingToStart();
 
-        Awaitility.await()
-                .atMost(TestHelper.waitTimeForRecords() * 5L, TimeUnit.SECONDS)
-                .until(() -> logInterceptor.containsWarnMessage("The search for the WAL resume position has been running for"));
+            Awaitility.await()
+                    .atMost(TestHelper.waitTimeForRecords() * 5L, TimeUnit.SECONDS)
+                    .until(() -> logInterceptor.containsWarnMessage(warning) || logInterceptor.containsMessage(discovered));
+            if (logInterceptor.containsWarnMessage(warning)) {
+                break;
+            }
+
+            // Another session, such as an autovacuum analyze, committed after the slot was drained, and its
+            // transaction ended the search before the warning interval elapsed; drain the slot and try again
+            assertThat(attempt).as("WAL position search ended before warning on every attempt").isLessThan(maxAttempts);
+            stopConnector();
+            consumeAvailableRecords(null);
+            attempt++;
+        }
 
         // New WAL traffic ends the search and streaming resumes
         TestHelper.execute("INSERT INTO test_table (text) VALUES ('after stalled search');");
         Awaitility.await().atMost(TestHelper.waitTimeForRecords() * 5L, TimeUnit.SECONDS).until(recordReceivedOnTopic);
-        assertThat(logInterceptor.containsMessage("' discovered")).isTrue();
+        assertThat(logInterceptor.containsMessage(discovered)).isTrue();
 
         // Manual cleanup, since DROP_SLOT_ON_STOP is false
         stopConnector();
         TestHelper.dropDefaultReplicationSlot();
         TestHelper.dropPublication();
+        return attempt;
     }
 
     @Test
@@ -4504,18 +4551,25 @@ public class RecordsStreamProducerIT extends AbstractRecordsProducerTest {
         });
     }
 
-    private void clearReplicationSlotChanges() throws SQLException {
-        TestHelper.execute(getReplicationSlotChangesQuery());
+    private void clearReplicationSlotChanges() {
+        // Other sessions, such as an autovacuum analyze, can commit at any time, and decoderbufs emits a BEGIN and
+        // a COMMIT even for transactions without row changes. Each pass consumes what it returns, so keep draining
+        // until a pass finds nothing pending rather than asserting that a second pass is empty
+        Awaitility.await()
+                .atMost(TestHelper.waitTimeForRecords() * 5L, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .until(() -> drainReplicationSlotChanges() == 0);
+    }
+
+    private long drainReplicationSlotChanges() throws SQLException {
         try (PostgresConnection connection = TestHelper.create()) {
-            // Assert that the previous statement did indeed clear out the pending changes in the replication slot
-            String query = String.format("SELECT count(*) AS change_count FROM (%s) AS changes", getReplicationSlotChangesQuery());
-            long changeCount = connection.queryAndMap(
+            final String query = String.format("SELECT count(*) AS change_count FROM (%s) AS changes", getReplicationSlotChangesQuery());
+            return connection.queryAndMap(
                     query,
                     rs -> {
                         assertThat(rs.next()).isTrue();
                         return rs.getLong(1);
                     });
-            assertThat(changeCount).isEqualTo(0);
         }
     }
 
