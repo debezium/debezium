@@ -9,7 +9,7 @@ import org.testcontainers.utility.DockerImageName;
 
 public final class ImageNames {
 
-    private static final String POSTGRES_IMAGE_STEM = "quay.io/debezium/postgres";
+    public static final String POSTGRES_IMAGE_STEM = "quay.io/debezium/postgres";
 
     private static final String POSTGRES_15_IMAGE = POSTGRES_IMAGE_STEM + ":15";
 
@@ -103,9 +103,9 @@ public final class ImageNames {
 
     public static final DockerImageName ORACLE_19_3_0_IMAGE_NAME = DockerImageName.parse(ORACLE_19_3_0_IMAGE);
 
-    public static final DockerImageName DB2_IMAGE_NAME = DockerImageName.parse("icr.io/db2_community/db2:11.5.9.0");
+    public static final DockerImageName DB2_IMAGE_NAME = DockerImageName.parse("icr.io/db2_community/db2:12.1.5.0");
 
-    public static final DockerImageName COCKROACHDB_IMAGE_NAME = DockerImageName.parse("docker.io/cockroachdb/cockroach:v25.4.12")
+    public static final DockerImageName COCKROACHDB_IMAGE_NAME = DockerImageName.parse("docker.io/cockroachdb/cockroach:v25.4.22")
             .asCompatibleSubstituteFor("cockroachdb/cockroach");
 
     public static final DockerImageName POSTGRES_17_IMAGE_NAME = DockerImageName.parse(POSTGRES_17_IMAGE)

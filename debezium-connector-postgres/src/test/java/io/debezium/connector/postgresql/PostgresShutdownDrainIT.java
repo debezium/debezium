@@ -53,6 +53,7 @@ import io.debezium.embedded.async.AbstractAsyncEngineConnectorTest;
 import io.debezium.jdbc.JdbcConfiguration;
 import io.debezium.junit.SkipWhenDatabaseVersion;
 import io.debezium.junit.logging.LogInterceptor;
+import io.debezium.testing.testcontainers.ImageNames;
 
 import ch.qos.logback.classic.Level;
 
@@ -109,7 +110,7 @@ public class PostgresShutdownDrainIT extends AbstractAsyncEngineConnectorTest {
         // The test stops the server, so it needs a private container. It uses the major version of the shared matrix database.
         final int major = new PostgresDatabaseVersionResolver().getVersion().getMajor();
         final PostgreSQLContainer<?> container = new PostgreSQLContainer<>(
-                DockerImageName.parse("quay.io/debezium/postgres:" + major).asCompatibleSubstituteFor("postgres"))
+                DockerImageName.parse(ImageNames.POSTGRES_IMAGE_STEM + ":" + major).asCompatibleSubstituteFor("postgres"))
                 .withDatabaseName("postgres")
                 .withUsername("postgres")
                 .withPassword("postgres")
