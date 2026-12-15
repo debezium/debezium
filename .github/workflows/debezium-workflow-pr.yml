@@ -422,11 +422,13 @@ jobs:
       # legitimately be empty.  Select on change time (-cnewer), not modification time:
       # Maven sets a downloaded file's modification time to the server's Last-Modified
       # header, which predates the marker, so -newer would capture only the checksum and
-      # resolver sidecar files and drop the poms and jars they describe.
+      # resolver sidecar files and drop the poms and jars they describe.  Debezium's own
+      # artifacts are excluded: every consumer of the delta rebuilds and reinstalls them
+      # from the PR source before use, so they would only inflate the delta.
       - name: Capture dependency delta
         run: |
           cd ~/.m2/repository
-          find . -type f -cnewer "${RUNNER_TEMP}/maven-cache-marker" -print0 \
+          find . -type f -cnewer "${RUNNER_TEMP}/maven-cache-marker" -not -path './io/debezium/*' -print0 \
             | tar -czf "${RUNNER_TEMP}/maven-repo-delta.tgz" --null -T -
           echo "Dependency delta contains $(tar -tzf "${RUNNER_TEMP}/maven-repo-delta.tgz" | wc -l) files"
 
