@@ -159,6 +159,14 @@ public class Source extends JdbcConnectionProvider {
         }
     }
 
+    public String getOracleCdbName() {
+        return ((JdbcOracleContainer) getContainer()).getCdbName();
+    }
+
+    public String getOraclePdbName() {
+        return ((JdbcOracleContainer) getContainer()).getPdbName();
+    }
+
     public void streamTable(String tableName) throws Exception {
         if (SourceType.SQLSERVER == type) {
             execute(ENABLE_TABLE_CDC.replace("#", tableName).replace("%", "dbo"));
@@ -197,7 +205,7 @@ public class Source extends JdbcConnectionProvider {
             case ORACLE:
                 commands.add("bash");
                 commands.add("-c");
-                commands.add("echo \"select * from " + tableName + ";\" | sqlplus debezium/dbz@" + JdbcOracleContainer.getPdbName());
+                commands.add("echo \"select * from " + tableName + ";\" | sqlplus debezium/dbz@" + ((JdbcOracleContainer) getContainer()).getPdbName());
                 break;
             case SQLSERVER:
                 commands.add("/opt/mssql-tools/bin/sqlcmd");
