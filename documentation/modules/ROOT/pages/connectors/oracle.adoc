@@ -1887,6 +1887,18 @@ This field is only present when using the LogMiner connection adapter.
 ====
 The `user_name` field is only populated when using the LogMiner connection adapter.
 ====
++
+The `sequence` field holds the xref:configuration/eos.adoc#event-positions[position of the event], as a stringified JSON array whose values depend on the connection adapter:
++
+[horizontal]
+LogMiner:: The commit SCN of the transaction of the event, the transaction ID, and the sequence of the event in the transaction (`txSeq`).
+With the buffered adapter, the sequence counts the events of the transaction that the connector captures, so a change of the tables that the connector captures, or of the `log.mining.lob.enabled` property, can change the `sequence` of an event that the connector sends again after a restart.
+OpenLogReplicator:: The SCN and the index that OpenLogReplicator gives the change, and the transaction ID.
+XStream:: The position of the LCR of the change.
++
+The `sequence` value of an event stays the same when the connector sends the event again after a restart.
+Do not use it to order the events: on Oracle RAC, transactions of different redo threads can commit at the same SCN.
+Events that a snapshot reads have no `sequence`.
 
 `ts_ms`:: An optional field that, if present, contains the time (based on the system clock in the JVM that runs the Kafka Connect task) at which the connector processed the event.
 

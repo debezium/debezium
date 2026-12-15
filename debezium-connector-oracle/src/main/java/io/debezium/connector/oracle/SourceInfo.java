@@ -60,8 +60,41 @@ public class SourceInfo extends BaseSourceInfo {
     private long ssn;
     private String redoSql;
 
+    private final OracleConnectorConfig.ConnectorAdapter adapter;
+
     protected SourceInfo(OracleConnectorConfig connectorConfig) {
         super(connectorConfig);
+        this.adapter = connectorConfig.getConnectorAdapter();
+    }
+
+    /**
+     * Returns the position of the event, which each streaming adapter builds from the values that it uses to skip the
+     * events that it already sent when it resumes after a restart, so that an event read again gets the same sequence:
+     * <ul>
+     * <li>LogMiner: the commit SCN of the transaction of the event, the transaction id, and the sequence of the event in the
+     * transaction, {@code txSeq}. The offset SCN is left out: it is the low watermark that mining resumes from, and it can
+     * differ when the same event is read again.</li>
+     * <li>OpenLogReplicator: the SCN and the index that OpenLogReplicator gives the change, and the transaction id, which
+     * the skip after a restart also compares.</li>
+     * <li>XStream: the position of the LCR of the change.</li>
+     * </ul>
+     */
+    @Override
+    protected String sequence() {
+        switch (adapter) {
+            case XSTREAM:
+                return lcrPosition == null ? null : sequenceOf(lcrPosition);
+            case OLR:
+                if (scn == null || scn.isNull() || scnIndex == null || transactionId == null) {
+                    return null;
+                }
+                return sequenceOf(scn, scnIndex, transactionId);
+            default:
+                if (eventCommitScn == null || eventCommitScn.isNull() || transactionId == null || transactionSequence == null) {
+                    return null;
+                }
+                return sequenceOf(eventCommitScn, transactionId, transactionSequence);
+        }
     }
 
     public Scn getScn() {
