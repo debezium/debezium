@@ -173,6 +173,20 @@ public final class SourceInfo extends BaseSourceInfo {
         return jsonSerialization.getDocumentValue(eventResumeToken);
     }
 
+    /**
+     * Returns the position of the change stream event: the {@code _data} value of its resume token. A change stream with
+     * the same options gives an event the same resume token each time it reads it, and gives different tokens to
+     * different events, also to the events of one transaction, which share the cluster time, {@code lsid} and
+     * {@code txnNumber}. Snapshot reads and positions without an event, such as heartbeats, have no sequence.
+     */
+    @Override
+    protected String sequence() {
+        if (eventResumeToken == null || !eventResumeToken.isString("_data")) {
+            return null;
+        }
+        return sequenceOf(eventResumeToken.getString("_data").getValue());
+    }
+
     public BsonTimestamp lastTimestamp() {
         return position != null ? position.getTimestamp() : null;
     }
