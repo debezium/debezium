@@ -80,6 +80,8 @@ public class SourceInfoSequenceTest {
         assertThat(schemaChangeSource.getString(AbstractSourceInfo.SEQUENCE_KEY)).isNull();
         assertThat(schemaChangeSource.getString(AbstractSourceInfo.SERVER_NAME_KEY)).isEqualTo("server");
         assertThat(schemaChangeSource.getString(AbstractSourceInfo.DATABASE_NAME_KEY)).isEqualTo("db");
+        // A field without a value doesn't take its default in the copy
+        assertThat(schemaChangeSource.getString(AbstractSourceInfo.SNAPSHOT_KEY)).isNull();
         assertThat(source.getString(AbstractSourceInfo.SEQUENCE_KEY)).isEqualTo(SEQUENCE);
     }
 

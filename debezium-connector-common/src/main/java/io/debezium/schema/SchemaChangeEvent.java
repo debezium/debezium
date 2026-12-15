@@ -97,7 +97,8 @@ public class SchemaChangeEvent {
         final Struct copy = new Struct(source.schema());
         for (Field field : source.schema().fields()) {
             if (!field.equals(sequence)) {
-                copy.put(field, source.get(field));
+                // Without the default, so that a field without a value, such as snapshot, still has none
+                copy.put(field, source.getWithoutDefault(field.name()));
             }
         }
         return copy;
