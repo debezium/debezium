@@ -221,7 +221,7 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
 
         sendAdHocSnapshotSignalWithAdditionalConditionsWithSurrogateKey(Map.of(tableDataCollectionId(), "no_such_column = 1"), "", tableDataCollectionId());
 
-        Awaitility.await().atMost(waitTimeForRecords() * 5L, TimeUnit.SECONDS)
+        Awaitility.await().atMost(getWaitDurationInSeconds())
                 .until(() -> logInterceptor.containsMessage("Failed to read maximum key for table"));
 
         // streaming must continue after the failing table was skipped
@@ -261,7 +261,7 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
 
         sendAdHocSnapshotSignalWithAdditionalConditionsWithSurrogateKey(Map.of(tableDataCollectionId(), "no_such_column = 1"), "", tableDataCollectionId());
 
-        assertThat(engineStoppedWithError.await(waitTimeForRecords() * 5L, TimeUnit.SECONDS))
+        assertThat(engineStoppedWithError.await(getWaitDurationInSeconds().toSeconds(), TimeUnit.SECONDS))
                 .describedAs("Connector should fail when an incremental snapshot chunk cannot be read")
                 .isTrue();
         assertConnectorNotRunning();
@@ -286,7 +286,7 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
         // the signalled table does not exist, so its schema cannot be resolved
         sendAdHocSnapshotSignal("invalid1");
 
-        assertThat(engineStoppedWithError.await(waitTimeForRecords() * 5L, TimeUnit.SECONDS))
+        assertThat(engineStoppedWithError.await(getWaitDurationInSeconds().toSeconds(), TimeUnit.SECONDS))
                 .describedAs("Connector should fail when a signalled table does not exist")
                 .isTrue();
         assertConnectorNotRunning();
@@ -323,7 +323,20 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
                 new Object[]{ "1", "execute-snapshot", signalData },
                 new String[]{ String.class.getName(), String.class.getName(), String.class.getName() });
 
-        assertThat(engineStoppedWithError.await(waitTimeForRecords() * 5L, TimeUnit.SECONDS))
+        // JMX notification won't trigger the actual snapshot for read-only sources; we need to insert records to bump
+        // the CDC along, until the snapshot has started
+        try (JdbcConnection connection = databaseConnection()) {
+            connection.setAutoCommit(true);
+            for (int i = 0; engineStoppedWithError.getCount() != 0 && i < ROW_COUNT * 10; i++) {
+                connection.execute(String.format("INSERT INTO %s (%s, aa) VALUES (%s, %s)",
+                        tableName(),
+                        connection.quoteIdentifier(pkFieldName()),
+                        i + ROW_COUNT + 1,
+                        i + ROW_COUNT));
+            }
+        }
+
+        assertThat(engineStoppedWithError.await(getWaitDurationInSeconds().toSeconds(), TimeUnit.SECONDS))
                 .describedAs("Connector should fail when an incremental snapshot chunk cannot be read, even when the signal arrived over an external channel")
                 .isTrue();
         assertConnectorNotRunning();
