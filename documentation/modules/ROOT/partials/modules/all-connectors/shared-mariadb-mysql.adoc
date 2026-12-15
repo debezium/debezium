@@ -1608,6 +1608,11 @@ The source metadata provides the following information:
 `row`::: Row within the event.
 `thread`::: ID of the {connector-name} thread that created the event (non-snapshot only).
 `query`::: SQL command that performed the operation on the source table.
+`sequence`::: The xref:configuration/eos.adoc#event-positions[position of the event], as a stringified JSON array of three values.
+For an event of a transaction that has a GTID, the values are the GTID, the number of the event among the binary log events of the transaction, and the row within the event.
+They stay the same after a failover to another server, but they do not order the events of different transactions.
+For an event without a GTID, the values are the binary log name, the binary log position, and the row within the event, which order the events of one server, but change after a failover to another server.
+Events that a snapshot reads have no `sequence`.
 +
 include::{snippetsdir}/frag-{context}-props-snippets.adoc[leveloffset=+1,tags=create-event-values-table-source-entry]
 end::create-events[]

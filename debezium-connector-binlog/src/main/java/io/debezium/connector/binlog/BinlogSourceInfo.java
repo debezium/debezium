@@ -97,6 +97,9 @@ public class BinlogSourceInfo extends BaseSourceInfo {
     public static final String QUERY_KEY = "query";
 
     private String currentGtid;
+    private String transactionGtid;
+    private boolean gtidStarted;
+    private long eventInTransaction;
     private String currentBinlogFilename;
     private long currentBinlogPosition = 0L;
     private int currentRowNumber = 0;
@@ -216,6 +219,28 @@ public class BinlogSourceInfo extends BaseSourceInfo {
      */
     public void startGtid(String gtid) {
         this.currentGtid = gtid;
+        this.transactionGtid = gtid;
+        this.gtidStarted = true;
+        this.eventInTransaction = 0;
+    }
+
+    /**
+     * Records that the connector processed the current binlog event: the next event is the next one of the transaction
+     * of the current GTID, and has no row number until the connector reads its rows. Once the transaction or the
+     * statement of the current GTID completes, the following events have no GTID until the next GTID event, such as
+     * the anonymous transactions of a server that is changing its GTID mode.
+     *
+     * @param inTransaction whether the connector is in the middle of a transaction after the event
+     */
+    public void completeEvent(boolean inTransaction) {
+        ++eventInTransaction;
+        currentRowNumber = 0;
+        if (gtidStarted) {
+            gtidStarted = false;
+        }
+        else if (!inTransaction) {
+            transactionGtid = null;
+        }
     }
 
     /**
@@ -328,6 +353,23 @@ public class BinlogSourceInfo extends BaseSourceInfo {
      */
     public int getCurrentRowNumber() {
         return currentRowNumber;
+    }
+
+    /**
+     * Returns the position of the event. For an event of a GTID transaction, it is the GTID, the number of the event in
+     * the transaction, and the number of the row in the event, which stay the same after a failover to another server.
+     * Without a GTID, it is the binlog file name, the position of the event in the file, and the number of the row,
+     * which order the events of one server.
+     */
+    @Override
+    protected String sequence() {
+        if (transactionGtid != null) {
+            return sequenceOf(transactionGtid, eventInTransaction, currentRowNumber);
+        }
+        if (currentBinlogFilename == null) {
+            return null;
+        }
+        return sequenceOf(currentBinlogFilename, currentBinlogPosition, currentRowNumber);
     }
 
     @Override
