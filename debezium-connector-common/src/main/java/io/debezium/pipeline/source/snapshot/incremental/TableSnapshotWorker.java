@@ -31,7 +31,6 @@ import io.debezium.relational.TableId;
 import io.debezium.relational.TableSchema;
 import io.debezium.spi.schema.DataCollectionId;
 import io.debezium.util.ColumnUtils;
-import io.debezium.util.RetryExecutor;
 
 /**
  * Per-table state holder and chunk reader for parallel incremental snapshots.
@@ -57,7 +56,6 @@ public class TableSnapshotWorker<P extends Partition, T extends DataCollectionId
     private final RelationalDatabaseSchema databaseSchema;
     private final ChunkQueryBuilder<T> chunkQueryBuilder;
     private final Map<Struct, Object[]> windowBuffer;
-    private final RetryExecutor retryPolicy;
 
     private Table currentTable;
     private List<Column> keyColumns;
@@ -69,14 +67,12 @@ public class TableSnapshotWorker<P extends Partition, T extends DataCollectionId
                                RelationalDatabaseConnectorConfig connectorConfig,
                                RelationalDatabaseSchema databaseSchema,
                                ChunkQueryBuilder<T> chunkQueryBuilder,
-                               Map<Struct, Object[]> windowBuffer,
-                               RetryExecutor retryPolicy) {
+                               Map<Struct, Object[]> windowBuffer) {
         this.context = context;
         this.connectorConfig = connectorConfig;
         this.databaseSchema = databaseSchema;
         this.chunkQueryBuilder = chunkQueryBuilder;
         this.windowBuffer = windowBuffer;
-        this.retryPolicy = retryPolicy;
     }
 
     /**
@@ -133,9 +129,8 @@ public class TableSnapshotWorker<P extends Partition, T extends DataCollectionId
 
         final boolean hasData;
         try {
-            hasData = retryPolicy.executeWithRetry(
-                    () -> executeChunkQuery(selectStatement, conn),
-                    "read chunk for table " + tableId);
+            hasData = AbstractIncrementalSnapshotChangeEventSource.retryOnSqlException(connectorConfig, "Reading a chunk of table " + tableId,
+                    () -> executeChunkQuery(selectStatement, conn));
         }
         catch (SQLException e) {
             return giveUpUnlessConnectionLost(conn, "Failed to read a chunk of table '{}' after retries, skipping its incremental snapshot", tableId, e);
@@ -193,15 +188,15 @@ public class TableSnapshotWorker<P extends Partition, T extends DataCollectionId
     }
 
     private Object[] readMaximumKey(JdbcConnection conn) throws SQLException {
-        return retryPolicy.executeWithRetry(
+        return AbstractIncrementalSnapshotChangeEventSource.retryOnSqlException(connectorConfig,
+                "Reading the maximum key of table " + context.currentDataCollectionId().getId(),
                 () -> conn.queryAndMap(
                         chunkQueryBuilder.buildMaxPrimaryKeyQuery(context, currentTable,
                                 context.currentDataCollectionId().getAdditionalCondition()),
                         rs -> rs.next()
                                 ? keyOf(conn.rowToArray(currentTable, rs,
                                         ColumnUtils.toArray(rs, currentTable)))
-                                : null),
-                "read maximum key for table " + context.currentDataCollectionId().getId());
+                                : null));
     }
 
     private boolean giveUp(TableScanCompletionStatus status, String message, TableId tableId, Throwable t) {

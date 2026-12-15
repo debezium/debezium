@@ -35,8 +35,10 @@ import org.slf4j.LoggerFactory;
 
 import io.debezium.DebeziumException;
 import io.debezium.annotation.NotThreadSafe;
+import io.debezium.config.CommonConnectorConfig;
 import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.ValueWrapper;
+import io.debezium.function.ThrowingSupplier;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.pipeline.EventDispatcher;
 import io.debezium.pipeline.notification.IncrementalSnapshotNotificationService.TableScanCompletionStatus;
@@ -63,7 +65,7 @@ import io.debezium.schema.SchemaChangeEvent;
 import io.debezium.spi.schema.DataCollectionId;
 import io.debezium.util.Clock;
 import io.debezium.util.ColumnUtils;
-import io.debezium.util.RetryExecutor;
+import io.debezium.util.RetryingSupplier;
 import io.debezium.util.Strings;
 import io.debezium.util.Threads;
 import io.debezium.util.Threads.Timer;
@@ -95,7 +97,6 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
     protected ChunkQueryBuilder<T> chunkQueryBuilder;
     protected final Map<Struct, Object[]> window = new LinkedHashMap<>();
     protected final NotificationService<P, ? extends OffsetContext> notificationService;
-    protected final RetryExecutor retryPolicy;
     private final IncrementalSnapshotReadStrategy<P, T> readStrategy;
 
     public AbstractIncrementalSnapshotChangeEventSource(RelationalDatabaseConnectorConfig config,
@@ -115,12 +116,6 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         this.progressListener = progressListener;
         this.dataListener = dataChangeEventListener;
         this.notificationService = notificationService;
-        this.retryPolicy = new RetryExecutor(
-                config.getIncrementalSnapshotRetryMaxAttempts(),
-                config.getIncrementalSnapshotRetryInitialDelayMs(),
-                config.getIncrementalSnapshotRetryMaxDelayMs(),
-                config.getIncrementalSnapshotRetryBackoffMultiplier(),
-                clock);
         this.readStrategy = createReadStrategy(config);
     }
 
@@ -141,7 +136,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                 threads, this::createSnapshotConnection,
                 config.getLogicalName(),
                 config.getIncrementalSnapshotPoolReleaseDelayMs(),
-                retryPolicy);
+                config);
         LOGGER.info("Incremental snapshot multi-threading enabled with {} threads", threads);
         return new ParallelIncrementalSnapshotReadStrategy<>(coordinator, createWorkerFactory(), watermarkWindow(),
                 this::sendEventForDataCollection, this::dataCollectionCompleted, progressListener, notificationService);
@@ -394,7 +389,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                     currentTable = chunkQueryBuilder.prepareTable(context, refreshTableSchema(currentTable));
                     Object[] maximumKey;
                     try {
-                        maximumKey = retryPolicy.executeWithRetry(
+                        maximumKey = retryOnSqlException(connectorConfig, "Reading the maximum key of table " + currentTableId,
                                 () -> {
                                     try {
                                         return jdbcConnection.queryAndMap(
@@ -413,8 +408,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                                         rollbackQuietly();
                                         throw e;
                                     }
-                                },
-                                "read maximum key for table " + currentTableId);
+                                });
                         context.maximumKey(maximumKey);
                     }
                     catch (SQLException e) {
@@ -747,8 +741,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                     connectorConfig,
                     databaseSchema,
                     chunkQueryBuilder,
-                    buffer,
-                    retryPolicy);
+                    buffer);
         };
     }
 
@@ -1126,6 +1119,22 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         return fieldValue instanceof ValueWrapper<?> ? ((ValueWrapper<Object>) fieldValue).getWrappedValue() : fieldValue;
     }
 
+    /**
+     * Runs an incremental snapshot query, retrying it on a JDBC error as configured by the
+     * {@code incremental.snapshot.retry.*} properties.
+     */
+    static <V> V retryOnSqlException(CommonConnectorConfig config, String name, ThrowingSupplier<V, SQLException> query) throws SQLException {
+        return RetryingSupplier.<V, SQLException> builder()
+                .name(name)
+                .retries(config.getIncrementalSnapshotRetryMaxRetries())
+                .delayStrategy(config.getIncrementalSnapshotRetryDelayStrategy())
+                .retriableExceptions(SQLException.class)
+                .walkCauseChain(false)
+                .doGet(query)
+                .build()
+                .getWrapped(cause -> new SQLException("Interrupted", cause));
+    }
+
     protected void setContext(IncrementalSnapshotContext<T> context) {
         this.context = context;
     }
@@ -1138,15 +1147,14 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         LOGGER.trace("Pre read chunk - checking database connection");
 
         try {
-            retryPolicy.executeWithRetry(
+            retryOnSqlException(connectorConfig, "Validating the connection before reading a chunk",
                     () -> {
                         if (!jdbcConnection.isValid()) {
                             LOGGER.debug("Database connection not valid, reconnecting...");
                             jdbcConnection.connect();
                         }
                         return null;
-                    },
-                    "preReadChunk connection validation");
+                    });
         }
         catch (SQLException e) {
             throw new DebeziumException("Database error while checking jdbcConnection in preReadChunk after retries", e);

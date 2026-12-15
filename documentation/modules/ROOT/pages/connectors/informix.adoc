@@ -2895,10 +2895,10 @@ Increasing the chunk size provides greater efficiency, because the snapshot runs
 However, larger chunk sizes also require more memory to buffer the snapshot data.
 Adjust the chunk size to a value that provides the best performance in your environment.
 
-|[[informix-property-incremental-snapshot-retry-max-attempts]]<<informix-property-incremental-snapshot-retry-max-attempts, `+incremental.snapshot.retry.max.attempts+`>>
-|`5`
-|Maximum number of attempts, the first one included, at an incremental snapshot query that fails with a JDBC error.
-Set to `1` to disable the retries, or to `-1` to retry indefinitely.
+|[[informix-property-incremental-snapshot-retry-max-retries]]<<informix-property-incremental-snapshot-retry-max-retries, `+incremental.snapshot.retry.max.retries+`>>
+|`4`
+|Maximum number of times that an incremental snapshot query that fails with a JDBC error is retried.
+Set to `0` to disable the retries, or to `-1` to retry indefinitely.
 
 |[[informix-property-incremental-snapshot-retry-initial-delay-ms]]<<informix-property-incremental-snapshot-retry-initial-delay-ms, `+incremental.snapshot.retry.initial.delay.ms+`>>
 |`1000`
@@ -2908,12 +2908,13 @@ Subsequent delays grow by `incremental.snapshot.retry.backoff.multiplier`, cappe
 |[[informix-property-incremental-snapshot-retry-max-delay-ms]]<<informix-property-incremental-snapshot-retry-max-delay-ms, `+incremental.snapshot.retry.max.delay.ms+`>>
 |`60000` (1 minute)
 |Maximum wait in milliseconds between retries.
+Must be greater than `incremental.snapshot.retry.initial.delay.ms`.
 Bounds the exponential backoff that grows from `incremental.snapshot.retry.initial.delay.ms` by `incremental.snapshot.retry.backoff.multiplier`.
 
 |[[informix-property-incremental-snapshot-retry-backoff-multiplier]]<<informix-property-incremental-snapshot-retry-backoff-multiplier, `+incremental.snapshot.retry.backoff.multiplier+`>>
 |`2.0`
 |Multiplier applied to the previous delay on each retry.
-Must be greater than `1.0` for the delay to grow exponentially.
+Must be greater than `1.0`.
 
 |[[informix-property-incremental-snapshot-watermarking-strategy]]<<informix-property-incremental-snapshot-watermarking-strategy, `+incremental.snapshot.watermarking.strategy+`>>
 |`insert_insert`

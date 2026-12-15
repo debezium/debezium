@@ -20,12 +20,11 @@ import org.apache.kafka.connect.data.Struct;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.config.CommonConnectorConfig;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.pipeline.spi.Partition;
 import io.debezium.relational.TableId;
-import io.debezium.util.Clock;
-import io.debezium.util.RetryExecutor;
 
 public class ParallelIncrementalSnapshotCoordinatorTest {
 
@@ -34,9 +33,8 @@ public class ParallelIncrementalSnapshotCoordinatorTest {
     private static final TableId TABLE_C = new TableId(null, "s1", "c");
 
     private final SignalBasedIncrementalSnapshotContext<TableId> snapshotContext = new SignalBasedIncrementalSnapshotContext<>();
-    private final RetryExecutor retryPolicy = new RetryExecutor(1, 1L, 1L, 1.0, Clock.SYSTEM);
     private final ParallelIncrementalSnapshotCoordinator<Partition, TableId> coordinator = new ParallelIncrementalSnapshotCoordinator<>(
-            2, () -> mock(JdbcConnection.class), "test", 0L, retryPolicy);
+            2, () -> mock(JdbcConnection.class), "test", 0L, mock(CommonConnectorConfig.class));
 
     @AfterEach
     public void shutdown() {
@@ -51,7 +49,7 @@ public class ParallelIncrementalSnapshotCoordinatorTest {
     }
 
     private TableSnapshotWorker<Partition, TableId> worker(DataCollection<TableId> dataCollection, Map<Struct, Object[]> buffer) {
-        return new TableSnapshotWorker<>(new TableSnapshotContext<>(dataCollection, snapshotContext), null, null, null, buffer, retryPolicy);
+        return new TableSnapshotWorker<>(new TableSnapshotContext<>(dataCollection, snapshotContext), null, null, null, buffer);
     }
 
     private static Struct key(int id) {

@@ -64,6 +64,7 @@ import io.debezium.service.spi.InstanceResolver;
 import io.debezium.service.spi.ServiceRegistry;
 import io.debezium.spi.schema.DataCollectionId;
 import io.debezium.spi.topic.TopicNamingStrategy;
+import io.debezium.util.DelayStrategy;
 import io.debezium.util.Strings;
 
 /**
@@ -652,7 +653,7 @@ public abstract class CommonConnectorConfig {
     public static final long DEFAULT_MAX_QUEUE_SIZE_IN_BYTES = 0; // In case we don't want to pass max.queue.size.in.bytes;
     public static final String NOTIFICATION_CONFIGURATION_FIELD_PREFIX_STRING = "notification.";
     public static final long DEFAULT_CONNECTION_VALIDATION_TIMEOUT_MS = 60000L; // 60 seconds default timeout
-    public static final int DEFAULT_INCREMENTAL_SNAPSHOT_RETRY_MAX_ATTEMPTS = 5;
+    public static final int DEFAULT_INCREMENTAL_SNAPSHOT_RETRY_MAX_RETRIES = 4;
     public static final long DEFAULT_INCREMENTAL_SNAPSHOT_RETRY_INITIAL_DELAY_MS = 1000L;
     public static final long DEFAULT_INCREMENTAL_SNAPSHOT_RETRY_MAX_DELAY_MS = 60_000L;
     public static final double DEFAULT_INCREMENTAL_SNAPSHOT_RETRY_BACKOFF_MULTIPLIER = 2.0;
@@ -801,15 +802,15 @@ public abstract class CommonConnectorConfig {
             .withDefault(1024)
             .withValidation(Field::isNonNegativeInteger);
 
-    public static final Field INCREMENTAL_SNAPSHOT_RETRY_MAX_ATTEMPTS = Field.create("incremental.snapshot.retry.max.attempts")
-            .withDisplayName("Incremental snapshot retry max attempts")
+    public static final Field INCREMENTAL_SNAPSHOT_RETRY_MAX_RETRIES = Field.create("incremental.snapshot.retry.max.retries")
+            .withDisplayName("Incremental snapshot max retries")
             .withType(Type.INT)
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
-            .withDescription("Maximum number of attempts, the first one included, at an incremental snapshot query that fails with a JDBC error. "
-                    + "1 disables the retries, -1 means unlimited.")
-            .withDefault(DEFAULT_INCREMENTAL_SNAPSHOT_RETRY_MAX_ATTEMPTS)
-            .withValidation(Field::isInteger, CommonConnectorConfig::validateIncrementalSnapshotRetryMaxAttempts);
+            .withDescription("Maximum number of times an incremental snapshot query that fails with a JDBC error is retried. "
+                    + "0 disables the retries, -1 means unlimited.")
+            .withDefault(DEFAULT_INCREMENTAL_SNAPSHOT_RETRY_MAX_RETRIES)
+            .withValidation(Field::isInteger, CommonConnectorConfig::validateIncrementalSnapshotRetryMaxRetries);
 
     public static final Field INCREMENTAL_SNAPSHOT_RETRY_INITIAL_DELAY_MS = Field.create("incremental.snapshot.retry.initial.delay.ms")
             .withDisplayName("Incremental snapshot retry initial delay (ms)")
@@ -825,18 +826,18 @@ public abstract class CommonConnectorConfig {
             .withType(Type.LONG)
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
-            .withDescription("Upper bound on the exponential backoff delay between retries.")
+            .withDescription("Upper bound on the exponential backoff delay between retries. Must be greater than the initial delay.")
             .withDefault(DEFAULT_INCREMENTAL_SNAPSHOT_RETRY_MAX_DELAY_MS)
-            .withValidation(Field::isPositiveLong);
+            .withValidation(Field::isPositiveLong, CommonConnectorConfig::validateIncrementalSnapshotRetryMaxDelay);
 
     public static final Field INCREMENTAL_SNAPSHOT_RETRY_BACKOFF_MULTIPLIER = Field.create("incremental.snapshot.retry.backoff.multiplier")
             .withDisplayName("Incremental snapshot retry backoff multiplier")
             .withType(Type.DOUBLE)
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
-            .withDescription("Multiplier applied to the previous delay on each retry. Use a value greater than 1.0 for the delay to grow exponentially.")
+            .withDescription("Multiplier applied to the previous delay on each retry. Must be greater than 1.0.")
             .withDefault(DEFAULT_INCREMENTAL_SNAPSHOT_RETRY_BACKOFF_MULTIPLIER)
-            .withValidation(Field::isPositiveDouble);
+            .withValidation(Field::isPositiveDouble, CommonConnectorConfig::validateIncrementalSnapshotRetryBackoffMultiplier);
 
     public static final Field INCREMENTAL_SNAPSHOT_POOL_RELEASE_DELAY_MS = Field.create("incremental.snapshot.pool.release.delay.ms")
             .withDisplayName("Incremental snapshot pool release delay (ms)")
@@ -1638,7 +1639,7 @@ public abstract class CommonConnectorConfig {
                     EVENT_CONVERTING_FAILURE_HANDLING_MODE)
             .group(Field.Group.CONNECTOR_ADVANCED, PROVIDE_TRANSACTION_METADATA, CUSTOM_CONVERTERS, CUSTOM_POST_PROCESSORS,
                     INCREMENTAL_SNAPSHOT_CHUNK_SIZE, INCREMENTAL_SNAPSHOT_ALLOW_SCHEMA_CHANGES,
-                    INCREMENTAL_SNAPSHOT_RETRY_MAX_ATTEMPTS, INCREMENTAL_SNAPSHOT_RETRY_INITIAL_DELAY_MS, INCREMENTAL_SNAPSHOT_RETRY_MAX_DELAY_MS,
+                    INCREMENTAL_SNAPSHOT_RETRY_MAX_RETRIES, INCREMENTAL_SNAPSHOT_RETRY_INITIAL_DELAY_MS, INCREMENTAL_SNAPSHOT_RETRY_MAX_DELAY_MS,
                     INCREMENTAL_SNAPSHOT_RETRY_BACKOFF_MULTIPLIER, INCREMENTAL_SNAPSHOT_POOL_RELEASE_DELAY_MS,
                     SIGNAL_DATA_COLLECTION, SIGNAL_DATA_COLLECTION_VALIDATION_ENABLED, SIGNAL_ENABLED_CHANNELS, NOTIFICATION_ENABLED_CHANNELS,
                     SinkNotificationChannel.NOTIFICATION_TOPIC, HttpNotificationChannel.NOTIFICATION_URL, HttpNotificationChannel.NOTIFICATION_TIMEOUT_MS,
@@ -1677,7 +1678,7 @@ public abstract class CommonConnectorConfig {
     private final int snapshotFetchSize;
     private final int incrementalSnapshotChunkSize;
     private final boolean incrementalSnapshotAllowSchemaChanges;
-    private final int incrementalSnapshotRetryMaxAttempts;
+    private final int incrementalSnapshotRetryMaxRetries;
     private final long incrementalSnapshotRetryInitialDelayMs;
     private final long incrementalSnapshotRetryMaxDelayMs;
     private final double incrementalSnapshotRetryBackoffMultiplier;
@@ -1750,7 +1751,7 @@ public abstract class CommonConnectorConfig {
         this.queryFetchSize = config.getInteger(QUERY_FETCH_SIZE);
         this.incrementalSnapshotChunkSize = config.getInteger(INCREMENTAL_SNAPSHOT_CHUNK_SIZE);
         this.incrementalSnapshotAllowSchemaChanges = config.getBoolean(INCREMENTAL_SNAPSHOT_ALLOW_SCHEMA_CHANGES);
-        this.incrementalSnapshotRetryMaxAttempts = config.getInteger(INCREMENTAL_SNAPSHOT_RETRY_MAX_ATTEMPTS);
+        this.incrementalSnapshotRetryMaxRetries = config.getInteger(INCREMENTAL_SNAPSHOT_RETRY_MAX_RETRIES);
         this.incrementalSnapshotRetryInitialDelayMs = config.getLong(INCREMENTAL_SNAPSHOT_RETRY_INITIAL_DELAY_MS);
         this.incrementalSnapshotRetryMaxDelayMs = config.getLong(INCREMENTAL_SNAPSHOT_RETRY_MAX_DELAY_MS);
         this.incrementalSnapshotRetryBackoffMultiplier = config.getDouble(INCREMENTAL_SNAPSHOT_RETRY_BACKOFF_MULTIPLIER);
@@ -1969,20 +1970,16 @@ public abstract class CommonConnectorConfig {
         return incrementalSnapshotChunkSize;
     }
 
-    public int getIncrementalSnapshotRetryMaxAttempts() {
-        return incrementalSnapshotRetryMaxAttempts;
+    public int getIncrementalSnapshotRetryMaxRetries() {
+        return incrementalSnapshotRetryMaxRetries;
     }
 
-    public long getIncrementalSnapshotRetryInitialDelayMs() {
-        return incrementalSnapshotRetryInitialDelayMs;
-    }
-
-    public long getIncrementalSnapshotRetryMaxDelayMs() {
-        return incrementalSnapshotRetryMaxDelayMs;
-    }
-
-    public double getIncrementalSnapshotRetryBackoffMultiplier() {
-        return incrementalSnapshotRetryBackoffMultiplier;
+    /**
+     * A new exponential backoff for the retries of one incremental snapshot query; the strategy is stateful.
+     */
+    public DelayStrategy getIncrementalSnapshotRetryDelayStrategy() {
+        return DelayStrategy.exponential(Duration.ofMillis(incrementalSnapshotRetryInitialDelayMs),
+                Duration.ofMillis(incrementalSnapshotRetryMaxDelayMs), incrementalSnapshotRetryBackoffMultiplier);
     }
 
     public long getIncrementalSnapshotPoolReleaseDelayMs() {
@@ -2258,10 +2255,28 @@ public abstract class CommonConnectorConfig {
         return config.validateAndRecord(fields, problems);
     }
 
-    private static int validateIncrementalSnapshotRetryMaxAttempts(Configuration config, Field field, ValidationOutput problems) {
-        final int maxAttempts = config.getInteger(field);
-        if (maxAttempts == 0 || maxAttempts < -1) {
-            problems.accept(field, maxAttempts, "Must be a positive number of attempts, or -1 for unlimited attempts");
+    private static int validateIncrementalSnapshotRetryMaxRetries(Configuration config, Field field, ValidationOutput problems) {
+        final int maxRetries = config.getInteger(field);
+        if (maxRetries < -1) {
+            problems.accept(field, maxRetries, "Must be zero or a positive number of retries, or -1 for unlimited retries");
+            return 1;
+        }
+        return 0;
+    }
+
+    private static int validateIncrementalSnapshotRetryMaxDelay(Configuration config, Field field, ValidationOutput problems) {
+        final long maxDelay = config.getLong(field);
+        if (maxDelay <= config.getLong(INCREMENTAL_SNAPSHOT_RETRY_INITIAL_DELAY_MS)) {
+            problems.accept(field, maxDelay, "Must be greater than '" + INCREMENTAL_SNAPSHOT_RETRY_INITIAL_DELAY_MS.name() + "'");
+            return 1;
+        }
+        return 0;
+    }
+
+    private static int validateIncrementalSnapshotRetryBackoffMultiplier(Configuration config, Field field, ValidationOutput problems) {
+        final double multiplier = config.getDouble(field);
+        if (multiplier <= 1.0) {
+            problems.accept(field, multiplier, "Must be greater than 1.0");
             return 1;
         }
         return 0;

@@ -30,11 +30,10 @@ import io.debezium.jdbc.JdbcConnection;
 import io.debezium.pipeline.notification.IncrementalSnapshotNotificationService.TableScanCompletionStatus;
 import io.debezium.pipeline.spi.Partition;
 import io.debezium.relational.Column;
+import io.debezium.relational.RelationalDatabaseConnectorConfig;
 import io.debezium.relational.RelationalDatabaseSchema;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
-import io.debezium.util.Clock;
-import io.debezium.util.RetryExecutor;
 
 public class TableSnapshotWorkerTest {
 
@@ -66,8 +65,7 @@ public class TableSnapshotWorkerTest {
         connection = mock(JdbcConnection.class);
 
         context.maximumKey(new Object[]{ 100 });
-        worker = new TableSnapshotWorker<>(context, null, databaseSchema, chunkQueryBuilder, buffer,
-                new RetryExecutor(1, 1L, 1L, 1.0, Clock.SYSTEM));
+        worker = new TableSnapshotWorker<>(context, mock(RelationalDatabaseConnectorConfig.class), databaseSchema, chunkQueryBuilder, buffer);
     }
 
     @Test

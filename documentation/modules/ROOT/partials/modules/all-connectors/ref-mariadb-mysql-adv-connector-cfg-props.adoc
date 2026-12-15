@@ -418,14 +418,14 @@ Adjust the chunk size to a value that provides the best performance in your envi
 
 
 
-[id="{context}-property-incremental-snapshot-retry-max-attempts"]
-xref:{context}-property-incremental-snapshot-retry-max-attempts[`incremental.snapshot.retry.max.attempts`]::
+[id="{context}-property-incremental-snapshot-retry-max-retries"]
+xref:{context}-property-incremental-snapshot-retry-max-retries[`incremental.snapshot.retry.max.retries`]::
 
-Default value::: `5`
+Default value::: `4`
 
 Description:::
-Maximum number of attempts, the first one included, at an incremental snapshot query that fails with a JDBC error.
-Set to `1` to disable the retries, or to `-1` to retry indefinitely.
+Maximum number of times that an incremental snapshot query that fails with a JDBC error is retried.
+Set to `0` to disable the retries, or to `-1` to retry indefinitely.
 
 
 
@@ -447,6 +447,7 @@ Default value::: `60000` (1 minute)
 
 Description:::
 Maximum wait in milliseconds between retries.
+Must be greater than `incremental.snapshot.retry.initial.delay.ms`.
 Bounds the exponential backoff that grows from `incremental.snapshot.retry.initial.delay.ms` by `incremental.snapshot.retry.backoff.multiplier`.
 
 
@@ -458,7 +459,7 @@ Default value::: `2.0`
 
 Description:::
 Multiplier applied to the previous delay on each retry.
-Must be greater than `1.0` for the delay to grow exponentially.
+Must be greater than `1.0`.
 
 
 

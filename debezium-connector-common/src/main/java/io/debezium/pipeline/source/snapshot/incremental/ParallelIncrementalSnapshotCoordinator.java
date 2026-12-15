@@ -25,9 +25,9 @@ import org.apache.kafka.connect.data.Struct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.config.CommonConnectorConfig;
 import io.debezium.pipeline.spi.Partition;
 import io.debezium.spi.schema.DataCollectionId;
-import io.debezium.util.RetryExecutor;
 import io.debezium.util.Threads;
 
 /**
@@ -64,12 +64,12 @@ public class ParallelIncrementalSnapshotCoordinator<P extends Partition, T exten
                                                   SnapshotConnectionPool.ConnectionFactory connectionFactory,
                                                   String connectorName,
                                                   long releaseDelayMs,
-                                                  RetryExecutor retryPolicy) {
+                                                  CommonConnectorConfig connectorConfig) {
         if (threadCount < 1) {
             throw new IllegalArgumentException("Thread count must be at least 1, got: " + threadCount);
         }
         this.threadCount = threadCount;
-        this.connectionPool = new SnapshotConnectionPool(threadCount, connectionFactory, this::isIdle, connectorName, releaseDelayMs, retryPolicy);
+        this.connectionPool = new SnapshotConnectionPool(threadCount, connectionFactory, this::isIdle, connectorName, releaseDelayMs, connectorConfig);
         this.executor = Threads.newFixedThreadPool(
                 ParallelIncrementalSnapshotCoordinator.class, connectorName, "snapshot-worker", threadCount);
 

@@ -22,9 +22,8 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.config.CommonConnectorConfig;
 import io.debezium.jdbc.JdbcConnection;
-import io.debezium.util.Clock;
-import io.debezium.util.RetryExecutor;
 
 public class SnapshotConnectionPoolTest {
 
@@ -41,7 +40,7 @@ public class SnapshotConnectionPoolTest {
 
     private SnapshotConnectionPool pool(int size, long releaseDelayMs) {
         pool = new SnapshotConnectionPool(size, this::createConnection, idle::get, "test", releaseDelayMs,
-                new RetryExecutor(1, 1L, 1L, 1.0, Clock.SYSTEM));
+                mock(CommonConnectorConfig.class));
         return pool;
     }
 
@@ -170,7 +169,7 @@ public class SnapshotConnectionPoolTest {
                 throw new SQLException("second connection refused");
             }
             return createConnection();
-        }, idle::get, "test", 0, new RetryExecutor(1, 1L, 1L, 1.0, Clock.SYSTEM));
+        }, idle::get, "test", 0, mock(CommonConnectorConfig.class));
 
         assertThatThrownBy(pool::open).isInstanceOf(SQLException.class);
 
