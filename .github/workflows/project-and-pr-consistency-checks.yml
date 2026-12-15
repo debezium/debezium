@@ -1,0 +1,269 @@
+name: Project and PR Consistency Checks
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run even outside the debezium/debezium repository (for testing)"
+        type: boolean
+        default: false
+
+env:
+  # Space-separated list of debezium org repositories to skip (without the org prefix).
+  IGNORED_REPOS: >-
+    debezium-design-documents
+  # How far back to look for unlinked PRs (any value accepted by `date -d`, e.g. "30 days", "2 weeks").
+  PR_MAX_AGE: "30 days"
+  # GitHub Project checked by the project-consistency job (requires a token with the `read:project` scope).
+  PROJECT_ORG: debezium
+  PROJECT_NUMBER: "5"
+  # Names of the project fields and of the Status values the rules refer to.
+  PROJECT_STATUS_FIELD: "Status"
+  PROJECT_ITERATION_FIELD: "Iteration"
+  # Space-separated list of Status values for which an iteration is mandatory.
+  PROJECT_DONE_STATUSES: "Done Released"
+  # Status value in which items with an open pull request are allowed to have no iteration.
+  PROJECT_BACKLOG_STATUS: "Backlog"
+  # Items with an open pull request are only checked if created within this period
+  # (any value accepted by `date -d`, e.g. "2 weeks", "60 days").
+  PROJECT_OPEN_PR_MAX_AGE: "2 weeks"
+  # Maximum number of items listed per rule in the notification.
+  PROJECT_MAX_REPORTED_ITEMS: "50"
+
+jobs:
+  check-unlinked-prs:
+    name: "Find open PRs not linked to a GitHub issue"
+    runs-on: ubuntu-latest
+    if: github.repository == 'debezium/debezium' || inputs.force == true
+
+    steps:
+      - name: Find PRs without a linked issue
+        id: find-prs
+        run: |
+          CUTOFF=$(date -u -d "${PR_MAX_AGE} ago" '+%Y-%m-%dT%H:%M:%SZ')
+          echo "Reporting PRs created after: ${CUTOFF}"
+
+          PR_LIST=""
+
+          # Build ignored repos array from the IGNORED_REPOS env var (space-separated names)
+          IGNORED_REPOS_ARRAY=()
+          for repo in $IGNORED_REPOS; do
+            IGNORED_REPOS_ARRAY+=("debezium/${repo}")
+          done
+          echo "Ignoring repositories: ${IGNORED_REPOS_ARRAY[*]:-none}"
+
+          is_ignored() {
+            local repo="$1"
+            for ignored in "${IGNORED_REPOS_ARRAY[@]:-}"; do
+              [ "$repo" = "$ignored" ] && return 0
+            done
+            return 1
+          }
+
+          # Fetch all non-archived public repositories of the debezium organization
+          REPOS=$(gh api --paginate "orgs/debezium/repos?type=public" \
+            --jq '.[] | select(.archived == false) | .full_name')
+
+          for REPO in $REPOS; do
+            if is_ignored "$REPO"; then
+              echo "Skipping ignored repository: $REPO"
+              continue
+            fi
+            echo "Checking repository: $REPO"
+
+            # List open PRs where GitHub has not wired up a closing issue reference.
+            # closingIssuesReferences is what the GUI "Development" section reflects:
+            # it is only populated when the body uses a closing keyword (Fixes / Closes /
+            # Resolves) before the issue reference.
+            REPO_LIST=$(gh pr list \
+              --repo "$REPO" \
+              --state open \
+              --limit 500 \
+              --json number,title,url,createdAt,closingIssuesReferences \
+              --jq '.[] | select(.createdAt >= "'"${CUTOFF}"'") | select(.title | test("^\\[(docs|ci|jenkins-jobs|release)\\]"; "i") | not) | select((.closingIssuesReferences | length) == 0) | "- [\(.number)](\(.url)): \(.title)"' \
+              2>&1) || { echo "  Warning: failed to fetch PRs for ${REPO}: ${REPO_LIST}"; continue; }
+
+            if [ -z "$REPO_LIST" ]; then
+              continue
+            fi
+
+            echo "  Found unlinked PR(s) in ${REPO}"
+            PR_LIST="${PR_LIST}$(printf '\n**%s**\n%s\n' "${REPO}" "${REPO_LIST}")"
+          done
+
+          if [ -n "$PR_LIST" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "pr_list<<EOF"
+              echo "$PR_LIST"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "All open PRs across the debezium org have a properly linked issue."
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.DEBEZIUM_GH_TOKEN }}
+
+      - name: Send Zulip notification
+        if: steps.find-prs.outputs.found == 'true'
+        uses: zulip/github-actions-zulip/send-message@v2
+        with:
+          api-key: ${{ secrets.ZULIP_TOKEN }}
+          email: ${{ secrets.ZULIP_TOKEN_EMAIL_ADDRESS }}
+          organization-url: "https://debezium.zulipchat.com"
+          to: dev
+          type: "stream"
+          topic: alerts
+          content: |
+            🔗 **Open PRs Without a Linked GitHub Issue**
+
+            The following open pull requests have no issue linked in the GitHub "Development" section. Please update the PR body to use a closing keyword (`Fixes`, `Closes`, or `Resolves`) followed by the issue reference, e.g. `Fixes debezium/dbz#NNN`.
+
+            ${{ steps.find-prs.outputs.pr_list }}
+
+            **Workflow Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  check-project-items:
+    name: "Check GitHub Project items for consistency"
+    runs-on: ubuntu-latest
+    if: github.repository == 'debezium/debezium' || inputs.force == true
+
+    steps:
+      - name: Find project items violating the project rules
+        id: find-items
+        run: |
+          cat > query.graphql <<'EOF'
+          query($org: String!, $number: Int!, $statusField: String!, $iterationField: String!, $endCursor: String) {
+            organization(login: $org) {
+              projectV2(number: $number) {
+                items(first: 100, after: $endCursor) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    status: fieldValueByName(name: $statusField) {
+                      ... on ProjectV2ItemFieldSingleSelectValue { name }
+                    }
+                    iteration: fieldValueByName(name: $iterationField) {
+                      ... on ProjectV2ItemFieldIterationValue { title }
+                    }
+                    content {
+                      __typename
+                      ... on DraftIssue { title }
+                      ... on Issue {
+                        number
+                        title
+                        url
+                        createdAt
+                        repository { nameWithOwner }
+                        closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
+                          nodes { number state }
+                        }
+                      }
+                      ... on PullRequest {
+                        number
+                        title
+                        url
+                        state
+                        createdAt
+                        repository { nameWithOwner }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          EOF
+
+          # Emits one JSON object per violation. An item is reported by at most one rule:
+          #  - done-without-iteration: status is one of PROJECT_DONE_STATUSES and no iteration is set
+          #  - open-pr-without-iteration: item is (or is closed by) an open PR, is not in the
+          #    PROJECT_BACKLOG_STATUS status, has no iteration set and was created after
+          #    OPEN_PR_CUTOFF (derived from PROJECT_OPEN_PR_MAX_AGE)
+          cat > violations.jq <<'EOF'
+          .data.organization.projectV2.items.nodes[]
+          | (.status.name // "") as $status
+          | (.iteration.title // "") as $iteration
+          | (.content // {}) as $content
+          | ([($content.closedByPullRequestsReferences.nodes // [])[] | select(.state == "OPEN")] | length) as $linkedOpenPrs
+          | (($content.__typename == "PullRequest" and $content.state == "OPEN") or $linkedOpenPrs > 0) as $hasOpenPr
+          | (if $content.url
+             then "[\($content.repository.nameWithOwner)#\($content.number)](\($content.url)): \($content.title)"
+             else "Draft item: \($content.title // "unknown")" end) + " (status: \(if $status == "" then "none" else $status end))" as $item
+          | (env.PROJECT_DONE_STATUSES | split(" ")) as $doneStatuses
+          | if (($doneStatuses | index($status)) != null) and $iteration == "" then
+              {rule: "done-without-iteration", item: $item}
+            elif $hasOpenPr and $status != env.PROJECT_BACKLOG_STATUS and $iteration == "" and ($content.createdAt // "") >= env.OPEN_PR_CUTOFF then
+              {rule: "open-pr-without-iteration", item: $item}
+            else
+              empty
+            end
+          EOF
+
+          export OPEN_PR_CUTOFF=$(date -u -d "${PROJECT_OPEN_PR_MAX_AGE} ago" '+%Y-%m-%dT%H:%M:%SZ')
+          echo "Checking items with an open pull request created after: ${OPEN_PR_CUTOFF}"
+
+          gh api graphql --paginate \
+            -F query=@query.graphql \
+            -f org="${PROJECT_ORG}" \
+            -F number="${PROJECT_NUMBER}" \
+            -f statusField="${PROJECT_STATUS_FIELD}" \
+            -f iterationField="${PROJECT_ITERATION_FIELD}" \
+            --jq "$(cat violations.jq)" > violations.jsonl
+
+          REPORT=""
+
+          # Appends a report section for the given rule, limited to PROJECT_MAX_REPORTED_ITEMS items.
+          add_section() {
+            local rule="$1"
+            local title="$2"
+            local list count
+            list=$(jq -r --arg rule "$rule" 'select(.rule == $rule) | "- " + .item' violations.jsonl)
+            if [ -z "$list" ]; then
+              return 0
+            fi
+            count=$(printf '%s\n' "$list" | wc -l)
+            echo "${title}: ${count} item(s)"
+            REPORT="${REPORT}$(printf '\n**%s** (%s)\n%s\n' "$title" "$count" "$(printf '%s\n' "$list" | head -n "${PROJECT_MAX_REPORTED_ITEMS}")")"
+            if [ "$count" -gt "${PROJECT_MAX_REPORTED_ITEMS}" ]; then
+              REPORT="${REPORT}$(printf '\n- ... and %s more\n' "$((count - PROJECT_MAX_REPORTED_ITEMS))")"
+            fi
+          }
+
+          add_section "done-without-iteration" "Items in ${PROJECT_DONE_STATUSES// / or } without an iteration"
+          add_section "open-pr-without-iteration" "Items created in the last ${PROJECT_OPEN_PR_MAX_AGE} with an open pull request, not in ${PROJECT_BACKLOG_STATUS} and without an iteration"
+
+          if [ -n "$REPORT" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "report<<PROJECT_REPORT_EOF"
+              echo "$REPORT"
+              echo "PROJECT_REPORT_EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "All project items satisfy the project rules."
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.DEBEZIUM_GH_TOKEN }}
+
+      - name: Send Zulip notification
+        if: steps.find-items.outputs.found == 'true'
+        uses: zulip/github-actions-zulip/send-message@v2
+        with:
+          api-key: ${{ secrets.ZULIP_TOKEN }}
+          email: ${{ secrets.ZULIP_TOKEN_EMAIL_ADDRESS }}
+          organization-url: "https://debezium.zulipchat.com"
+          to: dev
+          type: "stream"
+          topic: alerts
+          content: |
+            📋 **GitHub Project Items Violating Project Rules**
+
+            The following items of https://github.com/orgs/${{ env.PROJECT_ORG }}/projects/${{ env.PROJECT_NUMBER }} need to be fixed. Please set the missing iteration (or, for items with an open pull request, move them to the ${{ env.PROJECT_BACKLOG_STATUS }} status).
+
+            ${{ steps.find-items.outputs.report }}
+
+            **Workflow Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
