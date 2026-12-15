@@ -19,7 +19,8 @@ import org.testcontainers.utility.MountableFile;
  * An Oracle test container, by default based on the official Oracle Database Free image, with the
  * {@code debezium} user in the pluggable database and the {@code c##dbzuser} LogMiner user.
  *
- * The image can be overridden with the {@code oracle.image} system property. Images other than
+ * The image can be overridden with the {@code oracle.image} system property, or {@code oracle.source.image}
+ * when the container is used as an end to end source, which requires the full Oracle Database Free image. Images other than
  * Oracle Database Free, such as {@code quay.io/rh_integration/dbz-oracle}, are expected to use the
  * {@code ORCLCDB} and {@code ORCLPDB1} databases and to already provide the test users.
  *
@@ -31,6 +32,10 @@ public class JdbcOracleContainer extends OracleContainer {
 
     public static final String DEFAULT_IMAGE_NAME = "container-registry.oracle.com/database/free:latest-lite";
     public static final String IMAGE_NAME_PROPERTY = "oracle.image";
+
+    // The lite image lacks the XDB library, which the Oracle source connector needs for DBMS_METADATA.GET_DDL
+    public static final String DEFAULT_SOURCE_IMAGE_NAME = "container-registry.oracle.com/database/free:latest";
+    public static final String SOURCE_IMAGE_NAME_PROPERTY = "oracle.source.image";
 
     public static final String USERNAME = "debezium";
     public static final String PASSWORD = "dbz";
@@ -46,19 +51,27 @@ public class JdbcOracleContainer extends OracleContainer {
     private static final String STARTUP_SCRIPT_PATH = "/opt/oracle/scripts/startup/01-init.sql";
     private static final Duration STARTUP_TIMEOUT = Duration.ofMinutes(10);
 
+    private final boolean freeEdition;
+
     /**
      * Creates a new Oracle container.
      *
      * @param archiveLogEnabled whether an Oracle Database Free container should run in archive log mode
      */
     public JdbcOracleContainer(boolean archiveLogEnabled) {
-        super(DockerImageName.parse(getImageName()).asCompatibleSubstituteFor("gvenzl/oracle-xe"));
+        this(archiveLogEnabled, archiveLogEnabled ? getSourceImageName() : getImageName());
+    }
+
+    private JdbcOracleContainer(boolean archiveLogEnabled, String imageName) {
+        super(DockerImageName.parse(imageName).asCompatibleSubstituteFor("gvenzl/oracle-xe"));
+
+        this.freeEdition = imageName.contains(FREE_IMAGE_MARKER);
 
         withUsername(USERNAME);
         withPassword(PASSWORD);
         withDatabaseName(getPdbName());
 
-        if (isFreeEdition()) {
+        if (freeEdition) {
             withEnv("ORACLE_PWD", SYS_PASSWORD);
             withCopyFileToContainer(MountableFile.forClasspathResource(INIT_SCRIPT), STARTUP_SCRIPT_PATH);
             // Startup script errors do not fail the container start, so log them to aid diagnosis
@@ -73,19 +86,23 @@ public class JdbcOracleContainer extends OracleContainer {
         }
     }
 
+    public static String getSourceImageName() {
+        return System.getProperty(SOURCE_IMAGE_NAME_PROPERTY, DEFAULT_SOURCE_IMAGE_NAME);
+    }
+
     public static String getImageName() {
         return System.getProperty(IMAGE_NAME_PROPERTY, DEFAULT_IMAGE_NAME);
     }
 
-    public static boolean isFreeEdition() {
-        return getImageName().contains(FREE_IMAGE_MARKER);
+    public boolean isFreeEdition() {
+        return freeEdition;
     }
 
-    public static String getCdbName() {
-        return isFreeEdition() ? FREE_CDB_NAME : DBZ_ORACLE_CDB_NAME;
+    public String getCdbName() {
+        return freeEdition ? FREE_CDB_NAME : DBZ_ORACLE_CDB_NAME;
     }
 
-    public static String getPdbName() {
-        return isFreeEdition() ? FREE_PDB_NAME : DBZ_ORACLE_PDB_NAME;
+    public String getPdbName() {
+        return freeEdition ? FREE_PDB_NAME : DBZ_ORACLE_PDB_NAME;
     }
 }
