@@ -136,7 +136,7 @@ On restart with an existing offset, streaming resumes from the stored cursor.
 |The snapshot backfills all existing rows, then the connector stops.
 Useful for one-time data migration.
 CockroachDB does not allow the `updated`, `diff`, or `mvcc_timestamp` options together with `initial_scan='only'`.
-In this mode, the connector ignores xref:cockroachdb-property-include-updated[`cockroachdb.changefeed.include.updated`] and xref:cockroachdb-property-include-diff[`cockroachdb.changefeed.include.diff`], and logs a warning.
+In this mode, the connector ignores xref:cockroachdb-property-include-updated[`cockroachdb.changefeed.include.updated`], xref:cockroachdb-property-include-diff[`cockroachdb.changefeed.include.diff`], and xref:cockroachdb-property-include-mvcc-timestamp[`cockroachdb.changefeed.include.mvcc.timestamp`], and logs a warning.
 After the snapshot completes, the connector does not repeat it when it restarts.
 If every captured table is empty, no event records the completed snapshot, so the connector repeats the empty scan after a restart unless heartbeats are enabled (xref:cockroachdb-property-heartbeat-interval[`heartbeat.interval.ms`]).
 If the connector stops before it has read the whole scan, it runs the scan again after it restarts, so some rows can be emitted more than once.
@@ -203,7 +203,7 @@ The specified prefix must include a trailing dot (`.`).
 `enriched_properties`:: Optional. The connector reads the base enriched fields (`op`, `ts_ns`, `after`, and `before` when `diff` is set), so it does not require any enriched property to consume the feed. 
 The default value,  `source` ensures that intermediate topics include origin and commit-time metadata.
 `format='json'`:: Required. The connector consumes JSON-encoded changefeed messages.
-`diff`, `updated`:: Set these to match the connector configuration so that before-images and update markers are available.
+`diff`, `updated`, `mvcc_timestamp`:: Set these to match the connector configuration so that before-images, update markers, and MVCC commit timestamps are available.
 `resolved`:: Required for the connector to advance its stored offset.
 The connector stores the resolved timestamp that all of its changefeeds have reached.
 If one of the changefeeds emits no resolved timestamps, the stored offset does not advance, and the connector logs a warning that includes the ID of the changefeed job.
@@ -679,8 +679,11 @@ Before CockroachDB emits a resolved timestamp, it emits every change that was co
 The field is `null` until the connector has received a resolved timestamp for every captured table after it starts.
 If an intermediate Kafka topic has more than one partition, the connector can read a resolved timestamp from one partition before it reads an earlier change from another partition.
 As a result, an event that the connector emits later can have a commit time that is earlier than the resolved timestamp.
-* The Hybrid Logical Clock (HLC) timestamp. 
+* The Hybrid Logical Clock (HLC) timestamp (`ts_hlc`).
 HLC is the internal timestamp format for CockroachDB.
+When the changefeed provides a commit timestamp for the row, {prodname} populates the `ts_hlc` field with that value.
+Events that an incremental snapshot produces do not include a `ts_hlc` value.
+To report the time at which each row was written, including for initial scan events, set xref:cockroachdb-property-include-mvcc-timestamp[`cockroachdb.changefeed.include.mvcc.timestamp`] to `true`.
 
 |4
 |`op`
@@ -1489,6 +1492,20 @@ For more information, see xref:cockroachdb-snapshots[Snapshots].
 |Specifies whether to include before and after diff information in changefeed events.
 When enabled, UPDATE events include the previous row state in the `before` field.
 
+|[[cockroachdb-property-include-mvcc-timestamp]]<<cockroachdb-property-include-mvcc-timestamp, `+cockroachdb.changefeed.include.mvcc.timestamp+`>>
+|`false`
+|Specifies whether to create the changefeed with the CockroachDB `mvcc_timestamp` option.
+Set this property to `true` to populate the `source.ts_hlc` field with the Multi-Version Concurrency Control (MVCC) commit timestamp for each row in all change events, including initial scan events.
+The value of xref:cockroachdb-property-enriched-properties[`cockroachdb.changefeed.enriched.properties`] must include `source`, which is the default.
+Otherwise, change events do not include the timestamp, and the `source.ts_hlc` field is empty.
+If xref:cockroachdb-property-snapshot-mode[`snapshot.mode`] is set to `initial_only`, the connector ignores this property and logs a warning.
+CockroachDB does not allow the `mvcc_timestamp` option in a changefeed that uses `initial_scan='only'`.
+If you set this property to `false` and xref:cockroachdb-property-include-updated[`cockroachdb.changefeed.include.updated`] is enabled, the `source.ts_hlc` field reports the commit timestamp that the `updated` option provides.
+For initial scan events, that timestamp is the start time of the changefeed, which is the same for every row in the scan.
+
+If this property is set to `true` and the connector xref:cockroachdb-reusing-an-existing-changefeed[reuses an existing changefeed] that does not use the `mvcc_timestamp` option, the connector fails to start.
+To resolve the error, cancel that changefeed job and restart the connector so that it creates a changefeed with `mvcc_timestamp`, or set this property to `false`.
+
 |[[cockroachdb-property-enriched-properties]]<<cockroachdb-property-enriched-properties, `+cockroachdb.changefeed.enriched.properties+`>>
 |`source`
 |Comma-separated list of enriched envelope properties, passed through verbatim to the CockroachDB `CREATE CHANGEFEED` statement.
@@ -1504,7 +1521,7 @@ The value must include `source` in the following cases, and the connector does n
 
 * The connector uses a sinkless changefeed.
 A sinkless changefeed delivers the events of all tables in one stream, and the connector reads the table of each event from the `source` block.
-* xref:cockroachdb-property-include-updated[`cockroachdb.changefeed.include.updated`] or `cockroachdb.changefeed.include.mvcc.timestamp` is enabled.
+* xref:cockroachdb-property-include-updated[`cockroachdb.changefeed.include.updated`] or xref:cockroachdb-property-include-mvcc-timestamp[`cockroachdb.changefeed.include.mvcc.timestamp`] is enabled.
 The connector reads the timestamp that it emits from the `source` block.
 
 |[[cockroachdb-property-cursor]]<<cockroachdb-property-cursor, `+cockroachdb.changefeed.cursor+`>>
