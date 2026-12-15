@@ -168,6 +168,7 @@ public class MongoDataConverter {
     public Map<Object, BsonType> traverseArray(BsonArray array) {
         final Map<Object, BsonType> unifiedSchema = new LinkedHashMap<>();
         final List<Object> arrayElementList = new ArrayList<>();
+        Map<Object, BsonType> nestedArraySchema = Map.of();
 
         // Select strategy based on array encoding mode
         final var strategy = arrayEncoding == ArrayEncoding.ARRAY
@@ -179,7 +180,13 @@ public class MongoDataConverter {
 
             switch (value.getBsonType()) {
                 case ARRAY:
-                    unifiedSchema.put(traverseArray(value.asArray()), BsonType.ARRAY);
+                    final var nested = traverseArray(value.asArray());
+                    if (arrayEncoding == ArrayEncoding.ARRAY) {
+                        nestedArraySchema = unionFieldSchema(nestedArraySchema, nested);
+                    }
+                    else {
+                        unifiedSchema.put(nested, BsonType.ARRAY);
+                    }
                     break;
                 case DOCUMENT:
                     final Map<String, Map<Object, BsonType>> documentSchema = parseBsonDocument(value.asDocument());
@@ -189,6 +196,10 @@ public class MongoDataConverter {
                     arrayElementList.add(value);
                     break;
             }
+        }
+
+        if (!nestedArraySchema.isEmpty()) {
+            unifiedSchema.put(nestedArraySchema, BsonType.ARRAY);
         }
 
         // Finalize schema based on strategy
@@ -256,76 +267,50 @@ public class MongoDataConverter {
                               Map<String, Set<Schema>> fieldSchemas) {
 
         for (Entry<String, Map<Object, BsonType>> entry : subDocument.entrySet()) {
-            String field = entry.getKey();
-            Map<Object, BsonType> newValue = entry.getValue();
-            BsonType type = newValue.values().iterator().next();
-            Schema schema = getSchema(type);
-            Object value = newValue.keySet().iterator().next();
-
-            if (type == BsonType.NULL) {
-                baseDocument.putIfAbsent(field, new LinkedHashMap<>(newValue));
-                continue;
-            }
-
-            fieldSchemas.computeIfAbsent(field, k -> new LinkedHashSet<>()).add(schema);
-
-            if (isNestedMapObject(value) && type == BsonType.DOCUMENT) {
-                baseDocument.merge(field, new LinkedHashMap<>(newValue), this::unionFieldSchema);
-            }
-            else {
-                if (fieldSchemas.get(field).size() > 1) {
+            final String field = entry.getKey();
+            final var value = entry.getValue().entrySet().iterator().next();
+            final BsonType type = value.getValue();
+            if (type != BsonType.NULL) {
+                final Set<Schema> schemas = fieldSchemas.computeIfAbsent(field, k -> new LinkedHashSet<>());
+                schemas.add(getSchema(type));
+                if (schemas.size() > 1 && !(type == BsonType.DOCUMENT && isNestedMapObject(value.getKey()))) {
                     throw new DebeziumException("Array elements with different Bson types are not supported: " + fieldSchemas);
                 }
-                else {
-                    baseDocument.merge(field, new LinkedHashMap<>(newValue), this::unionFieldSchema);
-                }
             }
+            baseDocument.merge(field, entry.getValue(), (earlier, latest) -> unionFieldSchema(latest, earlier));
         }
-    }
-
-    private Map<Object, BsonType> unionFieldSchema(Map<Object, BsonType> existing, Map<Object, BsonType> incoming) {
-        Entry<Object, BsonType> existingEntry = existing.entrySet().iterator().next();
-        Entry<Object, BsonType> incomingEntry = incoming.entrySet().iterator().next();
-        if (existingEntry.getValue() != incomingEntry.getValue()) {
-            return incomingEntry.getValue() == BsonType.NULL ? existing : incoming;
-        }
-        Map<Object, BsonType> union = new LinkedHashMap<>();
-        union.put(unionValue(existingEntry.getKey(), incomingEntry.getKey(), incomingEntry.getValue()), incomingEntry.getValue());
-        return union;
     }
 
     @SuppressWarnings("unchecked")
-    private Object unionValue(Object existing, Object incoming, BsonType type) {
-        if (!(existing instanceof Map<?, ?> existingMap) || !(incoming instanceof Map<?, ?> incomingMap)) {
-            return incoming;
+    private Map<Object, BsonType> unionFieldSchema(Map<Object, BsonType> preferred, Map<Object, BsonType> fallback) {
+        if (preferred.isEmpty()) {
+            return fallback;
         }
-        if (type == BsonType.DOCUMENT) {
-            Map<String, Map<Object, BsonType>> union = new LinkedHashMap<>((Map<String, Map<Object, BsonType>>) existingMap);
-            mergeSchemas(union, (Map<String, Map<Object, BsonType>>) incomingMap, new LinkedHashMap<>());
-            return union;
+        if (fallback.isEmpty()) {
+            return preferred;
         }
-        if (type == BsonType.ARRAY) {
-            if (incomingMap.isEmpty()) {
-                return existingMap;
-            }
-            Map<Object, BsonType> union = new LinkedHashMap<>((Map<Object, BsonType>) existingMap);
-            for (Entry<Object, BsonType> element : ((Map<Object, BsonType>) incomingMap).entrySet()) {
-                Object sameKind = union.entrySet().stream()
-                        .filter(e -> e.getValue() == element.getValue() && e.getKey() instanceof Map && element.getKey() instanceof Map)
-                        .map(Entry::getKey)
-                        .findFirst()
-                        .orElse(null);
-                if (sameKind != null) {
-                    union.remove(sameKind);
-                    union.put(unionValue(sameKind, element.getKey(), element.getValue()), element.getValue());
-                }
-                else {
-                    union.put(element.getKey(), element.getValue());
-                }
-            }
-            return union;
+        final var primary = preferred.entrySet().iterator().next();
+        final var other = fallback.entrySet().iterator().next();
+        if (other.getValue() == BsonType.NULL) {
+            return preferred;
         }
-        return incoming;
+        if (primary.getValue() == BsonType.NULL || isEmptyNestedMapObject(primary.getKey())
+                || (primary.getValue() == BsonType.ARRAY && primary.getKey() instanceof List<?>)) {
+            return fallback;
+        }
+        if (primary.getValue() != other.getValue() || !(primary.getKey() instanceof Map<?, ?> primaryMap)
+                || !(other.getKey() instanceof Map<?, ?> otherMap)) {
+            return preferred;
+        }
+        if (primary.getValue() == BsonType.DOCUMENT) {
+            final Map<String, Map<Object, BsonType>> fields = new LinkedHashMap<>((Map<String, Map<Object, BsonType>>) primaryMap);
+            ((Map<String, Map<Object, BsonType>>) otherMap).forEach((field, value) -> fields.merge(field, value, this::unionFieldSchema));
+            return Map.of(fields, BsonType.DOCUMENT);
+        }
+        if (primary.getValue() == BsonType.ARRAY) {
+            return Map.of(unionFieldSchema((Map<Object, BsonType>) primaryMap, (Map<Object, BsonType>) otherMap), BsonType.ARRAY);
+        }
+        return preferred;
     }
 
     public void buildSchema(Map<String, Map<Object, BsonType>> map, SchemaBuilder builder) {
