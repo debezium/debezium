@@ -80,6 +80,37 @@ public class SourceInfoTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3277")
+    void sequenceHasTheCommitLsnTheCommandIdTheChangeLsnAndTheEventSerialNo() {
+        source.setSnapshot(SnapshotRecord.FALSE);
+        source.setCommitLsn(Lsn.valueOf("00000025:00000448:0005"));
+        source.setChangeLsn(Lsn.valueOf("00000025:00000448:0003"));
+        source.setCommandId(2);
+        source.setEventSerialNo(1L);
+
+        assertThat(source.struct().getString(SourceInfo.SEQUENCE_KEY))
+                .isEqualTo("[\"00000025:00000448:0005\",\"2\",\"00000025:00000448:0003\",\"1\"]");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    void sequenceHasNoCommandIdWhenTheConnectorDoesNotReadIt() {
+        source.setSnapshot(SnapshotRecord.FALSE);
+        source.setCommitLsn(Lsn.valueOf("00000025:00000448:0005"));
+        source.setChangeLsn(Lsn.valueOf("00000025:00000448:0003"));
+        source.setEventSerialNo(2L);
+
+        assertThat(source.struct().getString(SourceInfo.SEQUENCE_KEY))
+                .isEqualTo("[\"00000025:00000448:0005\",null,\"00000025:00000448:0003\",\"2\"]");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    void eventThatASnapshotReadsHasNoSequence() {
+        assertThat(source.struct().getString(SourceInfo.SEQUENCE_KEY)).isNull();
+    }
+
+    @Test
     void snapshotIsPresent() {
         assertThat(source.struct().getString(SourceInfo.SNAPSHOT_KEY)).isEqualTo("true");
     }
