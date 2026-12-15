@@ -6,9 +6,14 @@
 package io.debezium.connector;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Struct;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.debezium.config.CommonConnectorConfig;
 
@@ -31,6 +36,8 @@ public abstract class AbstractSourceInfo {
     public static final String TABLE_NAME_KEY = "table";
     public static final String COLLECTION_NAME_KEY = "collection";
     public static final String SEQUENCE_KEY = "sequence";
+
+    private static final ObjectMapper SEQUENCE_MAPPER = new ObjectMapper();
 
     private final CommonConnectorConfig config;
 
@@ -80,10 +87,21 @@ public abstract class AbstractSourceInfo {
     }
 
     /**
-     * Returns extra sequencing metadata about a change event formatted
-     * as a stringified JSON array. The metadata contained in a sequence must be
-     * ordered sequentially in order to be understood and compared.
-     *
+     * Returns the position of a change event in the source, formatted as a stringified JSON array.
+     * <p>
+     * The sequence identifies a streaming data change event within its source partition: the connector gives the event
+     * the same sequence when it sends the event again after a restart, and gives different sequences to events that a
+     * restart can separate. The records of one change, such as the delete and the create of a primary key change, can
+     * share a sequence, and their operation tells them apart. Where the source allows it, the sequence also orders the
+     * events of a partition: compared element by element, a later event never has a smaller sequence. Each connector
+     * documents the elements of its sequence and whether they order the events.
+     * <p>
+     * The elements are strings, but they compare by the type of the value that they hold: a decimal number compares as a
+     * number, so {@code "9"} is less than {@code "10"}, and a fixed-width hexadecimal value compares as a string.
+     * <p>
+     * The events that a snapshot reads, including an incremental snapshot, and the schema change events have no
+     * sequence, whatever this method returns for them.
+     * <p>
      * Note: if a source's sequence metadata contains any string values, those
      * strings must be correctly escaped before being included in the stringified
      * JSON array.
@@ -91,5 +109,25 @@ public abstract class AbstractSourceInfo {
     protected String sequence() {
         return null;
     };
+
+    /**
+     * Formats the elements of a sequence as a stringified JSON array of strings, see {@link #sequence()}.
+     *
+     * @param elements the elements, each of which becomes its string representation; a {@code null} element stays
+     *            {@code null}
+     * @return the sequence
+     */
+    protected static String sequenceOf(Object... elements) {
+        final List<String> values = new ArrayList<>(elements.length);
+        for (Object element : elements) {
+            values.add(element == null ? null : element.toString());
+        }
+        try {
+            return SEQUENCE_MAPPER.writeValueAsString(values);
+        }
+        catch (JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
 }

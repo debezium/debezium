@@ -11,9 +11,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Struct;
 
 import io.debezium.DebeziumException;
+import io.debezium.connector.AbstractSourceInfo;
 import io.debezium.pipeline.spi.OffsetContext;
 import io.debezium.pipeline.spi.Partition;
 import io.debezium.relational.Table;
@@ -50,7 +52,7 @@ public class SchemaChangeEvent {
                               SchemaChangeEventType type, boolean isFromSnapshot, Instant timestamp, TableId previousTableId) {
         this.partition = Objects.requireNonNull(partition, "partition must not be null");
         this.offset = Objects.requireNonNull(offset, "offset must not be null");
-        this.source = Objects.requireNonNull(source, "source must not be null");
+        this.source = withoutSequence(Objects.requireNonNull(source, "source must not be null"));
         // database is not mandatory for all databases (e.g. PostgreSQL)
         this.database = database;
         // schema is not mandatory for all databases
@@ -80,6 +82,25 @@ public class SchemaChangeEvent {
             case DATABASE:
                 break;
         }
+    }
+
+    /**
+     * Returns the source without its sequence. A schema change has no position of its own in the source, see
+     * {@link AbstractSourceInfo#sequence()}, and its source would otherwise hold the sequence of the data change event
+     * that the connector read last.
+     */
+    private static Struct withoutSequence(Struct source) {
+        final Field sequence = source.schema().field(AbstractSourceInfo.SEQUENCE_KEY);
+        if (sequence == null || source.get(sequence) == null) {
+            return source;
+        }
+        final Struct copy = new Struct(source.schema());
+        for (Field field : source.schema().fields()) {
+            if (!field.equals(sequence)) {
+                copy.put(field, source.get(field));
+            }
+        }
+        return copy;
     }
 
     public Map<String, ?> getPartition() {
