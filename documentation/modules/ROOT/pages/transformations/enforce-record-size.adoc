@@ -5,6 +5,7 @@
 [id="enforce-record-size"]
 = Enforce Record Size
 
+ifdef::community[]
 :toc:
 :toc-placement: macro
 :linkattrs:
@@ -12,10 +13,17 @@
 :source-highlighter: highlight.js
 
 toc::[]
+endif::community[]
 
 The `EnforceRecordSize` SMT estimates the serialized size of each record and applies a configured strategy if the record exceeds the maximum size.
 By default, the SMT truncates eligible string and bytes columns proportionally.
 Alternatively, the SMT can store the complete record externally and replace selected columns with claim-check markers.
+
+// Type: concept
+[id="how-the-enforce-record-size-smt-limits-record-size"]
+== How the enforce record size SMT limits record size
+
+The `EnforceRecordSize` SMT keeps serialized change event records within the maximum message size that downstream systems accept.
 
 Some downstream systems, such as Apache Kafka brokers or sink connectors, impose a maximum message size limit.
 When {prodname} captures a change event for a row that contains large string or bytes columns, the serialized record can exceed that limit, causing the connector to fail.
@@ -167,7 +175,7 @@ If you set `min.field.size=10000`, the SMT only truncates fields larger than 10 
 To make all string and bytes fields eligible for truncation, set `min.field.size=0`.
 
 // Type: concept
-// Title: Behavior of the {prodname} enforce record size transformation 
+// Title: Behavior of the {prodname} enforce record size transformation
 // ModuleID: enforce-record-size-smt-behavior-details
 [[enforce-record-size-behavior]]
 == Behavior details
