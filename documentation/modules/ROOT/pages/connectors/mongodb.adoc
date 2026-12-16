@@ -845,6 +845,15 @@ The offset that the connector records for an event contains the same token as `s
 In that case, the offset of the delete event still refers to a position before the event, and the offset of the tombstone contains the event's token.
 If the connector restarts from the offset of the delete event, it processes the event again, so that the tombstone is not lost.
 
+[NOTE]
+====
+A connector that starts without a stored offset and without a snapshot, for example with xref:mongodb-property-snapshot-mode[`snapshot.mode`] set to `no_data`, has no resume token until it emits its first record.
+If the first change that such a connector receives is a delete, and the connector stops after it emits the delete event but before it emits the tombstone, the stored offset contains no resume token.
+When the connector restarts, it reports that the offset is no longer available on the server and fails.
+If `snapshot.mode` is `when_needed`, the connector takes a new snapshot instead.
+To recover a failed connector, remove its stored offset and start it again.
+====
+
 Initial, blocking, and incremental snapshot read events have a null `source.resume_token`, because each read represents a document copied from a collection rather than a change stream event.
 The snapshot's starting resume position is not a token for an individual read event.
 Heartbeat and transaction metadata messages do not have this data event source field, and tombstone messages have a null value.
