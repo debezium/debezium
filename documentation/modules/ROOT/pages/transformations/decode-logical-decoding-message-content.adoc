@@ -15,14 +15,20 @@ ifdef::community[]
 
 toc::[]
 endif::community[]
+
 The `DecodeLogicalDecodingMessageContent` SMT converts the binary content of a PostgreSQL logical decoding message to a structured form.
 
+// Type: concept
+[id="how-the-decode-logical-decoding-message-content-smt-converts-message-content"]
+== How the `DecodeLogicalDecodingMessageContent` SMT converts message content
+
+The `DecodeLogicalDecodingMessageContent` SMT decodes the encoded binary `content` field of a PostgreSQL message event record and converts it to a more consumable format.
+
 When the {prodname} PostgreSQL connector captures logical decoding messages, it emits {link-prefix}:{link-postgresql-connector}#postgresql-message-events[_message_ event records] to Kafka.
-By default, the `content` field in these message records contain encoded binary data.
+By default, the `content` field in these message records contains encoded binary data.
 To facilitate processing of PostgreSQL event messages by other Kafka consumers, you can use the `DecodeLogicalDecodingMessageContent` SMT to decode the binary content of the original message, and convert it into a more consumable format.
 
-You also use the SMT in conjunction with other SMTs, such as the link:/documentation/reference/transformations/outbox-event-router[{prodname} Outbox Event Router].
-
+You can also use the SMT in conjunction with other SMTs, such as the {link-prefix}:{link-outbox-event-router}#outbox-event-router[{prodname} Outbox Event Router].
 
 // Type: concept
 // Title: Example: Basic configuration of the {prodname} `DecodeLogicalDecodingMessageContent` SMT
