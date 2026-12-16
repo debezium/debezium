@@ -9,14 +9,6 @@
 
 toc::[]
 
-ifdef::community[]
-[NOTE]
-====
-This project is currently in an incubating state.
-The exact semantics, configuration options, and so forth are subject to change, based on the feedback that we receive.
-====
-endif::community[]
-
 {prodname} Management Platform aims to simplify the deployment of {prodname} to various environments in a highly opinionated manner.
 To achieve this goal, the platform uses a data-centric view of {prodname} components.
 
