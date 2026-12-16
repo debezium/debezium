@@ -351,9 +351,7 @@ public class AbstractIncrementalSnapshotContext<T> implements IncrementalSnapsho
     }
 
     public void revertChunk() {
-        if (lastEventKeySent != null) {
-            chunkEndPosition = lastEventKeySent;
-        }
+        chunkEndPosition = lastEventKeySent;
         windowOpened = false;
     }
 
