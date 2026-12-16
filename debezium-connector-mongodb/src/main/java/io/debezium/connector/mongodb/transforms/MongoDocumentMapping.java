@@ -6,6 +6,7 @@
 package io.debezium.connector.mongodb.transforms;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -47,6 +48,7 @@ final class MongoDocumentMapping {
     private final Schema schema;
     private final JsonOutputMode jsonOutputMode;
     private final Set<String> jsonPaths;
+    private final List<MongoDocumentPath> fallbackPaths;
 
     MongoDocumentMapping(String namespace, String json) {
         this(namespace, json, JsonOutputMode.INPUT);
@@ -103,11 +105,14 @@ final class MongoDocumentMapping {
         });
         fields = List.copyOf(parsed);
         schema = builder.build();
-        // String fields with the JSON fallback can also need their incoming JSON representation.
         jsonPaths = fields.stream()
-                .filter(field -> (isJson(field) || field.stringJsonFallback()) && !field.path().isRoot())
+                .filter(field -> isJson(field) && !field.path().isRoot())
                 .map(field -> field.path().pointer())
                 .collect(Collectors.toUnmodifiableSet());
+        fallbackPaths = fields.stream()
+                .filter(field -> field.stringJsonFallback() && !field.path().isRoot())
+                .map(MappingField::path)
+                .toList();
     }
 
     Schema schema() {
@@ -136,7 +141,7 @@ final class MongoDocumentMapping {
                     }
                     else {
                         if (inputJson == null) {
-                            inputJson = MongoDocumentJson.extract(originalJson, jsonPaths);
+                            inputJson = MongoDocumentJson.extract(originalJson, inputJsonPaths(document));
                         }
                         value = inputJson.get(field.path().pointer());
                         if (value == null) {
@@ -155,6 +160,21 @@ final class MongoDocumentMapping {
             }
         }
         return result;
+    }
+
+    Set<String> inputJsonPaths(BsonDocument document) {
+        if (fallbackPaths.isEmpty()) {
+            return jsonPaths;
+        }
+        // A fallback path can select a scalar in one document and an array or document in the next.
+        final Set<String> paths = new HashSet<>(jsonPaths);
+        for (MongoDocumentPath path : fallbackPaths) {
+            final var value = path.read(document);
+            if (value != null && !value.isNull() && !MongoMappingType.isStringConvertible(value)) {
+                paths.add(path.pointer());
+            }
+        }
+        return paths;
     }
 
     private static boolean isJson(MappingField field) {

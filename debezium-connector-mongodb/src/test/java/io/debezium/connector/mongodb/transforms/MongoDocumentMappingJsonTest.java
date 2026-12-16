@@ -12,6 +12,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.connect.data.Schema;
@@ -49,6 +50,8 @@ class MongoDocumentMappingJsonTest {
              "json":{"path":"/v","type":"io.debezium.data.Json"}}
             """;
     private static final String SELECTED_STRING_MAPPING = "{\"selected\":{\"path\":\"/v\",\"type\":\"string\"}}";
+    private static final Set<BsonType> STRING_TYPES = EnumSet.of(BsonType.STRING, BsonType.OBJECT_ID, BsonType.INT32, BsonType.INT64,
+            BsonType.DOUBLE, BsonType.DECIMAL128, BsonType.BOOLEAN, BsonType.DATE_TIME);
 
     @ParameterizedTest
     @ValueSource(strings = {
@@ -236,7 +239,7 @@ class MongoDocumentMappingJsonTest {
                 if (selected.isNull()) {
                     assertThat(result.get("selected")).as(description).isNull();
                 }
-                else if (MongoMappingType.isStringConvertible(selected)) {
+                else if (STRING_TYPES.contains(selected.getBsonType())) {
                     final var unchanged = convert(new MongoDocumentMapping("shop.orders", SELECTED_STRING_MAPPING, outputMode), json);
                     assertThat(result.getString("selected")).as(description).isEqualTo(unchanged.getString("selected"));
                 }
@@ -255,7 +258,7 @@ class MongoDocumentMappingJsonTest {
         for (var entry : MongoBsonTypeTestData.values().entrySet()) {
             final var value = entry.getValue();
             final var json = new BsonDocument("v", value).toJson(CANONICAL);
-            if (value.isNull() || MongoMappingType.isStringConvertible(value)) {
+            if (value.isNull() || STRING_TYPES.contains(value.getBsonType())) {
                 assertThatCode(() -> convert(mapping, json)).as(entry.getKey()).doesNotThrowAnyException();
             }
             else {
@@ -265,6 +268,55 @@ class MongoDocumentMappingJsonTest {
                         .rootCause().hasMessageContaining("unsupported.source.type.handling.mode");
             }
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {
+            "\"abc\"|abc",
+            "{\"$oid\":\"507f1f77bcf86cd799439011\"}|507f1f77bcf86cd799439011",
+            "{\"$numberInt\":\"42\"}|42",
+            "{\"$numberLong\":\"4294967296\"}|4294967296",
+            "{\"$numberDouble\":\"1.25\"}|1.25",
+            "{\"$numberDecimal\":\"19.90\"}|19.90",
+            "true|true",
+            "{\"$date\":0}|1970-01-01T00:00:00Z"
+    }, delimiter = '|')
+    @FixFor("debezium/dbz#3019")
+    void shouldPreserveScalarStringConversions(String value, String expected) {
+        final var json = "{\"v\":" + value + "}";
+        for (JsonOutputMode output : JsonOutputMode.values()) {
+            for (UnsupportedSourceTypeHandlingMode mode : UnsupportedSourceTypeHandlingMode.values()) {
+                final var mapping = new MongoDocumentMapping("shop.orders", SELECTED_STRING_MAPPING, output, mode);
+                assertThat(convert(mapping, json).getString("selected")).as("%s / %s", output, mode).isEqualTo(expected);
+            }
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3019")
+    void shouldExtractOnlyRequiredInputJsonFragmentsPerDocument() {
+        final var mapping = new MongoDocumentMapping("shop.orders", """
+                {"document":{"path":"","type":"string"},
+                 "name":{"path":"/name","type":"string"},
+                 "name_json":{"path":"/name","type":"io.debezium.data.Json"},
+                 "text":{"path":"/text","type":"string"},
+                 "tags":{"path":"/tags","type":"string"},
+                 "wrapper":{"path":"/payload/$binary/base64","type":"string"},
+                 "missing":{"path":"/missing","type":"string"},
+                 "nil":{"path":"/nil","type":"string"}}
+                """, JsonOutputMode.INPUT, UnsupportedSourceTypeHandlingMode.JSON);
+        final var json = """
+                {"name":"red","text":"plain","tags":[ 1 ],"payload":{"$binary":{"base64":"AQID","subType":"00"}},"nil":null}
+                """;
+        assertThat(mapping.inputJsonPaths(BsonDocument.parse(json))).containsExactlyInAnyOrder("/name", "/tags");
+        final var result = convert(mapping, json);
+        assertThat(result.getString("name")).isEqualTo("red");
+        assertThat(result.getString("name_json")).isEqualTo("\"red\"");
+        assertThat(result.getString("tags")).isEqualTo("[ 1 ]");
+        assertThat(result.get("wrapper")).isNull();
+
+        final var next = BsonDocument.parse("{\"name\":\"blue\",\"text\":{},\"tags\":\"red\"}");
+        assertThat(mapping.inputJsonPaths(next)).containsExactlyInAnyOrder("/name", "/text");
     }
 
     @ParameterizedTest
@@ -312,7 +364,7 @@ class MongoDocumentMappingJsonTest {
                  "strict":{"path":"/v","type":"string","unsupported.source.type.handling.mode":"fail"},
                  "lenient":{"path":"/v","type":"string","unsupported.source.type.handling.mode":"json"}}
                 """;
-        final var array = "{\"v\":[\"red\"]}";
+        final var array = "{\"v\":[1]}";
         for (UnsupportedSourceTypeHandlingMode global : UnsupportedSourceTypeHandlingMode.values()) {
             final var mapping = new MongoDocumentMapping("shop.orders", definition, outputMode, global);
             // Supported values are the same whichever mode a field uses.
@@ -329,7 +381,7 @@ class MongoDocumentMappingJsonTest {
                  "json":{"path":"/v","type":"io.debezium.data.Json"}}
                 """, outputMode, UnsupportedSourceTypeHandlingMode.FAIL);
         final var result = convert(lenientOnly, array);
-        assertThat(result.getString("lenient")).isEqualTo("[\"red\"]");
+        assertThat(result.getString("lenient")).isEqualTo(outputMode == JsonOutputMode.INPUT ? "[1]" : "[{\"$numberInt\": \"1\"}]");
         assertThat(result.getString("lenient")).isEqualTo(result.getString("json"));
         final var strictOnly = new MongoDocumentMapping("shop.orders", """
                 {"strict":{"path":"/v","type":"string","unsupported.source.type.handling.mode":"fail"}}
