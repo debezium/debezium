@@ -1,0 +1,45 @@
+[NOTE]
+====
+Currently, the only supported environment is Kubernetes.
+====
+
+.Prerequisites
+
+* https://helm.sh/[Helm]
+* Kubernetes cluster with an ingress controller
+
+Installation is provided through a https://helm.sh/[Helm] chart.
+
+.Procedure
+
+1. Enter the following command to add the {prodname} charts repository:
++
+[source,bash]
+----
+helm repo add debezium https://charts.debezium.io
+helm repo update
+----
+
+2. Enter one of the following commands to install the latest stable version of the platform that you want:
++
+[source,bash]
+----
+helm install debezium-platform debezium/debezium-platform --set database.enabled=true --set domain.name=platform.debezium.io
+----
++
+Or, to use an OCI artifact to install the platform, enter the following command:
++
+[source,bash]
+----
+helm install debezium-platform --set database.enabled=true --set domain.name=platform.debezium.io oci://quay.io/debezium-charts/debezium-platform
+----
++
+The `domain.name` is the only required property; it is used as `host` in the `Ingress` definition.
++
+[NOTE]
+====
+In the preceding examples, the `database.enabled` property is used.
+This property helps to simplify deployment in testing environments by automatically deploying the PostgreSQL database that is required by the conductor service.
+When deploying in a production environment, do not enable automatic deployment of the PostgreSQL database.
+Instead, specify an existing database instance, by setting the `database.name`, `database.host`, and other properties required to connect to the database.
+====
