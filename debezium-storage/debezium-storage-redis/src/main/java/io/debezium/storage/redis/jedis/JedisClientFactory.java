@@ -3,7 +3,7 @@
  *
  * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
  */
-package io.debezium.storage.redis;
+package io.debezium.storage.redis.jedis;
 
 import java.io.File;
 import java.util.HashSet;
@@ -14,6 +14,11 @@ import javax.net.ssl.SSLParameters;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.storage.redis.RedisClient;
+import io.debezium.storage.redis.RedisClientConnectionException;
+import io.debezium.storage.redis.RedisClientFactory;
+import io.debezium.storage.redis.RedisClientLibrary;
+import io.debezium.storage.redis.RedisConnection;
 import io.debezium.util.Strings;
 
 import redis.clients.jedis.DefaultJedisClientConfig;

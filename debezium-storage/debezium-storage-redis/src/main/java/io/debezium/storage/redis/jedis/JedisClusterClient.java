@@ -3,7 +3,7 @@
  *
  * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
  */
-package io.debezium.storage.redis;
+package io.debezium.storage.redis.jedis;
 
 import java.util.AbstractMap.SimpleEntry;
 import java.util.ArrayList;
@@ -16,6 +16,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.debezium.DebeziumException;
+import io.debezium.storage.redis.RedisClient;
+import io.debezium.storage.redis.RedisClientConnectionException;
 
 import redis.clients.jedis.ClusterPipeline;
 import redis.clients.jedis.JedisCluster;

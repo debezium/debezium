@@ -1,1 +1,1 @@
-io.debezium.storage.redis.JedisClientFactory
+io.debezium.storage.redis.jedis.JedisClientFactory
