@@ -22,8 +22,7 @@ ifdef::product[]
 The following topics provide details:
 
 * xref:implementing-the-outbox-pattern-with-the-debezium-outbox-event-router-smt[]
-* xref:example-of-a-debezium-outbox-message[]
-* xref:outbox-table-structure-expected-by-debezium-outbox-event-router-smt[]
+* xref:example-of-a-debezium-outbox-message-and-expected-outbox-table-structure[]
 * xref:basic-debezium-outbox-event-router-smt-configuration[]
 * xref:options-for-applying-the-outbox-event-router-transformation-selectively[]
 * xref:outbox-event-router-using-avro-as-the-payload-format-in-debezium-outbox-messages[]
@@ -63,10 +62,10 @@ MongoDB users can run the {link-prefix}:{link-mongodb-outbox-event-router}#mongo
 ====
 
 // Type: concept
-// ModuleID: example-of-a-debezium-outbox-message
-// Title: Example of a {prodname} outbox message
+// ModuleID: example-of-a-debezium-outbox-message-and-expected-outbox-table-structure
+// Title: Example of a {prodname} outbox message and the outbox table structure that the SMT expects
 [[example-outbox-message]]
-== Example outbox message
+== Example outbox message and expected outbox table structure
 
 To understand how the {prodname} outbox event router SMT is configured, review the following example of a {prodname} outbox message:
 
@@ -125,7 +124,7 @@ This example of a {prodname} outbox message is based on the xref:outbox-event-ro
 // Title: Outbox table structure expected by {prodname} outbox event router SMT
 // ModuleID: outbox-table-structure-expected-by-debezium-outbox-event-router-smt
 [[basic-outbox-table]]
-== Basic outbox table
+=== Basic outbox table
 
 To apply the default outbox event router SMT configuration, your outbox table is assumed to have the following columns:
 
