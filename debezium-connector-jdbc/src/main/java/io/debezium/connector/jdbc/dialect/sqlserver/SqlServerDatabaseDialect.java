@@ -102,6 +102,7 @@ public class SqlServerDatabaseDialect extends GeneralDatabaseDialect {
         registerType(StructuredTimeType.INSTANCE);
         registerType(StructuredTimestampType.INSTANCE);
         registerType(StructuredZonedTimeType.INSTANCE);
+        registerType(ZonedTimestampType.INSTANCE);
         registerType(StructuredZonedTimestampType.INSTANCE);
         registerType(GeometryType.INSTANCE);
     }
