@@ -130,6 +130,18 @@ public class SignalBasedIncrementalSnapshotContextTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3324")
+    public void shouldReadTheFirstChunkAgainWhenItIsRevertedBeforeARowIsEmitted() {
+        final SignalBasedIncrementalSnapshotContext<TableId> context = new SignalBasedIncrementalSnapshotContext<>();
+        context.addDataCollectionNamesToSnapshot("signal-1", List.of("public.a"), List.of(), "");
+        context.nextChunkPosition(new Object[]{ 10 });
+
+        context.revertChunk();
+
+        assertThat(context.chunkEndPosititon()).isNull();
+    }
+
+    @Test
     public void shouldLoadOffsetsWrittenWithoutPerCollectionCorrelationId() {
         final Map<String, Object> offsets = Map.of(
                 "incremental_snapshot_collections",
