@@ -193,6 +193,7 @@ jbragg,Jordan Bragg
 jcechace,Jakub Cechacek
 jchipmunk,Andrey Pustovetov
 jehrenzweig-pi,Jesse Ehrenzweig
+Jenil-Makhansa,Jenil Makhansa
 JeremyVigny,Jeremy Vigny
 jerrinot,Jaromir Hamala
 JerryGao0805,Jerry Gao
