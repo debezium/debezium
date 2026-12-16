@@ -24,8 +24,7 @@ ifdef::product[]
 The following topics provide details:
 
 * xref:implementing-the-outbox-pattern-with-the-debezium-mongodb-outbox-event-router-smt[]
-* xref:example-of-a-debezium-mongodb-outbox-message[]
-* xref:outbox-collection-structure-expected-by-debezium-mongodb-outbox-event-router-smt[]
+* xref:example-of-a-debezium-mongodb-outbox-message-and-expected-outbox-collection-structure[]
 * xref:basic-debezium-mongodb-outbox-event-router-smt-configuration[]
 * xref:using-avro-as-the-payload-format-in-debezium-mongodb-outbox-messages[]
 * xref:emitting-additional-fields-in-debezium-mongodb-outbox-messages[]
@@ -64,10 +63,10 @@ For future update, to enable updating existing data and inserting outbox event i
 For more information about the outbox pattern, see link:https://debezium.io/blog/2019/02/19/reliable-microservices-data-exchange-with-the-outbox-pattern/[Reliable Microservices Data Exchange With the Outbox Pattern].
 
 // Type: concept
-// ModuleID: example-of-a-debezium-mongodb-outbox-message
-// Title: Example of a {prodname} MongoDB outbox message
+// ModuleID: example-of-a-debezium-mongodb-outbox-message-and-expected-outbox-collection-structure
+// Title: Example of a {prodname} MongoDB outbox message and the outbox collection structure that the SMT expects
 [[example-mongodb-outbox-message]]
-== Example outbox message
+== Example outbox message and expected outbox collection structure
 
 To understand how to configure the {prodname} MongoDB outbox event router SMT, consider the following example of a {prodname} outbox message:
 
@@ -117,10 +116,10 @@ This example of a {prodname} outbox message is based on the xref:mongodb-outbox-
 To customize behavior, the outbox event router SMT provides numerous xref:mongodb-outbox-event-router-configuration-options[configuration options].
 
 // Type: concept
-// Title: Outbox collection structure expected by {prodname} mongodb outbox event router SMT
+// Title: Outbox collection structure expected by {prodname} MongoDB outbox event router SMT
 // ModuleID: outbox-collection-structure-expected-by-debezium-mongodb-outbox-event-router-smt
 [[basic-mongodb-outbox-collection]]
-== Basic outbox collection
+=== Basic outbox collection
 
 To apply the default MongoDB outbox event router SMT configuration, your outbox collection is assumed to have the following fields:
 
