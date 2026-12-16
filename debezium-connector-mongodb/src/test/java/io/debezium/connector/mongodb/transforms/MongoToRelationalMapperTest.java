@@ -62,7 +62,7 @@ public class MongoToRelationalMapperTest {
                     """));
             assertThat(mapper.config().configKeys()).containsKeys("json.output.mode", "schema.mapping.shop.orders");
             mapper.configure(Map.of());
-            assertThat(mapper.config().configKeys()).containsOnlyKeys("json.output.mode", "string.unsupported.type.handling.mode");
+            assertThat(mapper.config().configKeys()).containsOnlyKeys("json.output.mode", "unsupported.source.type.handling.mode");
             assertThat(mapper.config().configKeys().get("json.output.mode").defaultValue).isEqualTo("input");
         }
     }
@@ -84,35 +84,48 @@ public class MongoToRelationalMapperTest {
 
     @Test
     @FixFor("debezium/dbz#3019")
-    void shouldExposeStringUnsupportedTypeHandlingMode() {
+    void shouldExposeUnsupportedSourceTypeHandlingMode() {
         try (var mapper = new MongoToRelationalMapper<SourceRecord>()) {
-            final var option = mapper.config().configKeys().get("string.unsupported.type.handling.mode");
+            final var option = mapper.config().configKeys().get("unsupported.source.type.handling.mode");
             assertThat(option.type).isEqualTo(ConfigDef.Type.STRING);
             assertThat(option.defaultValue).isEqualTo("fail");
             assertThat(option.importance).isEqualTo(ConfigDef.Importance.MEDIUM);
-            assertThat(mapper.getConfigFields().asArray()).extracting(io.debezium.config.Field::name).contains("string.unsupported.type.handling.mode");
+            assertThat(mapper.getConfigFields().asArray()).extracting(io.debezium.config.Field::name).contains("unsupported.source.type.handling.mode");
         }
     }
 
     @ParameterizedTest
     @ValueSource(strings = { "", " ", "array", "typo" })
     @FixFor("debezium/dbz#3019")
-    void shouldRejectInvalidStringUnsupportedTypeHandlingModes(String mode) {
-        assertThatThrownBy(() -> transformation.configure(Map.of("string.unsupported.type.handling.mode", mode)))
-                .isInstanceOf(ConfigException.class).hasMessageContaining("string.unsupported.type.handling.mode");
+    void shouldRejectInvalidUnsupportedSourceTypeHandlingModes(String mode) {
+        assertThatThrownBy(() -> transformation.configure(Map.of("unsupported.source.type.handling.mode", mode)))
+                .isInstanceOf(ConfigException.class).hasMessageContaining("unsupported.source.type.handling.mode");
     }
 
     @ParameterizedTest
     @ValueSource(strings = { "fail", "json", "FAIL", "JSON", " fail ", " json " })
     @FixFor("debezium/dbz#3019")
-    void shouldAcceptStringUnsupportedTypeHandlingModes(String mode) {
-        transformation.configure(Map.of("string.unsupported.type.handling.mode", mode));
+    void shouldAcceptUnsupportedSourceTypeHandlingModes(String mode) {
+        transformation.configure(Map.of("unsupported.source.type.handling.mode", mode));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3019")
+    void shouldValidateFieldHandlingModeWhenConfigured() {
+        transformation.configure(Map.of("schema.mapping.db.collection", """
+                {"tags":{"path":"/tags","type":"string","unsupported.source.type.handling.mode":"json"}}
+                """));
+        assertThatThrownBy(() -> transformation.configure(Map.of("unsupported.source.type.handling.mode", "json",
+                "schema.mapping.db.collection", """
+                        {"_id":{"path":"/_id","type":"int32","unsupported.source.type.handling.mode":"json"}}
+                        """)))
+                .isInstanceOf(ConfigException.class).hasMessageContaining("_id");
     }
 
     @Test
     @FixFor("debezium/dbz#3019")
     public void shouldWriteUnsupportedStringValuesAsJsonWhenConfigured() {
-        transformation.configure(Map.of("json.output.mode", "canonical", "string.unsupported.type.handling.mode", "json",
+        transformation.configure(Map.of("json.output.mode", "canonical", "unsupported.source.type.handling.mode", "json",
                 "schema.mapping.db.collection", """
                         {"_id":{"path":"/_id","type":"int32"},"tags":{"path":"/tags","type":"string"}}
                         """));

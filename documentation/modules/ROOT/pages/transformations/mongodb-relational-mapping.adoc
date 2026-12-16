@@ -160,17 +160,40 @@ To write such values as JSON text in the same field instead, configure:
 
 [source,properties]
 ----
-transforms.map.string.unsupported.type.handling.mode=json
+transforms.map.unsupported.source.type.handling.mode=json
 ----
 
-The `string.unsupported.type.handling.mode` option has `MEDIUM` importance and accepts the following values:
+The `unsupported.source.type.handling.mode` option has `MEDIUM` importance and accepts the following values:
 
 [cols="1,3",options="header"]
 |===
 |Value |Behavior
-|`fail` (default) |Raises a conversion error for BSON values that `string` does not support.
-|`json` |Converts supported values as before. Writes every other non-null BSON value, such as an array, a document, binary data, a BSON timestamp, or a regular expression, as JSON text.
+|`fail` (default) |Raises a conversion error for BSON values that the mapped type does not support.
+|`json` |Applies to fields that are mapped to `string`. Converts supported values as before. Writes every other non-null BSON value, such as an array, a document, binary data, a BSON timestamp, or a regular expression, as JSON text. Fields of other types keep the `fail` behavior.
 |===
+
+The option name does not refer to a particular output type, so that later versions can add other modes.
+Currently, `json` is the only mode other than `fail`, and only the `string` type supports it.
+
+A mapping field can override the transformation setting with an option of the same name:
+
+[source,json]
+----
+{
+  "user_id": {"path": "/userId", "type": "string", "unsupported.source.type.handling.mode": "fail"},
+  "name": {"path": "/name", "type": "string"},
+  "description": {"path": "/description", "type": "string", "unsupported.source.type.handling.mode": "json"},
+  "age": {"path": "/age", "type": "int32"}
+}
+----
+
+The field option takes precedence over the transformation option in both directions.
+In this example, `description` writes unsupported values as JSON text and `user_id` raises a conversion error for them, whatever the transformation option is.
+The `name` field follows the transformation option.
+The `age` field raises a conversion error for values that `int32` cannot convert, also when the transformation option is `json`.
+
+A field can set `fail` for any type.
+A field that sets `json` for a type other than `string`, including `io.debezium.data.Json` and logical types with a string schema such as `io.debezium.data.Uuid`, is a configuration error, as is any other value.
 
 The JSON text follows `json.output.mode`, as it does for `io.debezium.data.Json` fields.
 The `input` mode writes the selected incoming JSON fragment, or the original document string for an empty pointer.
@@ -179,7 +202,7 @@ For example, with `json.output.mode=canonical`, a `string` field that selects `[
 
 The field keeps the plain Connect `string` schema, without the `io.debezium.data.Json` logical type.
 Missing paths and explicit BSON nulls still produce a Connect null.
-The option affects only BSON types that `string` does not support; it does not change other output types, inferred schemas, or other conversion errors.
+The `json` mode affects only BSON types that `string` does not support; it does not change other output types, inferred schemas, or other conversion errors, such as a number that is out of range for its type.
 
 This keeps a `string` field usable when its source values change type, for example when an application starts storing arrays in a field that previously held strings.
 If every value of a field should use a JSON representation, map the field to `io.debezium.data.Json` instead.
@@ -227,7 +250,7 @@ Its representation follows `json.output.mode` for both empty and non-empty point
 
 If a selected leaf exists but cannot be converted to its declared type, the SMT raises a conversion error.
 It does not replace conversion errors with null or silently omit the field.
-For example, selecting `/customer/name` yields null after `customer` becomes a string; selecting `/customer` as `string` fails while `customer` is a document, unless `string.unsupported.type.handling.mode` is `json`.
+For example, selecting `/customer/name` yields null after `customer` becomes a string; selecting `/customer` as `string` fails while `customer` is a document, unless `unsupported.source.type.handling.mode` is `json`.
 
 == Output types
 
@@ -240,7 +263,7 @@ All output schemas are optional.
 |`int8`, `int16`, `int32`, `int64` |BSON numbers or numeric strings, with exact integral conversion and range checks.
 |`float32`, `float64` |BSON numbers or numeric strings. Floating-point rounding applies; non-finite results and underflow to zero are rejected.
 |`boolean` |BSON boolean or a case-insensitive `true`/`false` string.
-|`string` |BSON string, ObjectId, numeric, boolean, or date value. Documents and arrays require `io.debezium.data.Json`, unless `string.unsupported.type.handling.mode` is `json`.
+|`string` |BSON string, ObjectId, numeric, boolean, or date value. Documents and arrays require `io.debezium.data.Json`, unless `unsupported.source.type.handling.mode` is `json`.
 |`bytes` |BSON binary data, without the binary subtype.
 |`org.apache.kafka.connect.data.Decimal` |Exact decimal conversion. Requires non-negative `scale`; optional positive `precision` must be at least scale. Rounding and precision overflow are rejected.
 |`io.debezium.data.VariableScaleDecimal` |Exact decimal value with its own scale.

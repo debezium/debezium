@@ -294,7 +294,7 @@ final class MongoMappingType {
             case BOOLEAN -> Boolean.toString(value.asBoolean().getValue());
             case DATE_TIME -> instant(value).toString();
             default -> throw new DataException("Expected a scalar value; use io.debezium.data.Json for BSON documents, arrays, or other BSON types, "
-                    + "or set string.unsupported.type.handling.mode to json");
+                    + "or set unsupported.source.type.handling.mode to json");
         };
     }
 

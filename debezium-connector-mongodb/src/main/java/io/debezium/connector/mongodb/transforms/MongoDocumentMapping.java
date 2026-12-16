@@ -24,8 +24,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import io.debezium.config.EnumeratedValue;
 import io.debezium.connector.mongodb.transforms.MongoToRelationalMapper.JsonOutputMode;
-import io.debezium.connector.mongodb.transforms.MongoToRelationalMapper.StringUnsupportedTypeHandlingMode;
+import io.debezium.connector.mongodb.transforms.MongoToRelationalMapper.UnsupportedSourceTypeHandlingMode;
 import io.debezium.data.Json;
 import io.debezium.schema.SchemaNameAdjuster;
 
@@ -36,15 +37,15 @@ final class MongoDocumentMapping {
     private static final ObjectMapper MAPPER = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private static final Set<String> OPTIONS = Set.of("path", "type", "scale", "precision", "length");
+    private static final String HANDLING_MODE_OPTION = "unsupported.source.type.handling.mode";
+    private static final Set<String> OPTIONS = Set.of("path", "type", "scale", "precision", "length", HANDLING_MODE_OPTION);
 
-    private record MappingField(String name, MongoDocumentPath path, Schema schema) {
+    private record MappingField(String name, MongoDocumentPath path, Schema schema, boolean stringJsonFallback) {
     }
 
     private final List<MappingField> fields;
     private final Schema schema;
     private final JsonOutputMode jsonOutputMode;
-    private final StringUnsupportedTypeHandlingMode stringUnsupportedTypeHandlingMode;
     private final Set<String> jsonPaths;
 
     MongoDocumentMapping(String namespace, String json) {
@@ -52,13 +53,12 @@ final class MongoDocumentMapping {
     }
 
     MongoDocumentMapping(String namespace, String json, JsonOutputMode jsonOutputMode) {
-        this(namespace, json, jsonOutputMode, StringUnsupportedTypeHandlingMode.FAIL);
+        this(namespace, json, jsonOutputMode, UnsupportedSourceTypeHandlingMode.FAIL);
     }
 
     MongoDocumentMapping(String namespace, String json, JsonOutputMode jsonOutputMode,
-                         StringUnsupportedTypeHandlingMode stringUnsupportedTypeHandlingMode) {
+                         UnsupportedSourceTypeHandlingMode unsupportedSourceTypeHandlingMode) {
         this.jsonOutputMode = jsonOutputMode;
-        this.stringUnsupportedTypeHandlingMode = stringUnsupportedTypeHandlingMode;
         final JsonNode mapping;
         try {
             mapping = MAPPER.readTree(json);
@@ -91,14 +91,21 @@ final class MongoDocumentMapping {
             final String path = requiredText(definition, "path", name);
             final String type = requiredText(definition, "type", name);
             final var fieldSchema = MongoMappingType.schema(type, integer(definition, "scale"), integer(definition, "precision"), integer(definition, "length"));
-            parsed.add(new MappingField(name, new MongoDocumentPath(path), fieldSchema));
+            final var fieldMode = handlingMode(definition, name);
+            if (fieldMode == UnsupportedSourceTypeHandlingMode.JSON && !isPlainString(fieldSchema)) {
+                throw new ConfigException("Mapping field " + name + " cannot set " + HANDLING_MODE_OPTION + " to json: only the string type supports it");
+            }
+            // The field setting takes precedence; the transformation setting applies only where the type supports it.
+            final var mode = fieldMode != null ? fieldMode : unsupportedSourceTypeHandlingMode;
+            parsed.add(new MappingField(name, new MongoDocumentPath(path), fieldSchema,
+                    mode == UnsupportedSourceTypeHandlingMode.JSON && isPlainString(fieldSchema)));
             builder.field(name, fieldSchema);
         });
         fields = List.copyOf(parsed);
         schema = builder.build();
         // String fields with the JSON fallback can also need their incoming JSON representation.
         jsonPaths = fields.stream()
-                .filter(field -> (isJson(field) || hasStringJsonFallback(field)) && !field.path().isRoot())
+                .filter(field -> (isJson(field) || field.stringJsonFallback()) && !field.path().isRoot())
                 .map(field -> field.path().pointer())
                 .collect(Collectors.toUnmodifiableSet());
     }
@@ -120,7 +127,7 @@ final class MongoDocumentMapping {
                 if (selected == null || selected.isNull()) {
                     value = null;
                 }
-                else if (isJson(field) || (hasStringJsonFallback(field) && !MongoMappingType.isStringConvertible(selected))) {
+                else if (isJson(field) || (field.stringJsonFallback() && !MongoMappingType.isStringConvertible(selected))) {
                     if (jsonOutputMode == JsonOutputMode.CANONICAL) {
                         value = MongoMappingType.canonicalJson(selected);
                     }
@@ -157,10 +164,20 @@ final class MongoDocumentMapping {
     /**
      * A plain {@code string} field, not a logical type with a string schema, can write unsupported BSON values as JSON.
      */
-    private boolean hasStringJsonFallback(MappingField field) {
-        return stringUnsupportedTypeHandlingMode == StringUnsupportedTypeHandlingMode.JSON
-                && field.schema().type() == Schema.Type.STRING
-                && field.schema().name() == null;
+    private static boolean isPlainString(Schema schema) {
+        return schema.type() == Schema.Type.STRING && schema.name() == null;
+    }
+
+    private static UnsupportedSourceTypeHandlingMode handlingMode(JsonNode definition, String field) {
+        final var value = definition.get(HANDLING_MODE_OPTION);
+        if (value == null) {
+            return null;
+        }
+        final var mode = value.isTextual() ? EnumeratedValue.parse(UnsupportedSourceTypeHandlingMode.class, value.textValue()) : null;
+        if (mode == null) {
+            throw new ConfigException("Mapping field " + field + " requires " + HANDLING_MODE_OPTION + " to be fail or json");
+        }
+        return mode;
     }
 
     private static String requiredText(JsonNode definition, String option, String field) {
