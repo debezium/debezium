@@ -6,6 +6,7 @@
 package io.debezium.relational;
 
 import java.util.List;
+import java.util.Locale;
 
 import io.debezium.annotation.Immutable;
 import io.debezium.relational.Selectors.TableIdToStringMapper;
@@ -350,6 +351,16 @@ public final class TableId implements DataCollectionId, Comparable<TableId> {
      * @return the identifier in lowercase; never null
      */
     public TableId toLowercase() {
-        return new TableId(catalogName != null ? catalogName.toLowerCase() : null, schemaName, tableName.toLowerCase());
+        return new TableId(catalogName != null ? catalogName.toLowerCase(Locale.ROOT) : null, schemaName, tableName.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Returns the key for table and schema lookups without changing the identifier used in events.
+     *
+     * @param caseInsensitive whether to compare catalog and table names case-insensitively
+     * @return this identifier for case-sensitive lookups, otherwise its {@link #toLowercase() lowercase form}
+     */
+    public TableId lookupKey(boolean caseInsensitive) {
+        return caseInsensitive ? toLowercase() : this;
     }
 }

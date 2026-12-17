@@ -7,7 +7,11 @@ package io.debezium.relational;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.Locale;
+
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import io.debezium.doc.FixFor;
 
@@ -93,6 +97,26 @@ public class TableIdTest {
     public void shouldLowercaseCatalogAndTableName() {
         assertThat(new TableId("MyDb", null, "Member").toLowercase()).isEqualTo(new TableId("mydb", null, "member"));
         assertThat(new TableId(null, "MySchema", "Member").toLowercase()).isEqualTo(new TableId(null, "MySchema", "member"));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    @ResourceLock(Resources.LOCALE)
+    public void shouldUseLocaleIndependentLookupKeysWithoutChangingTableIdentity() {
+        final var originalLocale = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            final var declared = new TableId("Inventory", "MySchema", "Items");
+            final var lowercase = new TableId("inventory", "MySchema", "items");
+
+            assertThat(declared.lookupKey(false)).isSameAs(declared);
+            assertThat(declared.lookupKey(true)).isEqualTo(lowercase);
+            assertThat(declared).isNotEqualTo(lowercase);
+            assertThat(declared.identifier()).isEqualTo("Inventory.MySchema.Items");
+        }
+        finally {
+            Locale.setDefault(originalLocale);
+        }
     }
 
     @Test

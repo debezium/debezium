@@ -652,7 +652,7 @@ public final class Tables {
         }
 
         public void add(TableId tableId) {
-            values.add(toLowerCaseIfNeeded(tableId));
+            values.add(tableId.lookupKey(tableIdCaseInsensitive));
         }
 
         public Set<TableId> toSet() {
@@ -661,10 +661,6 @@ public final class Tables {
 
         public void clear() {
             values.clear();
-        }
-
-        private TableId toLowerCaseIfNeeded(TableId tableId) {
-            return tableIdCaseInsensitive ? tableId.toLowercase() : tableId;
         }
     }
 }
