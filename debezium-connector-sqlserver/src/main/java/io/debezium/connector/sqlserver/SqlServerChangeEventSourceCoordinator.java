@@ -119,6 +119,10 @@ public class SqlServerChangeEventSourceCoordinator extends ChangeEventSourceCoor
                 }
             }
 
+            if (context.isRunning()) {
+                eventDispatcher.processSynchronousSignals();
+            }
+
             if (!streamedEvents) {
                 metronome.pause();
             }

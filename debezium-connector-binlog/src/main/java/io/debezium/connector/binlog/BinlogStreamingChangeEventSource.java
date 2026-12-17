@@ -32,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -161,6 +162,7 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
     private final EnumMap<EventType, BlockingConsumer<Event>> eventHandlers = new EnumMap<>(EventType.class);
     private final float heartbeatIntervalFactor = 0.8f;
     private final OffsetActivityMonitorService offsetActivityMonitorService;
+    private final ReentrantLock eventProcessingLock = new ReentrantLock();
 
     private int startingRowNumber = 0;
     private long initialEventsToSkip = 0L;
@@ -361,9 +363,12 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
                                 if (t.getName().startsWith(KEEPALIVE_THREAD_NAME) && t.isAlive()) {
                                     LOGGER.info("Keepalive thread is running");
                                     keepAliveThreadRunning = true;
+                                    break;
                                 }
                             }
-                            metronome.pause();
+                            if (!keepAliveThreadRunning) {
+                                metronome.pause();
+                            }
                         }
                     }
                 }
@@ -392,8 +397,11 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
                 }
             }
             while (context.isRunning()) {
-                Thread.sleep(100);
+                processPendingSynchronousSignals();
                 waitWhenStreamingPaused(context);
+                if (context.isRunning()) {
+                    eventDispatcher.awaitSynchronousSignals(Duration.ofMillis(100));
+                }
             }
         }
         finally {
@@ -417,6 +425,21 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
             offsetActivityMonitor = new BinlogOffsetActivityMonitor<>(connectorConfig.getOffsetActivityMonitorInterval());
         }
         return Optional.of(offsetActivityMonitor);
+    }
+
+    @Override
+    public boolean hasExplicitSafepoints() {
+        return true;
+    }
+
+    private void processPendingSynchronousSignals() throws InterruptedException {
+        eventProcessingLock.lockInterruptibly();
+        try {
+            eventDispatcher.processSynchronousSignals();
+        }
+        finally {
+            eventProcessingLock.unlock();
+        }
     }
 
     protected void setEffectiveOffsetContext(O offsetContext) {
@@ -646,53 +669,65 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
             return;
         }
 
-        final EventHeader eventHeader = event.getHeader();
-        offsetContext.setBinlogServerId(eventHeader.getServerId());
-
-        final EventType eventType = eventHeader.getEventType();
-        if (eventType == EventType.ROTATE) {
-            EventData eventData = event.getData();
-            RotateEventData rotateEventData;
-            if (eventData instanceof EventDeserializer.EventDataWrapper) {
-                rotateEventData = (RotateEventData) ((EventDeserializer.EventDataWrapper) eventData).getInternal();
-            }
-            else {
-                rotateEventData = (RotateEventData) eventData;
-            }
-            offsetContext.setBinlogStartPoint(rotateEventData.getBinlogFilename(), rotateEventData.getBinlogPosition());
-        }
-        else if (eventHeader instanceof EventHeaderV4) {
-            EventHeaderV4 trackableEventHeader = (EventHeaderV4) eventHeader;
-            if (trackableEventHeader.getPosition() > 0) {
-                offsetContext.setEventPosition(
-                        trackableEventHeader.getPosition(), trackableEventHeader.getEventLength());
-            }
-        }
-
         // If there is a handler for this event, forward the event to it ...
         try {
-            waitWhenStreamingPaused(context);
+            if (!eventProcessingLock.isHeldByCurrentThread()) {
+                waitWhenStreamingPaused(context);
+            }
 
-            // Forward the event to the handler ...
-            eventHandlers.getOrDefault(eventType, (e) -> ignoreEvent(offsetContext, e)).accept(event);
+            eventProcessingLock.lockInterruptibly();
+            try {
+                final EventHeader eventHeader = event.getHeader();
+                offsetContext.setBinlogServerId(eventHeader.getServerId());
 
-            // Generate heartbeat message if the time is right
-            eventDispatcher.dispatchHeartbeatEvent(partition, offsetContext);
+                final EventType eventType = eventHeader.getEventType();
+                if (eventType == EventType.ROTATE) {
+                    EventData eventData = event.getData();
+                    RotateEventData rotateEventData;
+                    if (eventData instanceof EventDeserializer.EventDataWrapper) {
+                        rotateEventData = (RotateEventData) ((EventDeserializer.EventDataWrapper) eventData).getInternal();
+                    }
+                    else {
+                        rotateEventData = (RotateEventData) eventData;
+                    }
+                    offsetContext.setBinlogStartPoint(rotateEventData.getBinlogFilename(), rotateEventData.getBinlogPosition());
+                }
+                else if (eventHeader instanceof EventHeaderV4) {
+                    EventHeaderV4 trackableEventHeader = (EventHeaderV4) eventHeader;
+                    if (trackableEventHeader.getPosition() > 0) {
+                        offsetContext.setEventPosition(
+                                trackableEventHeader.getPosition(), trackableEventHeader.getEventLength());
+                    }
+                }
 
-            // Capture that we've completed another event ...
-            offsetContext.completeEvent();
+                // Forward the event to the handler ...
+                eventHandlers.getOrDefault(eventType, (e) -> ignoreEvent(offsetContext, e)).accept(event);
 
-            // update last offset used for logging
-            lastOffset = offsetContext.getOffset();
+                // Generate heartbeat message if the time is right
+                eventDispatcher.dispatchHeartbeatEvent(partition, offsetContext);
 
-            // Invoked on the binlog client thread; the monitor is registered on the coordinator
-            // thread before the client is connected, so it is safely published by the thread start
-            offsetActivityMonitorService.pulse(partition, offsetContext);
+                // Capture that we've completed another event ...
+                offsetContext.completeEvent();
 
-            if (skipEvent) {
-                // We're in the mode of skipping events and we just skipped this one, so decrement our skip count ...
-                --initialEventsToSkip;
-                skipEvent = initialEventsToSkip > 0;
+                // update last offset used for logging
+                lastOffset = offsetContext.getOffset();
+
+                // Invoked on the binlog client thread; the monitor is registered on the coordinator
+                // thread before the client is connected, so it is safely published by the thread start
+                offsetActivityMonitorService.pulse(partition, offsetContext);
+
+                if (skipEvent) {
+                    // We're in the mode of skipping events and we just skipped this one, so decrement our skip count ...
+                    --initialEventsToSkip;
+                    skipEvent = initialEventsToSkip > 0;
+                }
+
+                if (eventProcessingLock.getHoldCount() == 1) {
+                    eventDispatcher.processSynchronousSignals();
+                }
+            }
+            finally {
+                eventProcessingLock.unlock();
             }
         }
         catch (RuntimeException e) {

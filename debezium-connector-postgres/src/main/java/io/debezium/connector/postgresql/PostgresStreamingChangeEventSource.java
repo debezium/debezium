@@ -371,6 +371,8 @@ public class PostgresStreamingChangeEventSource implements StreamingChangeEventS
                 continueDrainOrThrow(offsetContext, receivedMessage);
             }
 
+            dispatcher.processSynchronousSignals();
+
             if (receivedMessage) {
                 noMessageIterations = 0;
                 lsnFlushingAllowed = true;
@@ -821,6 +823,11 @@ public class PostgresStreamingChangeEventSource implements StreamingChangeEventS
             offsetActivityMonitor = new PostgresOffsetActivityMonitor(connectorConfig.getOffsetActivityMonitorInterval());
         }
         return Optional.of(offsetActivityMonitor);
+    }
+
+    @Override
+    public boolean hasExplicitSafepoints() {
+        return true;
     }
 
     /**

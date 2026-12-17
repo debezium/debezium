@@ -36,4 +36,20 @@ public interface SignalAction<P extends Partition> {
     default boolean isSynchronous() {
         return false;
     }
+
+    /**
+     * Indicates whether a {@link #isSynchronous() synchronous} action must also be deferred when
+     * delivered via the {@link io.debezium.pipeline.signal.channels.SourceSignalChannel source channel}.
+     * <p>
+     * The source channel is read on the streaming thread while dispatching a data change event.
+     * Actions that mutate streaming-source batch state must return {@code true} (the default) so they
+     * wait until the next batch boundary. Actions whose state is safe to mutate during dispatch may
+     * return {@code false} so source-channel signals execute in log order before the signal CDC record
+     * is emitted, while signals from external channels are still deferred to the streaming thread.
+     *
+     * @return {@code true} to defer source-channel signals as well, {@code false} to execute them inline
+     */
+    default boolean deferSourceChannelSignals() {
+        return true;
+    }
 }

@@ -433,6 +433,11 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
     }
 
     @Override
+    public boolean hasExplicitSafepoints() {
+        return true;
+    }
+
+    @Override
     public SqlServerOffsetContext getOffsetContext() {
         return effectiveOffset;
     }

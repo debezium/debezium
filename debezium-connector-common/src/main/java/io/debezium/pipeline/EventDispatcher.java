@@ -8,6 +8,7 @@ package io.debezium.pipeline;
 import static io.debezium.config.CommonConnectorConfig.WatermarkStrategy.INSERT_DELETE;
 import static io.debezium.util.Loggings.maybeRedactSensitiveData;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.EnumSet;
@@ -105,6 +106,8 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
     private final StreamingChangeRecordReceiver streamingReceiver;
 
     private final SignalProcessor<P, ?> signalProcessor;
+
+    private volatile boolean explicitSafepoints;
 
     private final PostProcessorRegistry postProcessorRegistry;
 
@@ -289,8 +292,8 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
      * @return {@code true} if an event was dispatched (i.e. sent to the message broker), {@code false} otherwise.
      */
     public boolean dispatchDataChangeEvent(P partition, T dataCollectionId, ChangeRecordEmitter<P> changeRecordEmitter) throws InterruptedException {
+        boolean handled = false;
         try {
-            boolean handled = false;
             if (changeRecordEmitter.ignoreRecord() || !filter.isIncluded(dataCollectionId)) {
                 LOGGER.trace("Filtered data change event for {}", dataCollectionId);
                 eventListener.onFilteredEvent(partition, "source = " + dataCollectionId, changeRecordEmitter.getOperation());
@@ -360,13 +363,13 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
             }
 
             dispatchHeartbeatEvent(changeRecordEmitter.getPartition(), changeRecordEmitter.getOffset());
-
-            return handled;
         }
         catch (Exception e) {
             handleEventProcessingFailure(e, changeRecordEmitter.getOffset());
             return false;
         }
+        processSynchronousSignalsIfBaseline();
+        return handled;
     }
 
     private void handleEventProcessingFailure(Exception e, OffsetContext offsetContext) {
@@ -393,6 +396,7 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
         if (incrementalSnapshotChangeEventSource != null) {
             incrementalSnapshotChangeEventSource.processFilteredEvent(partition, offset);
         }
+        processSynchronousSignalsIfBaseline();
     }
 
     public void dispatchTransactionCommittedEvent(P partition, OffsetContext offset, Instant timestamp) throws InterruptedException {
@@ -400,6 +404,7 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
         if (incrementalSnapshotChangeEventSource != null) {
             incrementalSnapshotChangeEventSource.processTransactionCommittedEvent(partition, offset);
         }
+        processSynchronousSignalsIfBaseline();
     }
 
     public void dispatchTransactionStartedEvent(P partition, String transactionId, OffsetContext offset, Instant timestamp) throws InterruptedException {
@@ -496,6 +501,16 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
         queue.enqueue(new DataChangeEvent(record));
     }
 
+    public void setExplicitSafepoints(boolean explicitSafepoints) {
+        this.explicitSafepoints = explicitSafepoints;
+    }
+
+    private void processSynchronousSignalsIfBaseline() throws InterruptedException {
+        if (!explicitSafepoints) {
+            processSynchronousSignals();
+        }
+    }
+
     /**
      * Executes any pending signals whose actions requested
      * {@link io.debezium.pipeline.signal.actions.SignalAction#isSynchronous() synchronous} invocation.
@@ -510,6 +525,21 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
     public void processSynchronousSignals() throws InterruptedException {
         if (signalProcessor != null) {
             signalProcessor.processSynchronousSignals();
+        }
+    }
+
+    /**
+     * Waits up to {@code timeout} for a synchronous signal to become available for execution.
+     *
+     * @param timeout the maximum duration to wait
+     * @throws InterruptedException if interrupted while waiting
+     */
+    public void awaitSynchronousSignals(Duration timeout) throws InterruptedException {
+        if (signalProcessor != null) {
+            signalProcessor.awaitSynchronousSignals(timeout);
+        }
+        else {
+            Thread.sleep(timeout.toMillis());
         }
     }
 
