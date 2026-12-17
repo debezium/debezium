@@ -142,7 +142,8 @@ public abstract class BinlogConnectedServerIT<C extends SourceConnector> extends
         final LogInterceptor logInterceptor = new LogInterceptor(BinlogStreamingChangeEventSource.class);
         try (DatabaseTcpProxy proxy = DatabaseTcpProxy.forward(primaryHost, primaryPort);
                 BinlogTestConnection admin = getTestDatabaseConnection(DATABASE.getDatabaseName())) {
-            final boolean readOnly = admin.queryAndMap("SELECT @@read_only", rs -> rs.next() && rs.getBoolean(1));
+            // MySQL and MariaDB before 12.0 return 0 or 1, while MariaDB 12.0+ returns an ENUM such as OFF or ON
+            final String readOnly = admin.queryAndMap("SELECT @@global.read_only", rs -> rs.next() ? rs.getString(1) : null);
             try {
                 startThrough(proxy);
                 final Map<String, String> primary = serverOf(getTestDatabaseConnection(DATABASE.getDatabaseName()));
@@ -165,7 +166,7 @@ public abstract class BinlogConnectedServerIT<C extends SourceConnector> extends
                 assertThat(numberOfConnectedServerChanges()).isZero();
             }
             finally {
-                admin.execute("SET GLOBAL read_only = " + (readOnly ? "ON" : "OFF"));
+                admin.execute("SET GLOBAL read_only = " + readOnly);
             }
         }
     }
