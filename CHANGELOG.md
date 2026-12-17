@@ -1,6 +1,44 @@
 # Change log
 
 All notable changes are documented in this file. Release numbers follow [Semantic Versioning](http://semver.org)
+## 3.8.0.Final
+December 17th 2026 [Detailed release notes](https://github.com/orgs/debezium/projects/5/views/6?filterQuery=status%3AReleased+iteration%3A3.8.0.Final)
+
+### New features since 3.8.0.CR1
+
+* Update the deep access handling via Direct URL in Platform UI [debezium/dbz#3317](https://github.com/debezium/dbz/issues/3317)
+* Support for vector datatype in SQL Server [DBZ-8481] [debezium/dbz#1208](https://github.com/debezium/dbz/issues/1208)
+* Allow the PostgreSQL connector to drain the replication stream when the server terminates its regular connection during shutdown [debezium/dbz#2951](https://github.com/debezium/dbz/issues/2951)
+
+
+### Breaking changes since 3.8.0.CR1
+
+* MySQL FLOAT4 default causes the connector to stop after streamed DDL [debezium/dbz#2762](https://github.com/debezium/dbz/issues/2762)
+
+
+### Fixes since 3.8.0.CR1
+
+* Signalling table DDL query field copy button does nothing [debezium/dbz#1910](https://github.com/debezium/dbz/issues/1910)
+* MongoDB - Fetcher remains open after the engine is closed (`running=false` waits for getMore to finish) [debezium/dbz#2809](https://github.com/debezium/dbz/issues/2809)
+* `time.precision.mode=structured` stops the connector on a temporal column with a `DEFAULT` [debezium/dbz#2821](https://github.com/debezium/dbz/issues/2821)
+* MariaDB: `ALTER COLUMN IF EXISTS ... SET DEFAULT` is not parsed, the default change is lost [debezium/dbz#3275](https://github.com/debezium/dbz/issues/3275)
+* Incremental snapshot: the position is lost when a connector stops again before the snapshot emits a row after a restart [debezium/dbz#3279](https://github.com/debezium/dbz/issues/3279)
+* Restore interrupt status in InterruptedException catch blocks [debezium/dbz#3307](https://github.com/debezium/dbz/issues/3307)
+* EnforceRecordSize truncate fills NULL columns with a truncated schema default [debezium/dbz#3311](https://github.com/debezium/dbz/issues/3311)
+* DebeziumEngineIT.shouldSerializeToAvro fails intermittently because the schema registry client now retries before failing [debezium/dbz#3321](https://github.com/debezium/dbz/issues/3321)
+* RecordsStreamProducerIT.shouldWarnWhenWalPositionSearchIsNotAdvancing fails when a transaction commits while the slot is being drained [debezium/dbz#3322](https://github.com/debezium/dbz/issues/3322)
+* A schema change can cause an incremental snapshot to skip the first chunk of a table [debezium/dbz#3324](https://github.com/debezium/dbz/issues/3324)
+
+
+### Other changes since 3.8.0.CR1
+
+* Consolidate the retry utilities around a single value-returning retry loop [debezium/dbz#2345](https://github.com/debezium/dbz/issues/2345)
+* Update Apache Avro in Cassandra connectors for CVE-2024-47561 [Critical] [debezium/dbz#2426](https://github.com/debezium/dbz/issues/2426)
+* Update maven used by maven wrapper to 3.9.12 [debezium/dbz#2517](https://github.com/debezium/dbz/issues/2517)
+* Remove community conditions for all texts in jdbc.adoc that refer to the Debezium 3.8.0.Alpha1 [debezium/dbz#2902](https://github.com/debezium/dbz/issues/2902)
+* Upgrade MongoDB Java driver to 5.17.0 [debezium/dbz#3304](https://github.com/debezium/dbz/issues/3304)
+
+
 ## 3.8.0.CR1
 December 14th 2026 [Detailed release notes](https://github.com/orgs/debezium/projects/5/views/6?filterQuery=status%3AReleased+iteration%3A3.8.0.CR1)
 
