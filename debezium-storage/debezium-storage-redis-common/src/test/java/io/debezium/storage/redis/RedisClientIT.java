@@ -29,6 +29,7 @@ import org.testcontainers.utility.DockerImageName;
 
 import io.debezium.config.Configuration;
 import io.debezium.storage.redis.offset.RedisOffsetBackingStoreConfig;
+import io.debezium.testing.testcontainers.ImageNames;
 
 /**
  * Integration tests of a {@link RedisClient} against a single (standalone) Redis instance. Each client module
@@ -39,7 +40,7 @@ import io.debezium.storage.redis.offset.RedisOffsetBackingStoreConfig;
 @Testcontainers
 public abstract class RedisClientIT {
 
-    private static final String REDIS_CONTAINER_IMAGE = "redis:5.0.3-alpine";
+    private static final String REDIS_CONTAINER_IMAGE = ImageNames.REDIS_ALPINE_IMAGE;
     private static final String PROP_PREFIX = "offset.storage.redis.";
     private static final String CLIENT_NAME = RedisConnection.DEBEZIUM_OFFSETS_CLIENT_NAME;
     private static final String OOM_MESSAGE = "OOM command not allowed when used memory > 'maxmemory'";
