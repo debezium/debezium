@@ -786,6 +786,28 @@ public abstract class BinlogDatabaseSchemaTest<C extends BinlogConnectorConfig, 
                 new TableId("MyDb", null, "Qualified"), new TableId("MyDb", null, "Unqualified"));
     }
 
+    @Test
+    @FixFor("debezium/dbz#125")
+    void shouldDiscardTablesAndSchemasWhenDroppingMixedCaseDatabase() {
+        final var offsets = applyMixedCaseDdl(LowerCaseTableNames.CASE_INSENSITIVE);
+        final var partition = offsets.getTheOnlyPartition();
+        final var offset = offsets.getTheOnlyOffset();
+        final var dropped = new TableId("MyDb", null, "Qualified");
+        final var retained = new TableId("OtherDb", null, "Qualified");
+        schema.parseStreamingDdl(partition, "CREATE TABLE OtherDb.Qualified (id INT PRIMARY KEY)", null, offset, Instant.now())
+                .forEach(schema::applySchemaChange);
+        assertTableId(dropped, dropped);
+        final var otherSchema = schema.schemaFor(retained);
+
+        schema.parseStreamingDdl(partition, "DROP DATABASE MyDb", null, offset, Instant.now()).forEach(schema::applySchemaChange);
+
+        assertThat(schema.tableFor(dropped)).isNull();
+        assertThat(schema.schemaFor(dropped)).isNull();
+        assertThat(schema.assignTableNumber(42, dropped.toLowercase())).isFalse();
+        assertThat(schema.tableIds()).containsExactly(retained.lookupKey(true));
+        assertThat(schema.schemaFor(retained)).isSameAs(otherSchema);
+    }
+
     /**
      * Applies DDL that names a database and tables with mixed case, the way the statements are recorded in the binlog.
      */

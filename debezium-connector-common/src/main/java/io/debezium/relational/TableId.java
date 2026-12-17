@@ -351,7 +351,15 @@ public final class TableId implements DataCollectionId, Comparable<TableId> {
      * @return the identifier in lowercase; never null
      */
     public TableId toLowercase() {
-        return new TableId(catalogName != null ? catalogName.toLowerCase(Locale.ROOT) : null, schemaName, tableName.toLowerCase(Locale.ROOT));
+        return new TableId(catalogLookupKey(catalogName, true), schemaName, tableName.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Returns the catalog part of a lookup key, including for operations on an entire database.
+     * A missing catalog stays null.
+     */
+    public static String catalogLookupKey(String catalog, boolean caseInsensitive) {
+        return caseInsensitive && catalog != null ? catalog.toLowerCase(Locale.ROOT) : catalog;
     }
 
     /**
