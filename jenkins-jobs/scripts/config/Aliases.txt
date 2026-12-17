@@ -43,6 +43,7 @@ arosenber,Aaron Rosenberg
 ArtDu,Artyom Dubinin
 ArthurLR,Arthur Le Ray
 ashishbinu,Ashish Binu
+Ashutoshbind15,Ashutosh Bind
 ashwinmk,Ashwin Murali Krishnan
 asibanovs,Aleksejs Sibanovs
 avis408,Avinash Vishwakarma
