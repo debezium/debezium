@@ -5,6 +5,7 @@
  */
 package io.debezium.connector.jdbc.dialect.oracle;
 
+import java.nio.ByteBuffer;
 import java.sql.Types;
 import java.util.List;
 
@@ -12,6 +13,7 @@ import org.apache.kafka.connect.data.Schema;
 
 import io.debezium.connector.jdbc.type.AbstractBytesType;
 import io.debezium.connector.jdbc.type.JdbcType;
+import io.debezium.connector.jdbc.util.ByteArrayUtils;
 import io.debezium.sink.valuebinding.ValueBindDescriptor;
 
 /**
@@ -39,9 +41,9 @@ class BytesType extends AbstractBytesType {
 
     @Override
     public List<ValueBindDescriptor> bind(int index, Schema schema, Object value) {
-        if (value instanceof byte[]) {
-            // Enforce binding as BLOB
-            return List.of(new ValueBindDescriptor(index, value, Types.BLOB));
+        if (value instanceof byte[] || value instanceof ByteBuffer) {
+            // Enforce binding as BLOB, also for ByteBuffer values produced by converters such as Avro
+            return List.of(new ValueBindDescriptor(index, ByteArrayUtils.getByteArrayFromValue(value), Types.BLOB));
         }
         return super.bind(index, schema, value);
     }

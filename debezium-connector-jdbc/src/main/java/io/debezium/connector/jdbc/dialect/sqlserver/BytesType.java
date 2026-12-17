@@ -56,7 +56,7 @@ class BytesType extends AbstractBytesType {
             return List.of(new ValueBindDescriptor(index, null));
         }
         if (value instanceof ByteBuffer) {
-            return List.of(new ValueBindDescriptor(index, ((ByteBuffer) value).array()));
+            return List.of(new ValueBindDescriptor(index, ByteArrayUtils.getByteArrayFromValue(value)));
         }
         if (value instanceof byte[]) {
             return List.of(new ValueBindDescriptor(index, value));
