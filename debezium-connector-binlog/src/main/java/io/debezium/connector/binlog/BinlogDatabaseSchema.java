@@ -11,11 +11,11 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
@@ -570,6 +570,18 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
         tableIds().forEach(id -> buildAndRegisterSchema(tableFor(id)));
     }
 
+    /**
+     * Loads the server's spelling before recovery, including databases with no tables in the history.
+     * Only lower_case_table_names=2 needs a lookup because MySQL lowercases the session database.
+     */
+    public void initializeDatabaseNames(Supplier<List<String>> availableDatabases) {
+        if (lowerCaseTableNames == LowerCaseTableNames.CASE_INSENSITIVE) {
+            for (String name : availableDatabases.get()) {
+                databaseNames.put(TableId.catalogLookupKey(name, true), name);
+            }
+        }
+    }
+
     @Override
     public void recover(Offsets<?, ?> offsets) throws InterruptedException {
         super.recover(offsets);
@@ -653,23 +665,20 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
             return;
         }
         if (event instanceof DdlParserListener.DatabaseCreatedEvent created && !Strings.isNullOrEmpty(created.databaseName())) {
-            databaseNames.put(created.databaseName().toLowerCase(Locale.ROOT), created.databaseName());
+            databaseNames.put(TableId.catalogLookupKey(created.databaseName(), true), created.databaseName());
         }
         else if (event instanceof DdlParserListener.DatabaseDroppedEvent dropped && !Strings.isNullOrEmpty(dropped.databaseName())) {
-            databaseNames.remove(dropped.databaseName().toLowerCase(Locale.ROOT));
+            databaseNames.remove(TableId.catalogLookupKey(dropped.databaseName(), true));
         }
     }
 
-    /**
-     * Records the name of the database of a recovered table, unless another name of the database is already known.
-     * A lowercase name is replaced, because it can come from the session database, which MySQL records in lowercase.
-     */
+    // Mixed-case names from history can fill gaps in the server listing. A lowercase
+    // catalog may just be the session database recorded in a MySQL binlog event.
     private void rememberRecoveredDatabaseName(String databaseName) {
-        if (Strings.isNullOrEmpty(databaseName)) {
-            return;
+        final String key = TableId.catalogLookupKey(databaseName, true);
+        if (databaseName != null && !databaseName.equals(key)) {
+            databaseNames.putIfAbsent(key, databaseName);
         }
-        final String lowercaseName = databaseName.toLowerCase(Locale.ROOT);
-        databaseNames.merge(lowercaseName, databaseName, (known, recovered) -> known.equals(lowercaseName) ? recovered : known);
     }
 
     private List<SchemaChangeEvent> parseDdl(P partition, String ddlStatements, String databaseName, O offset,

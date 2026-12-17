@@ -134,6 +134,7 @@ public class MariaDbConnectorTask extends BinlogSourceTask<MariaDbPartition, Mar
 
         this.schema = new MariaDbDatabaseSchema(connectorConfig, valueConverters, topicNamingStrategy, schemaNameAdjuster, lowerCaseTableNames, converterRegistry,
                 taskContext);
+        schema.initializeDatabaseNames(connection::availableDatabases);
 
         // Manual Bean Registration
         beanRegistryJdbcConnection = connectionFactory.newConnection();

@@ -5,7 +5,6 @@
  */
 package io.debezium.connector.binlog.jdbc;
 
-import java.util.Locale;
 import java.util.function.UnaryOperator;
 
 import io.debezium.relational.TableId;
@@ -69,10 +68,10 @@ public enum LowerCaseTableNames {
         if (tableId == null || !isCaseInsensitive()) {
             return tableId;
         }
-        final String tableName = this == STORED_IN_LOWERCASE
-                ? tableId.table().toLowerCase(Locale.ROOT)
-                : tableId.table();
-        return new TableId(toServerDatabaseName(tableId.catalog(), databaseNameResolver), tableId.schema(), tableName);
+        if (this == STORED_IN_LOWERCASE) {
+            return tableId.toLowercase();
+        }
+        return new TableId(toServerDatabaseName(tableId.catalog(), databaseNameResolver), tableId.schema(), tableId.table());
     }
 
     /**
@@ -87,7 +86,7 @@ public enum LowerCaseTableNames {
         if (databaseName == null || !isCaseInsensitive()) {
             return databaseName;
         }
-        final String lowercaseName = databaseName.toLowerCase(Locale.ROOT);
+        final String lowercaseName = TableId.catalogLookupKey(databaseName, true);
         if (this == STORED_IN_LOWERCASE) {
             return lowercaseName;
         }
