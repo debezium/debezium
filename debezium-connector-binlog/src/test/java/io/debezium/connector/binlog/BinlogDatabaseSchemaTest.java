@@ -172,6 +172,51 @@ public abstract class BinlogDatabaseSchemaTest<C extends BinlogConnectorConfig, 
     }
 
     @Test
+    @FixFor("debezium/dbz#125")
+    void shouldPreserveDeclaredTableIdWhenRebuildingFromLowercaseBinlogMetadata() {
+        schema = getSchema(metadataKeyConfig().build(), LowerCaseTableNames.CASE_INSENSITIVE);
+        schema.refresh(metadataKeyTable().edit().setPrimaryKeyNames("id").create());
+        final var metadata = metadataKeyTableMap();
+        final var binlogId = METADATA_KEY_TABLE_ID.toLowercase();
+        metadata.setTable(binlogId.table());
+
+        assertThat(schema.registerTableFromBinlogMetadata(metadata)).isTrue();
+        assertTableId(binlogId, METADATA_KEY_TABLE_ID);
+        assertThat(schema.assignTableNumber(42, binlogId)).isTrue();
+        assertThat(schema.getTableId(42)).isEqualTo(METADATA_KEY_TABLE_ID);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    void shouldUseServerNameForUnknownTableInBinlogMetadata() {
+        schema = getSchema(metadataKeyConfig().build(), LowerCaseTableNames.STORED_IN_LOWERCASE);
+        assertThat(schema.registerTableFromBinlogMetadata(metadataKeyTableMap())).isTrue();
+        assertTableId(METADATA_KEY_TABLE_ID, METADATA_KEY_TABLE_ID.toLowercase());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    void shouldInvalidateLowercaseBinlogMetadataAfterMixedCaseDdl() {
+        final var config = metadataKeyConfig().build();
+        schema = getSchema(config, LowerCaseTableNames.CASE_INSENSITIVE);
+        schema.initializeStorage();
+        schema.refresh(metadataKeyTable().edit().setPrimaryKeyNames("id").create());
+        final var metadata = metadataKeyTableMap();
+        metadata.setTable(METADATA_KEY_TABLE_ID.toLowercase().table());
+        assertThat(schema.registerTableFromBinlogMetadata(metadata)).isTrue();
+
+        final var partition = initializePartition(connectorConfig, config);
+        final var offset = initializeOffset(connectorConfig);
+        offset.setBinlogStartPoint("binlog.001", 400);
+        schema.parseStreamingDdl(partition, "ALTER TABLE metadataKeys ADD COLUMN extra INT", METADATA_KEY_TABLE_ID.catalog(), offset, Instant.now())
+                .forEach(schema::applySchemaChange);
+        assertThat(schema.tableFor(METADATA_KEY_TABLE_ID).columnWithName("extra")).isNotNull();
+
+        assertThat(schema.registerTableFromBinlogMetadata(metadata)).isTrue();
+        assertThat(schema.tableFor(METADATA_KEY_TABLE_ID).columnWithName("extra")).isNull();
+    }
+
+    @Test
     void shouldPreserveDecodedEnumAndSetMetadataValues() {
         schema = getSchema(metadataKeyConfig().build());
         final String[] options = { "plain", "a''b", "'quoted'", "\"quoted\"", "a\\'b", "a\\nb", "`quoted`", "" };

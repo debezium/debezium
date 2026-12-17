@@ -318,13 +318,16 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
         }
         // Rebuild after either parsed DDL invalidates the registration or TABLE_MAP metadata changes.
         // The latter also catches schema changes made with sql_log_bin=OFF.
-        final TableMapMetadataSnapshot registered = tablesRegisteredFromBinlogMetadata.get(tableId);
+        final TableId lookupKey = metadataRegistrationKey(tableId);
+        final TableMapMetadataSnapshot registered = tablesRegisteredFromBinlogMetadata.get(lookupKey);
         if (registered != null && registered.matches(metadata) && schemaFor(tableId) != null) {
             return true;
         }
-        final Table table = metadataTableBuilder.build(tableId, metadata);
-        validateBinlogMetadataKey(table);
         final Table previousTable = tableFor(tableId);
+        // TABLE_MAP can be lowercase even when the server preserves the declared name.
+        final TableId schemaId = previousTable != null ? previousTable.id() : toServerTableId(tableId);
+        final Table table = metadataTableBuilder.build(schemaId, metadata);
+        validateBinlogMetadataKey(table);
         if (registered == null && previousTable != null) {
             final List<String> previousKeyColumns = keyColumnNames(previousTable);
             final List<String> reconstructedKeyColumns = keyColumnNames(table);
@@ -335,7 +338,7 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
             }
         }
         refresh(table);
-        tablesRegisteredFromBinlogMetadata.put(tableId, TableMapMetadataSnapshot.of(metadata));
+        tablesRegisteredFromBinlogMetadata.put(lookupKey, TableMapMetadataSnapshot.of(metadata));
         return true;
     }
 
@@ -431,6 +434,10 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
         }
     }
 
+    private TableId metadataRegistrationKey(TableId tableId) {
+        return tableId.lookupKey(isTableIdCaseInsensitive());
+    }
+
     /**
      * Mark tables affected by parsed DDL statements as dirty so that the next {@code TABLE_MAP} event
      * rebuilds their schema from the binlog metadata. Statements that cannot be attributed to a specific
@@ -451,11 +458,11 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
                 tablesRegisteredFromBinlogMetadata.clear();
                 return;
             }
-            tablesRegisteredFromBinlogMetadata.remove(tableId);
+            tablesRegisteredFromBinlogMetadata.remove(metadataRegistrationKey(tableId));
             if (event instanceof DdlParserListener.TableAlteredEvent alteredEvent) {
                 final TableId previousTableId = alteredEvent.previousTableId();
                 if (previousTableId != null) {
-                    tablesRegisteredFromBinlogMetadata.remove(previousTableId);
+                    tablesRegisteredFromBinlogMetadata.remove(metadataRegistrationKey(previousTableId));
                 }
             }
         }));
