@@ -49,7 +49,7 @@ public class BlockingSnapshotScnTest {
         // Two redo threads after a restart: thread 1 last committed at 150, thread 2 at 100. Streaming
         // must reach 150, not just thread 2's 100, before the snapshot may read.
         final CommitScn commitScn = CommitScn.valueOf("150:1:0a0b0c,100:2:0d0e0f");
-        assertThat(commitScn.getMaxCommittedScn()).isEqualTo(Scn.valueOf(150));
+        assertThat(commitScn.getMaxCheckpointScn()).isEqualTo(Scn.valueOf(150));
 
         assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(120), commitScn).isNull()).isTrue();
         assertThat(BufferedLogMinerStreamingChangeEventSource.resolveBlockingSnapshotScn(Scn.valueOf(149), commitScn).isNull()).isTrue();

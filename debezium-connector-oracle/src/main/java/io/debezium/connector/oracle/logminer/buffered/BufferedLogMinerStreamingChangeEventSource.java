@@ -279,7 +279,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     private void executeBlockingSnapshotAtProcessedPosition() throws InterruptedException {
         final Scn offsetScn = getOffsetContext().getScn();
         if (BlockingSnapshotBoundaryMode.READ_POSITION.equals(getConfig().getLogMiningBlockingSnapshotBoundaryMode())) {
-            final Scn maxCommittedScn = getOffsetContext().getCommitScn().getMaxCommittedScn();
+            final Scn maxCommittedScn = getOffsetContext().getCommitScn().getMaxCheckpointScn();
             final Scn snapshotScn = resolveBlockingSnapshotScn(processedUpToScn, getOffsetContext().getCommitScn());
             if (snapshotScn.isNull()) {
                 logBlockingSnapshotDeferral(maxCommittedScn, offsetScn);
@@ -336,7 +336,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
      */
     @VisibleForTesting
     static Scn resolveBlockingSnapshotScn(Scn processedUpToScn, CommitScn commitScn) {
-        return resolveBlockingSnapshotScn(processedUpToScn, commitScn == null ? Scn.NULL : commitScn.getMaxCommittedScn());
+        return resolveBlockingSnapshotScn(processedUpToScn, commitScn == null ? Scn.NULL : commitScn.getMaxCheckpointScn());
     }
 
     /**
