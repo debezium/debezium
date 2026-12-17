@@ -883,4 +883,71 @@ class DebeziumDescriptorSchemaCreatorTest {
             }
         };
     }
+
+    @Test
+    void shouldExposeExcludes() {
+        ComponentMetadata metadata = createMetadataWithExcludes();
+        DebeziumDescriptorSchemaCreator creator = new DebeziumDescriptorSchemaCreator(
+                metadata,
+                f -> true);
+
+        io.debezium.schemagenerator.model.debezium.ComponentDescriptor descriptor = creator.buildDescriptor();
+
+        Property includeProp = findProperty(descriptor, "field.include.list");
+        assertThat(includeProp.excludes()).containsExactly("field.exclude.list");
+
+        Property excludeProp = findProperty(descriptor, "field.exclude.list");
+        assertThat(excludeProp.excludes()).containsExactly("field.include.list");
+    }
+
+    @Test
+    void shouldOmitExcludesWhenNotDeclared() {
+        ComponentMetadata metadata = createBasicComponentMetadata();
+        DebeziumDescriptorSchemaCreator creator = new DebeziumDescriptorSchemaCreator(
+                metadata,
+                f -> true);
+
+        io.debezium.schemagenerator.model.debezium.ComponentDescriptor descriptor = creator.buildDescriptor();
+
+        Property prop = descriptor.properties().get(0);
+        assertThat(prop.excludes()).isNull();
+    }
+
+    private ComponentMetadata createMetadataWithExcludes() {
+        return new ComponentMetadata() {
+            @Override
+            public ComponentDescriptor getComponentDescriptor() {
+                return new ComponentDescriptor("io.debezium.test.TestConnector", "1.0.0");
+            }
+
+            @Override
+            public Field.Set getComponentFields() {
+                // withExcludes is called first so that the later with* calls prove the relation survives copying
+                Field includeField = Field.create("field.include.list")
+                        .withExcludes("field.exclude.list")
+                        .withDisplayName("Include Fields")
+                        .withType(ConfigDef.Type.LIST)
+                        .withWidth(ConfigDef.Width.LONG)
+                        .withImportance(ConfigDef.Importance.MEDIUM)
+                        .withDescription("Fields to include")
+                        .withGroup(Field.createGroupEntry(Field.Group.FILTERS));
+
+                Field excludeField = Field.create("field.exclude.list")
+                        .withExcludes("field.include.list")
+                        .withDisplayName("Exclude Fields")
+                        .withType(ConfigDef.Type.LIST)
+                        .withWidth(ConfigDef.Width.LONG)
+                        .withImportance(ConfigDef.Importance.MEDIUM)
+                        .withDescription("Fields to exclude")
+                        .withGroup(Field.createGroupEntry(Field.Group.FILTERS));
+
+                ConfigDefinition config = ConfigDefinition.editor()
+                        .name("Test")
+                        .group(Field.Group.CONNECTOR, includeField, excludeField)
+                        .create();
+
+                return Field.setOf(config.all());
+            }
+        };
+    }
 }
