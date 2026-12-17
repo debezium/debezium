@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -233,20 +232,13 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                 && left.lookupKey(true).equals(right.lookupKey(true));
     }
 
-    /**
-     * Returns the identifier of the table schema for the data collection being snapshotted, so that snapshot events use the
-     * same name as streamed events. It can differ in case from the requested data collection when table identifiers are
-     * case-insensitive.
-     */
     @SuppressWarnings("unchecked")
     private T currentDataCollectionSchemaId() {
-        final T dataCollectionId = context.currentDataCollectionId().getId();
-        if (!databaseSchema.isTableIdCaseInsensitive()) {
-            // The table schema is found by the identical identifier
-            return dataCollectionId;
+        // The table used to read this chunk already carries the declared name for every row in the window.
+        if (databaseSchema.isTableIdCaseInsensitive() && currentTable != null) {
+            return (T) currentTable.id();
         }
-        final Table table = databaseSchema.tableFor((TableId) dataCollectionId);
-        return table != null ? (T) table.id() : dataCollectionId;
+        return context.currentDataCollectionId().getId();
     }
 
     /**
@@ -691,10 +683,8 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
     }
 
     protected boolean isSameDatabase(String first, String second) {
-        if (databaseSchema.isTableIdCaseInsensitive()) {
-            return first.toLowerCase(Locale.ROOT).equals(second.toLowerCase(Locale.ROOT));
-        }
-        return first.equals(second);
+        final boolean caseInsensitive = databaseSchema.isTableIdCaseInsensitive();
+        return TableId.catalogLookupKey(first, caseInsensitive).equals(TableId.catalogLookupKey(second, caseInsensitive));
     }
 
     /**
@@ -703,11 +693,11 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
      */
     protected Optional<String> getDatabaseName(Object dataCollectionId) {
 
-        if (dataCollectionId instanceof io.debezium.relational.TableId tableId) {
+        if (dataCollectionId instanceof TableId tableId) {
             return Optional.ofNullable(tableId.catalog());
         }
         if (dataCollectionId instanceof String tableId) {
-            return Optional.ofNullable(io.debezium.relational.TableId.parse(tableId).catalog());
+            return Optional.ofNullable(TableId.parse(tableId).catalog());
         }
 
         return Optional.empty();

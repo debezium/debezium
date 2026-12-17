@@ -441,10 +441,11 @@ public abstract class BinlogConnectorConnection extends JdbcConnection {
     }
 
     /**
-     * Return whether the table identifiers are case-sensitive.
-     *
-     * @return {@code true} if the table identifiers are case-sensitive, {@code false} otherwise
+     * @return {@code true} if the server compares table identifiers case-insensitively
+     * @deprecated The historical return value is the inverse of what the name suggests.
+     *             Use {@code lowerCaseTableNames().isCaseInsensitive()} instead.
      */
+    @Deprecated
     public boolean isTableIdCaseSensitive() {
         return lowerCaseTableNames().isCaseInsensitive();
     }
