@@ -176,14 +176,15 @@ public abstract class BinlogLowerCaseTableNamesIT<C extends SourceConnector>
                 .with(CommonConnectorConfig.SIGNAL_DATA_COLLECTION, (database + ".Dbz_Signal").toUpperCase(Locale.ROOT))
                 .with(CommonConnectorConfig.INCREMENTAL_SNAPSHOT_CHUNK_SIZE, 2)
                 .build();
+        // The database is empty at startup, so no existing table can supply its name.
+        execute(null, "CREATE DATABASE " + database);
         start(getConnectorClass(), config);
         waitForStreamingRunning(getConnectorName(), SERVER_NAME);
 
-        execute(null,
-                "CREATE DATABASE " + database,
-                "CREATE TABLE " + database + ".Dbz_Signal (id VARCHAR(64) PRIMARY KEY, type VARCHAR(32) NOT NULL, data VARCHAR(2048))",
-                "CREATE TABLE " + database + ".Member (id INT PRIMARY KEY, name VARCHAR(30))",
-                "INSERT INTO " + database + ".Member VALUES (1, 'one'), (2, 'two'), (3, 'three')");
+        execute(database,
+                "CREATE TABLE Dbz_Signal (id VARCHAR(64) PRIMARY KEY, type VARCHAR(32) NOT NULL, data VARCHAR(2048))",
+                "CREATE TABLE Member (id INT PRIMARY KEY, name VARCHAR(30))",
+                "INSERT INTO Member VALUES (1, 'one'), (2, 'two'), (3, 'three')");
         assertThat(consumeRecordsByTopic(3).recordsForTopic(topicName(database, "Member"))).hasSize(3);
 
         execute(database, String.format(

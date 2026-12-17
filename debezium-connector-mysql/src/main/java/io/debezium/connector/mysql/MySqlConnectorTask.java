@@ -125,6 +125,7 @@ public class MySqlConnectorTask extends BinlogSourceTask<MySqlPartition, MySqlOf
 
         this.schema = new MySqlDatabaseSchema(connectorConfig, valueConverters, topicNamingStrategy, schemaNameAdjuster, lowerCaseTableNames, converterRegistry,
                 taskContext);
+        schema.initializeDatabaseNames(connection::availableDatabases);
 
         // Manual Bean Registration
         beanRegistryJdbcConnection = connectionFactory.newConnection();

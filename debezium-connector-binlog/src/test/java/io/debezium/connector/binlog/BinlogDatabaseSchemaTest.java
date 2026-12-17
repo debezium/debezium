@@ -808,6 +808,27 @@ public abstract class BinlogDatabaseSchemaTest<C extends BinlogConnectorConfig, 
         assertThat(schema.schemaFor(retained)).isSameAs(otherSchema);
     }
 
+    @Test
+    @FixFor("debezium/dbz#125")
+    void shouldKeepTheServerNameOfAnEmptyDatabaseAfterRecovery() throws InterruptedException {
+        final var config = DATABASE.defaultConfigWithoutDatabaseFilter().build();
+        schema = getSchema(config, LowerCaseTableNames.CASE_INSENSITIVE);
+        schema.initializeStorage();
+        final var partition = initializePartition(connectorConfig, config);
+        final var offset = initializeOffset(connectorConfig);
+        offset.setBinlogStartPoint("binlog.001", 400);
+        schema.parseStreamingDdl(partition, "CREATE DATABASE MyDb", null, offset, Instant.now()).forEach(schema::applySchemaChange);
+        schema.close();
+
+        schema = getSchema(config, LowerCaseTableNames.CASE_INSENSITIVE);
+        schema.initializeDatabaseNames(() -> List.of("MyDb"));
+        schema.recover(Offsets.of(partition, offset));
+        schema.parseStreamingDdl(partition, "CREATE TABLE Member (id INT PRIMARY KEY)", "mydb", offset, Instant.now())
+                .forEach(schema::applySchemaChange);
+
+        assertTableId(new TableId("mydb", null, "member"), new TableId("MyDb", null, "Member"));
+    }
+
     /**
      * Applies DDL that names a database and tables with mixed case, the way the statements are recorded in the binlog.
      */
