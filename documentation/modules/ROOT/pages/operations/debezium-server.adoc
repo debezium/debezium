@@ -2568,6 +2568,13 @@ The connection https://github.com/rabbitmq/rabbitmq-java-client/blob/main/src/ma
 | 30000
 | Defines the maximum time in milliseconds to wait a confirm from the broker after publishing a message.
 
+|[[rabbitmq-mandatory]]<<rabbitmq-mandatory, `debezium.sink.rabbitmq.mandatory`>>
+| false
+|(Optional) If `true`, messages are published with the mandatory flag, and the batch fails when the broker cannot route a message to any queue.
+The offsets of a failed batch are not committed, so its records are sent again after the server restarts.
+If `false`, the broker drops an unroutable message without reporting an error.
+A message routed through an https://www.rabbitmq.com/docs/ae[alternate exchange] counts as routed.
+
 |[[rabbitmq-exchange]]<<rabbitmq-exchange, `debezium.sink.rabbitmq.exchange`>>
 | _topic name_
 |(Optional) Exchange name to use when publishing messages.
