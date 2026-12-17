@@ -61,7 +61,7 @@ public abstract class RelationalDatabaseSchema implements DatabaseSchema<TableId
         this.customKeysMapper = customKeysMapper;
 
         this.schemasByTableId = new SchemasByTableId(config.createSchemaStorage(tableIdCaseInsensitive));
-        this.tables = new Tables(tableIdCaseInsensitive, config);
+        this.tables = new Tables(tableIdCaseInsensitive, config, schemasByTableId::remove);
         this.tableIdCaseInsensitive = tableIdCaseInsensitive;
         this.taskContext = taskContext;
     }
