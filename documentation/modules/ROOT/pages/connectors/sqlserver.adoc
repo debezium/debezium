@@ -1461,7 +1461,7 @@ The `event_serial_no` field differentiates events that carry the same position i
 * When a primary key is updated SQL Server emits two events. A _delete_ event for the removal of the record with the old primary key value and a _create_ event for the addition of the record with the new primary key.
 If both operations carry the same commit and change LSNs, their event numbers are `1` and `2`, respectively; otherwise both events have the number `1`.
 +
-The connector also publishes `command_id`, which is the SQL Server `__$command_id` value.
+The connector also publishes `command_id`, which is the SQL Server `+__$command_id+` value.
 In direct query mode, a primary key update produces a _delete_ event and a _create_ event that share the commit LSN and the change LSN.
 Both events carry `event_serial_no` with the value `1`.
 Use the `command_id` value to order them. The _delete_ event has the lower value.
