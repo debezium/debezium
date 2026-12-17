@@ -43,6 +43,7 @@ import io.debezium.pipeline.EventDispatcher;
 import io.debezium.pipeline.notification.IncrementalSnapshotNotificationService.TableScanCompletionStatus;
 import io.debezium.pipeline.notification.NotificationService;
 import io.debezium.pipeline.signal.SignalPayload;
+import io.debezium.pipeline.signal.actions.snapshotting.AdditionalCondition;
 import io.debezium.pipeline.signal.actions.snapshotting.SnapshotConfiguration;
 import io.debezium.pipeline.source.spi.DataChangeEventListener;
 import io.debezium.pipeline.source.spi.SnapshotProgressListener;
@@ -76,6 +77,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         implements IncrementalSnapshotChangeEventSource<P, T> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AbstractIncrementalSnapshotChangeEventSource.class);
+    private static final int CASE_INSENSITIVE_FLAGS = Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
 
     protected final RelationalDatabaseConnectorConfig connectorConfig;
     private final Clock clock;
@@ -220,12 +222,15 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         if (dataCollectionId == null || context.currentDataCollectionId() == null) {
             return false;
         }
-        final T requested = context.currentDataCollectionId().getId();
-        if (requested.equals(dataCollectionId)) {
+        return sameDataCollection(context.currentDataCollectionId().getId(), dataCollectionId);
+    }
+
+    private boolean sameDataCollection(DataCollectionId first, DataCollectionId second) {
+        if (first.equals(second)) {
             return true;
         }
-        return databaseSchema.isTableIdCaseInsensitive() && requested instanceof TableId requestedTable && dataCollectionId instanceof TableId eventTable
-                && requestedTable.lookupKey(true).equals(eventTable.lookupKey(true));
+        return databaseSchema.isTableIdCaseInsensitive() && first instanceof TableId left && second instanceof TableId right
+                && left.lookupKey(true).equals(right.lookupKey(true));
     }
 
     /**
@@ -616,7 +621,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         }
 
         final List<DataCollection<T>> newDataCollectionIds = context.addDataCollectionNamesToSnapshot(correlationId, expandedDataCollectionIds,
-                snapshotConfiguration.getAdditionalConditions(),
+                additionalConditionsForSnapshot(snapshotConfiguration.getAdditionalConditions()),
                 snapshotConfiguration.getSurrogateKey());
 
         validateSignalTableConfiguration(newDataCollectionIds);
@@ -635,6 +640,20 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             notificationService.incrementalSnapshotNotificationService().notifyDataCollectionsResolved(context, partition, offsetContext);
             readChunk(partition, offsetContext);
         }
+    }
+
+    // A condition must match the same spelling as the collection selector, or the snapshot would read unfiltered rows.
+    private List<AdditionalCondition> additionalConditionsForSnapshot(List<AdditionalCondition> conditions) {
+        if (conditions.isEmpty() || !databaseSchema.isTableIdCaseInsensitive()) {
+            return conditions;
+        }
+        return conditions.stream().map(condition -> {
+            final Pattern pattern = condition.getDataCollection();
+            return AdditionalCondition.AdditionalConditionBuilder.builder()
+                    .dataCollection(Pattern.compile(pattern.pattern(), pattern.flags() | CASE_INSENSITIVE_FLAGS))
+                    .filter(condition.getFilter())
+                    .build();
+        }).toList();
     }
 
     /**
@@ -714,25 +733,24 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             context.unsetCorrelationId();
             return;
         }
-        final List<String> expandedDataCollectionIds = expandAndDedupeDataCollectionIds(dataCollectionsToStop);
+        // The queue can contain names from an earlier offset or a table that was unknown when the snapshot started.
+        // Match against those IDs so a later change in the schema's spelling cannot prevent removal.
+        final List<T> queued = context.getDataCollections().stream().map(DataCollection::getId).toList();
+        final List<T> matches = dataCollectionsToStop.stream()
+                .flatMap(expression -> matchingQueuedCollections(expression, queued))
+                .distinct()
+                .toList();
         final List<String> stopped = new ArrayList<>();
-        LOGGER.info("Removing '{}' collections from incremental snapshot", expandedDataCollectionIds);
-        // Iterate and remove any collections that are not current.
-        // If current is marked for removal, delay that until after others have been removed.
+        LOGGER.info("Removing '{}' collections from incremental snapshot", matches);
+        // Remove queued collections first so advancing the current one cannot start a collection being stopped.
         TableId stopCurrentTableId = null;
-        for (String dataCollectionId : expandedDataCollectionIds) {
-            final TableId collectionId = TableId.parse(dataCollectionId);
-            if (currentTable != null && currentTable.id().equals(collectionId)) {
+        for (T collectionId : matches) {
+            if (currentTable != null && sameDataCollection(currentTable.id(), collectionId)) {
                 stopCurrentTableId = currentTable.id();
             }
-            else {
-                if (context.removeDataCollectionFromSnapshot(dataCollectionId)) {
-                    stopped.add(dataCollectionId);
-                    LOGGER.info("Removed '{}' from incremental snapshot collection list.", collectionId);
-                }
-                else {
-                    LOGGER.warn("Could not remove '{}', collection is not part of the incremental snapshot.", collectionId);
-                }
+            else if (context.removeDataCollectionFromSnapshot(collectionId.identifier())) {
+                stopped.add(collectionId.identifier());
+                LOGGER.info("Removed '{}' from incremental snapshot collection list.", collectionId);
             }
         }
         // If current is requested to stop, proceed with stopping it.
@@ -755,6 +773,17 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         LOGGER.info("Removed collections from incremental snapshot: '{}'", stopped);
     }
 
+    private Stream<T> matchingQueuedCollections(String expression, List<T> queued) {
+        final Pattern pattern = dataCollectionPattern(expression);
+        final List<T> matches = queued.stream().filter(id -> pattern.matcher(id.identifier()).matches()).toList();
+        if (!matches.isEmpty()) {
+            return matches.stream();
+        }
+        // As for start signals, an unmatched expression may be a literal ID containing regex metacharacters.
+        final TableId literal = parseLiteralTableId(expression);
+        return literal == null ? Stream.empty() : queued.stream().filter(id -> sameDataCollection(id, literal));
+    }
+
     /**
      * Expands the string-based list of data collection ids if supplied using regex to a list of
      * all matching explicit data collection ids.
@@ -767,6 +796,11 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
                 .collect(Collectors.toList());
     }
 
+    private Pattern dataCollectionPattern(String expression) {
+        final int flags = databaseSchema.isTableIdCaseInsensitive() ? CASE_INSENSITIVE_FLAGS : 0;
+        return Pattern.compile(expression, flags);
+    }
+
     /**
      * Expands a single, possibly regex-based, data collection id to the ids of the data collections it
      * matches. An id matching none may still be the literal id of a data collection, spelled in another
@@ -775,8 +809,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
      */
     private Stream<String> expandDataCollectionId(String dataCollectionId) {
 
-        // Ignore case if the database compares table identifiers that way
-        final Pattern pattern = Pattern.compile(dataCollectionId, databaseSchema.isTableIdCaseInsensitive() ? Pattern.CASE_INSENSITIVE : 0);
+        final Pattern pattern = dataCollectionPattern(dataCollectionId);
         final List<String> ids = databaseSchema
                 .tableIds()
                 .stream()
@@ -793,14 +826,17 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
      * table ids, so that it has the parts the connector's own ids have, which the table filter evaluates.
      */
     private String toDeclaredIdentifier(String dataCollectionId) {
+        final TableId tableId = parseLiteralTableId(dataCollectionId);
+        final Table table = tableId != null ? databaseSchema.tableFor(tableId) : null;
+        return table != null ? table.id().identifier() : dataCollectionId;
+    }
 
+    private TableId parseLiteralTableId(String expression) {
         try {
-            final TableId tableId = TableId.parse(dataCollectionId, connectorConfig.useCatalogBeforeSchema());
-            final Table table = tableId != null ? databaseSchema.tableFor(tableId) : null;
-            return table != null ? table.id().identifier() : dataCollectionId;
+            return TableId.parse(expression, connectorConfig.useCatalogBeforeSchema());
         }
         catch (IllegalArgumentException e) {
-            return dataCollectionId;
+            return null;
         }
     }
 

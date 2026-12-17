@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.regex.Pattern;
 
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
@@ -48,6 +49,7 @@ import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.junit.relational.TestRelationalDatabaseConfig;
 import io.debezium.pipeline.notification.NotificationService;
 import io.debezium.pipeline.signal.SignalPayload;
+import io.debezium.pipeline.signal.actions.snapshotting.AdditionalCondition;
 import io.debezium.pipeline.signal.actions.snapshotting.SnapshotConfiguration;
 import io.debezium.pipeline.source.spi.SnapshotProgressListener;
 import io.debezium.pipeline.spi.OffsetContext;
@@ -194,12 +196,7 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
     }
 
     /**
-     * Both the start- and the stop-snapshot signal identify their data collections with regular expressions,
-     * which are expanded to the ids known to the database schema. On a connector whose table ids are
-     * case-insensitive (MySQL with {@code lower_case_table_names} set to a non-zero value) the schema keys
-     * its tables by the lower-cased ids, while the tables themselves retain the case they were declared
-     * with. Unless both signals expand to the very same id, the stop signal does not find the collection it
-     * is to remove, the aborted snapshot keeps its collections and leaks into the next one.
+     * Stopping a snapshot must empty the queue even when lookup keys and declared table IDs differ in case.
      */
     @ParameterizedTest(name = "started with \"{0}\"")
     @ValueSource(strings = { ".*", "testdb\\..*", "testdb\\.mytable", "testdb.MyTable", "testdb.MYTABLE" })
@@ -215,6 +212,76 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
         source.readChunk(null, offsetContext);
 
         assertThat(context.snapshotRunning()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    public void shouldStopSnapshotWhenTableBecomesKnownInAnotherCase() throws Exception {
+        final var context = pausedSnapshotContext();
+        source = newSource(caseInsensitiveSchemaContaining());
+        startSnapshotOf("testdb.mytable");
+
+        final var declared = new TableId("TestDb", null, "MyTable");
+        source = newSource(caseInsensitiveSchemaContaining(declared));
+        source.requestStopSnapshot(null, offsetContext, Map.of(), List.of(".*"));
+        source.readChunk(null, offsetContext);
+
+        assertThat(context.snapshotRunning()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    public void shouldMatchUnicodePatternsWhenStartingAndStoppingSnapshots() throws Exception {
+        final var context = pausedSnapshotContext();
+        final var first = new TableId("TestDb", null, "École");
+        final var second = new TableId("TestDb", null, "Other");
+        source = newSource(caseInsensitiveSchemaContaining(first, second));
+
+        final var pattern = "TESTDB\\.éc.*";
+        final var condition = AdditionalCondition.AdditionalConditionBuilder.builder()
+                .dataCollection(Pattern.compile(pattern, Pattern.CASE_INSENSITIVE))
+                .filter("id > 10")
+                .build();
+        final var config = SnapshotConfiguration.Builder.builder().dataCollections(List.of("TESTDB\\.ÉC.*", "TestDb.Other"))
+                .addCondition(condition).surrogateKey("").build();
+        source.addDataCollectionNamesToSnapshot(new SignalPayload<>(null, "signal-1", "execute-snapshot", null, offsetContext, Map.of()), config);
+
+        assertThat(context.getDataCollections()).extracting(DataCollection::getId).containsExactly(first, second);
+        assertThat(context.getDataCollections().get(0).getAdditionalCondition()).contains("(id > 10)");
+        assertThat(context.getDataCollections().get(1).getAdditionalCondition()).isEmpty();
+        source.requestStopSnapshot(null, offsetContext, Map.of(), List.of(pattern));
+        source.readChunk(null, offsetContext);
+
+        assertThat(context.getDataCollections()).extracting(DataCollection::getId).containsExactly(second);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    public void shouldStopSnapshotOfLiteralTableContainingRegexMetacharacters() throws Exception {
+        final var context = pausedSnapshotContext();
+        source = newSource(caseInsensitiveSchemaContaining(new TableId("TestDb", null, "Member$History")));
+        startSnapshotOf("TestDb.Member$History");
+        assertThat(context.snapshotRunning()).isTrue();
+
+        source.requestStopSnapshot(null, offsetContext, Map.of(), List.of("testdb.member$history"));
+        source.readChunk(null, offsetContext);
+
+        assertThat(context.snapshotRunning()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    public void shouldOnlyStopTheRequestedCaseForCaseSensitiveTables() throws Exception {
+        final var context = pausedSnapshotContext();
+        final var lower = new TableId("testdb", null, "member");
+        final var upper = new TableId("testdb", null, "Member");
+        source = newSource(schemaFilteredBy(id -> true, false, lower, upper));
+        startSnapshotOf("testdb.member", "testdb.Member");
+
+        source.requestStopSnapshot(null, offsetContext, Map.of(), List.of("testdb.Member"));
+        source.readChunk(null, offsetContext);
+
+        assertThat(context.getDataCollections()).extracting(DataCollection::getId).containsExactly(lower);
     }
 
     /**
@@ -398,20 +465,8 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
                 SnapshotConfiguration.Builder.builder().dataCollections(List.of(dataCollectionIds)).surrogateKey("").build());
     }
 
-    /**
-     * A schema that holds the given tables the way a connector with case-insensitive table ids does: the
-     * ids are lower-cased, the tables keep their original case.
-     */
     private RelationalDatabaseSchema caseInsensitiveSchemaContaining(TableId... tableIds) {
-        final Tables tables = new Tables(true);
-        for (TableId tableId : tableIds) {
-            tables.overwriteTable(Table.editor().tableId(tableId).create());
-        }
-
-        final RelationalDatabaseSchema databaseSchema = mock(RelationalDatabaseSchema.class);
-        when(databaseSchema.tableIds()).thenReturn(tables.tableIds());
-        when(databaseSchema.tableFor(any())).thenAnswer(invocation -> tables.forTable(invocation.getArgument(0, TableId.class)));
-        return databaseSchema;
+        return schemaFilteredBy(tableId -> true, true, tableIds);
     }
 
     /**
