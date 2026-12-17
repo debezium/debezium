@@ -66,7 +66,9 @@ public abstract class RelationalDatabaseSchema implements DatabaseSchema<TableId
         this.taskContext = taskContext;
     }
 
-    @Override
+    /**
+     * Returns whether the table and schema stores compare table identifiers case-insensitively.
+     */
     public boolean isTableIdCaseInsensitive() {
         return tableIdCaseInsensitive;
     }

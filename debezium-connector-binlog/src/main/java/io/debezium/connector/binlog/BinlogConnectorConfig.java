@@ -7,9 +7,9 @@ package io.debezium.connector.binlog;
 
 import java.sql.Types;
 import java.time.Duration;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.source.SourceConnector;
@@ -762,7 +762,7 @@ public abstract class BinlogConnectorConfig extends HistorizedRelationalDatabase
     private final boolean readOnlyConnection;
     private final boolean ignoreGtidOnRecovery;
     private final boolean resolveLikeTableSchema;
-    private LowerCaseTableNames lowerCaseTableNames = LowerCaseTableNames.CASE_SENSITIVE;
+    private Set<TableId> caseInsensitiveSignalTableIds = Set.of();
 
     /**
      * Create a binlog-based connector configuration.
@@ -805,16 +805,17 @@ public abstract class BinlogConnectorConfig extends HistorizedRelationalDatabase
      * @param lowerCaseTableNames the server setting; may not be null
      */
     public void setLowerCaseTableNames(LowerCaseTableNames lowerCaseTableNames) {
-        this.lowerCaseTableNames = Objects.requireNonNull(lowerCaseTableNames);
+        caseInsensitiveSignalTableIds = lowerCaseTableNames.isCaseInsensitive()
+                ? getSignalingDataCollectionTableIds().stream().map(id -> id.lookupKey(true)).collect(Collectors.toUnmodifiableSet())
+                : Set.of();
     }
 
     @Override
     public boolean isSignalDataCollection(DataCollectionId dataCollectionId) {
-        if (super.isSignalDataCollection(dataCollectionId)) {
-            return true;
+        if (caseInsensitiveSignalTableIds.isEmpty()) {
+            return super.isSignalDataCollection(dataCollectionId);
         }
-        return lowerCaseTableNames.isCaseInsensitive() && dataCollectionId instanceof TableId tableId
-                && getSignalingDataCollectionTableIds().stream().anyMatch(id -> id.toLowercase().equals(tableId.toLowercase()));
+        return dataCollectionId instanceof TableId tableId && caseInsensitiveSignalTableIds.contains(tableId.lookupKey(true));
     }
 
     @Override

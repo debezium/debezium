@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -219,7 +220,12 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         if (dataCollectionId == null || context.currentDataCollectionId() == null) {
             return false;
         }
-        return context.currentDataCollectionId().getId().equals(dataCollectionId) || currentDataCollectionSchemaId().equals(dataCollectionId);
+        final T requested = context.currentDataCollectionId().getId();
+        if (requested.equals(dataCollectionId)) {
+            return true;
+        }
+        return databaseSchema.isTableIdCaseInsensitive() && requested instanceof TableId requestedTable && dataCollectionId instanceof TableId eventTable
+                && requestedTable.lookupKey(true).equals(eventTable.lookupKey(true));
     }
 
     /**
@@ -654,15 +660,22 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         // Check if any data collection is from a different database than the signal table
         for (DataCollection<T> dataCollection : dataCollections) {
             Optional<String> targetDatabase = getDatabaseName(dataCollection.getId());
-            if (targetDatabase.isPresent() && !targetDatabase.get().equals(signalDatabase.get())) {
+            if (targetDatabase.isPresent() && !isSameDatabase(targetDatabase.get(), signalDatabase.get())) {
                 LOGGER.warn("Incremental snapshot for table '{}' in database '{}' is using signal table from database '{}'. " +
                         "This may result in incorrect partition/offset context in emitted events. " +
                         "For multi-database connectors, configure one signal table per database using a comma-separated list " +
                         "in 'signal.data.collection' property (e.g., 'db1.dbo.debezium_signal,db2.dbo.debezium_signal').",
-                        dataCollection.getId(), targetDatabase, signalDatabase);
+                        dataCollection.getId(), targetDatabase.get(), signalDatabase.get());
                 return;
             }
         }
+    }
+
+    protected boolean isSameDatabase(String first, String second) {
+        if (databaseSchema.isTableIdCaseInsensitive()) {
+            return first.toLowerCase(Locale.ROOT).equals(second.toLowerCase(Locale.ROOT));
+        }
+        return first.equals(second);
     }
 
     /**

@@ -44,6 +44,7 @@ import io.debezium.config.EnumeratedValue;
 import io.debezium.connector.SourceInfoStructMaker;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.JdbcConnection;
+import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.junit.relational.TestRelationalDatabaseConfig;
 import io.debezium.pipeline.notification.NotificationService;
 import io.debezium.pipeline.signal.SignalPayload;
@@ -51,6 +52,7 @@ import io.debezium.pipeline.signal.actions.snapshotting.SnapshotConfiguration;
 import io.debezium.pipeline.source.spi.SnapshotProgressListener;
 import io.debezium.pipeline.spi.OffsetContext;
 import io.debezium.pipeline.spi.Partition;
+import io.debezium.relational.AbstractPartition;
 import io.debezium.relational.Column;
 import io.debezium.relational.ColumnFilterMode;
 import io.debezium.relational.ExtendedMetadata;
@@ -289,6 +291,56 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
 
         source.processMessage(null, new TableId("testdb", null, "MyTable"), key, offsetContext);
         assertThat(source.window).isEmpty();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    public void shouldDeduplicateWindowBeforeTableSchemaIsKnown() throws Exception {
+        source = newSource(schemaFilteredBy(tableId -> true, true));
+        openWindowOfSnapshotOf("testdb.mytable");
+        final var key = keyOf(1);
+        source.window.put(key, new Object[]{ 1 });
+
+        source.processMessage(null, new TableId("Other", null, "MyTable"), key, offsetContext);
+        assertThat(source.window).containsKey(key);
+
+        source.processMessage(null, new TableId("TestDb", null, "MyTable"), key, offsetContext);
+        assertThat(source.window).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    @FixFor("debezium/dbz#125")
+    public void shouldCompareSignalAndSnapshotDatabasesUsingTableIdCaseSensitivity(boolean caseInsensitive) {
+        source = newSource(schemaFilteredBy(tableId -> true, caseInsensitive));
+        try (var log = LogInterceptor.forClass(AbstractIncrementalSnapshotChangeEventSource.class)) {
+            source.validateSignalTableConfiguration(List.of(new DataCollection<>(new TableId("Debezium", null, "products"))));
+            assertThat(log.containsWarnMessage("is using signal table from database")).isEqualTo(!caseInsensitive);
+
+            log.clear();
+            source.validateSignalTableConfiguration(List.of(new DataCollection<>(new TableId("other", null, "products"))));
+            assertThat(log.containsWarnMessage("is using signal table from database")).isTrue();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    @FixFor("debezium/dbz#125")
+    public void shouldSelectSignalTableForPartitionUsingDatabaseCaseSensitivity(boolean caseInsensitive) throws SQLException {
+        final var config = new TestRelationalDatabaseConfig(config(true).getConfig().edit()
+                .with(RelationalDatabaseConnectorConfig.SIGNAL_DATA_COLLECTION, "other.signal,Inventory.signal")
+                .build(), null, null, 0);
+        final var partition = new AbstractPartition("inventory") {
+            @Override
+            public Map<String, String> getSourcePartition() {
+                return Map.of("database", databaseName);
+            }
+        };
+        try (var connection = new JdbcConnection(config.getJdbcConfig(), c -> null, "\"", "\"")) {
+            source = new SignalBasedIncrementalSnapshotChangeEventSource<>(config, connection, null, schemaFilteredBy(id -> true, caseInsensitive),
+                    null, progressListener, null, notificationService);
+            assertThat(source.getSignalTableNameForPartition(partition)).isEqualTo(caseInsensitive ? "\"Inventory\".\"signal\"" : null);
+        }
     }
 
     /**
