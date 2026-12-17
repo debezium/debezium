@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -735,15 +736,18 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
                     final String dbName = toServerDatabaseName(parsedDbName);
                     final String sanitizedDbName = Strings.defaultIfEmpty(dbName, "");
                     if (acceptableDatabase(dbName)) {
+                        // Applying a server name can update the table definition. Resolve it once per event.
+                        final Map<DdlParserListener.Event, TableId> resolvedIds = new IdentityHashMap<>();
                         final Set<TableId> tableIds = new HashSet<>();
-                        events.forEach(event -> {
+                        for (var event : events) {
                             final TableId tableId = applyServerName(getTableId(event));
                             if (tableId != null) {
+                                resolvedIds.put(event, tableId);
                                 tableIds.add(tableId);
                             }
-                        });
+                        }
                         events.forEach(event -> {
-                            final TableId tableId = applyServerName(getTableId(event));
+                            final TableId tableId = resolvedIds.get(event);
                             handleTableEvent(offset, dbName, tableIds, sourceTime);
                             // For SET with multiple parameters
                             if (event instanceof DdlParserListener.TableCreatedEvent) {
