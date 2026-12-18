@@ -78,6 +78,10 @@ public class SourceInfo extends BaseSourceInfo {
      * the skip after a restart also compares.</li>
      * <li>XStream: the position of the LCR of the change.</li>
      * </ul>
+     * With LogMiner, the sequence orders the events only in part: by the commit SCN, and the events of a transaction by
+     * {@code txSeq}. Transactions of different RAC redo threads can commit at the same SCN, and the connector sends them
+     * in the order in which LogMiner returns them, so events of different transactions with the same commit SCN are not
+     * ordered relative to each other, not even by the transaction id.
      */
     @Override
     protected String sequence() {

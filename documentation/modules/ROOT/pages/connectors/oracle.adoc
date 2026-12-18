@@ -1897,7 +1897,12 @@ OpenLogReplicator:: The SCN and the index that OpenLogReplicator gives the chang
 XStream:: The position of the LCR of the change.
 +
 The `sequence` value of an event stays the same when the connector sends the event again after a restart.
-Do not use it to order the events: on Oracle RAC, transactions of different redo threads can commit at the same SCN.
+With the LogMiner adapters, the value orders the events only in part.
+An event with a lower commit SCN comes before an event with a higher one, and the events of one transaction come in the order of their `txSeq`.
+On Oracle RAC, transactions of different redo threads can commit at the same SCN, and the connector sends them in the order in which LogMiner returns them, which Oracle does not document.
+So events of different transactions with the same commit SCN are not ordered relative to each other, not even by their transaction ID.
+A consumer that keeps the highest position that it wrote must keep the `sequence` values of all the events at its highest commit SCN, not only of the last event.
+With the OpenLogReplicator and XStream adapters, do not use the value to order the events.
 Events that a snapshot reads have no `sequence`.
 
 `ts_ms`:: An optional field that, if present, contains the time (based on the system clock in the JVM that runs the Kafka Connect task) at which the connector processed the event.
