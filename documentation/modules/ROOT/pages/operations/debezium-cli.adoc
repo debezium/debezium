@@ -12,25 +12,25 @@ toc::[]
 endif::community[]
 
 The {prodname} Command-Line Interface (CLI) provides a unified terminal tool for managing the entire lifecycle of change data capture (CDC) pipelines.
-Whether you are developing and packaging standalone {prodname} Server distributions locally or managing distributed pipelines across multiple xref:operations/debezium-platform.adoc[{prodname} Management Platform], the CLI provides a consistent, developer-friendly interface.
+Whether you are developing and packaging standalone {prodname} Server distributions locally or managing distributed pipelines across multiple {link-prefix}:{link-platform}#debezium-platform[{prodname} Management Platform] instances, the CLI provides a consistent, developer-friendly interface.
 
-The CLI is packaged and distributed via https://www.jbang.dev/[JBang], allowing you to run or install it instantly without manually configuring Java classpaths or installing complex local toolchains.
+The CLI is packaged and distributed through https://www.jbang.dev/[JBang], enabling you to run or install it instantly without manually configuring Java classpaths or installing complex local toolchains.
 
 [[debezium-cli-architecture]]
-== Architecture and Subsystems
+== Architecture and subsystems
 
 The {prodname} CLI is structured into two complementary subsystems designed for distinct operational workflows:
 
-* **Build Subsystem (`init`, `validate`, `build`, `push`):**
+Build subsystem (`init`, `validate`, `build`, `push`)::
 Focuses on local development, packaging, and distribution.
-Governed by a declarative `dbz.yaml` project descriptor, the `build` subsystem uses embedded **Eclipse Aether (Maven Resolver)** to fetch runtime dependencies without a local Maven install, and **Google Jib Core** to assemble layered OCI container images without needing a running Docker daemon.
+Governed by a declarative `dbz.yaml` project descriptor, the `build` subsystem uses embedded Eclipse Aether (Maven Resolver) to fetch runtime dependencies without a local Maven install, and Google Jib Core to assemble layered OCI container images without needing a running Docker daemon.
 
-* **Platform Subsystem (`auth`, `catalog`, `connection`, `source`, `destination`, `transform`, `pipeline`, `switch`, `config`):**
-Interfaces directly with the REST API of the {prodname} Management Platform (Platform Conductor).
-It supports OIDC device-flow authentication, multi-environment profiles, live database schema discovery, credential validation against live source databases, and runtime signal dispatching to active pipelines.
+Platform subsystem (`auth`, `catalog`, `connection`, `source`, `destination`, `transform`, `pipeline`, `switch`, `config`)::
+Interfaces directly with the REST API of the {prodname} Management Platform (Platform conductor).
+It supports OpenID Connect (OIDC) device-flow authentication, multi-environment profiles, live database schema discovery, credential validation against live source databases, and runtime signal dispatching to active pipelines.
 
 [[debezium-cli-installation]]
-== Prerequisites and Installation
+== Prerequisites and installation
 
 [[debezium-cli-prerequisites]]
 === Prerequisites
@@ -66,12 +66,12 @@ $ jbang app install --force debezium@debezium
 ----
 
 [[debezium-cli-configuration]]
-== Global CLI Configuration
+== Global CLI configuration
 
 The CLI manages its global state and environment profiles in `~/.dbz/config.yaml`.
 This file maintains environment URLs, OIDC authentication settings, and container registry defaults.
 
-=== Managing Environments
+=== Managing environments
 
 When interacting with {prodname} Management Platform instances across different stages (for example, development, testing, and production), you can register environment URLs and switch between them:
 
@@ -98,7 +98,7 @@ Switched to environment: staging
 
 [NOTE]
 ====
-Alternatively, you can override the target platform address for any command using the `--platform-address` flag.
+Alternatively, you can override the target platform address for any command by using the `--platform-address` option.
 ====
 
 Each environment can also define the OIDC issuer and client ID that the CLI uses for authentication:
@@ -121,12 +121,12 @@ To set `issuer` and `clientId`, edit `~/.dbz/config.yaml`, pass `--issuer` and `
 ====
 
 [[debezium-cli-build-subsystem]]
-== Build Subsystem: Standalone Distributions and Containers
+== Build subsystem: Standalone distributions and containers
 
-The Build Subsystem provides a declarative, reproducible method to assemble custom {prodname} Server distributions and container images.
+The Build subsystem provides a declarative, reproducible method to assemble custom {prodname} Server distributions and container images.
 
 [[debezium-cli-init]]
-=== Scaffolding a Project (`init`)
+=== Scaffolding a project (`init`)
 
 To scaffold a new CDC project, run `debezium init` specifying the source database connector and target sink:
 
@@ -169,7 +169,7 @@ build:
 You can overwrite an existing `dbz.yaml` by passing the `--force` option.
 
 [[debezium-cli-validate]]
-=== Validating Project Configuration (`validate`)
+=== Validating project configuration (`validate`)
 
 The `validate` command parses `dbz.yaml` to ensure required fields are present, syntax is valid, and required environment variables are set:
 
@@ -181,7 +181,7 @@ $ debezium validate
 Project descriptor dbz.yaml is valid!
 ----
 
-If a mandatory variable is missing or a configuration property is invalid, the command returns exit code `1` and outputs descriptive errors:
+If a mandatory variable is missing or a configuration property is invalid, the command exits with code `1` and prints the following errors:
 
 [source,bash]
 ----
@@ -192,9 +192,9 @@ Validation failed with 1 error(s):
 ----
 
 [[debezium-cli-build]]
-=== Building Distributions and Container Images (`build`)
+=== Building distributions and container images (`build`)
 
-The `build` command resolves the runtime dependencies specified in `dbz.yaml` using embedded Eclipse Aether (fetching only the required connector and sink JARs from Maven Central) and packages the distribution.
+The `build` command uses embedded Eclipse Aether to resolve the runtime dependencies specified in `dbz.yaml`, fetching the required connector and sink JARs from Maven Central, and then packages the distribution.
 
 ==== Building a standalone ZIP distribution
 
@@ -206,7 +206,8 @@ $ debezium build
 This generates a standalone archive in the `target/` directory:
 `target/debezium-server-{debezium-version}.zip`
 
-The archive contains:
+The archive contains the following items:
+
 * The {prodname} Server runner JAR
 * All required runtime libraries for the chosen source connector and sink
 * Execution scripts (`run.sh` and `run.bat`)
@@ -221,7 +222,7 @@ $ cd target/dist
 $ ./run.sh
 ----
 
-==== Building a layered OCI container image (Daemonless)
+==== Building a layered OCI container image without a Docker daemon
 
 To build a container image without needing a local Docker daemon:
 
@@ -244,7 +245,7 @@ Built OCI image archive: target/debezium-server.tar (image: debezium-server:post
 Because Google Jib Core constructs the image layers directly in memory, this command can run in unprivileged CI/CD environments, rootless containers, and Kubernetes pods.
 
 [[debezium-cli-push]]
-=== Pushing Images to a Registry (`push`)
+=== Pushing images to a registry (`push`)
 
 Once `debezium build --image` produces `target/debezium-server.tar`, use `debezium push` to publish the image to a container registry:
 
@@ -263,57 +264,75 @@ $ debezium push --registry localhost:5001 --allow-insecure-registries
 ==== Credential resolution chain
 
 The `push` command resolves registry credentials in the following order:
+
 1. Environment variables: `DBZ_REGISTRY_USERNAME` and `DBZ_REGISTRY_PASSWORD`
 2. Configuration file: `registry.username` and `registry.password` in `~/.dbz/config.yaml`
 3. Docker credentials: Authentication tokens from `~/.docker/config.json`
 4. Anonymous push: If no credentials are found, the CLI attempts an anonymous push (useful for local development registries).
 
-[[debezium-cli-platform-subsystem]]
-== Platform Subsystem: Remote Orchestration
+CAUTION: Use environment variables or Docker credentials in production.
+Do not store registry credentials in `config.yaml`.
 
-The `platform` subsystem connects to the {prodname} Management Platform REST API (Platform Conductor) to discover resources, manage connections, inspect live database schemas, and orchestrate streaming pipelines.
+[[debezium-cli-platform-subsystem]]
+== Platform subsystem: Remote orchestration
+
+The `platform` subsystem connects to the Platform conductor REST API to discover resources, manage connections, inspect live database schemas, and orchestrate streaming pipelines.
 
 [[debezium-cli-authentication]]
 === Platform authentication
 
-Use the `auth` commands when the {prodname} Management Platform conductor has OIDC authentication enabled.
-The CLI uses the OAuth 2.0 Device Authorization Grant (RFC 8628).
-The CLI is a public client, so it does not use a client secret.
+Use the `auth` commands when the Platform conductor has OIDC authentication enabled.
+The CLI uses the OAuth 2.0 Device Authorization Grant (https://www.rfc-editor.org/info/rfc8628/[RFC 8628]).
+As a public client, the CLI authenticates without a client secret.
 
 ==== Signing in
 
+.Prerequisites
+
+* The identity provider client is public, has the Device Authorization Grant enabled, and includes the `conductor` audience in its access tokens.
+For more information, see {link-prefix}:{link-platform}#debezium-platform-iam[Identity and access management].
+
 .Procedure
 
-. Run `debezium auth login` with the identity provider issuer:
+. Run `debezium auth login`:
 +
 [source,bash]
 ----
 debezium auth login --issuer https://auth.example.com/realms/dmp
 ----
 +
-The `--issuer` option overrides `DEBEZIUM_OIDC_ISSUER` and the `issuer` field of the active environment in `~/.dbz/config.yaml`.
+Other ways to set the issuer are described in xref:debezium-cli-issuer-and-client-id-resolution-order[Issuer and client ID resolution order].
 . The CLI prints a verification URL and a user code.
-Open the URL in a browser and enter the code, or open the complete URL if the CLI prints one.
+If the URL already includes the code, open the URL.
+Otherwise, open the URL and enter the code.
 . Approve the request in the browser.
 After the issuer approves the device, the CLI stores the session and prints the signed-in identity.
 
-By default, the CLI requests the `openid profile email offline_access` scopes.
-Use `offline_access` so that the refresh token survives the identity provider's SSO idle timeout.
-If the issuer returns a refresh token that is not an offline token, the CLI warns you because the session expires with the SSO session.
+The CLI requests the `openid profile email offline_access` scopes by default.
+The `offline_access` scope lets the refresh token outlive the identity provider's SSO idle timeout.
+If the issuer returns a refresh token that is not an offline token, the CLI warns that the session expires with the SSO session.
 
-The CLI resolves the issuer in this order:
+[[debezium-cli-issuer-and-client-id-resolution-order]]
+==== Issuer and client ID resolution order
 
-. The `--issuer` option.
-. The `DEBEZIUM_OIDC_ISSUER` environment variable.
-. The `issuer` field of the active environment in `~/.dbz/config.yaml`.
-. The issuer of a session already stored for the platform.
+The CLI uses the first value that it finds for each setting, in the order shown in the following table:
 
-The CLI resolves the client ID in this order:
+[cols="15%,20%,25%,20%,20%",options="header"]
+|===
+| Setting | Command option | Environment variable | Field in `~/.dbz/config.yaml` (active environment) | Fallback
 
-. The `--client-id` option.
-. The `DEBEZIUM_OIDC_CLIENT_ID` environment variable.
-. The `clientId` field of the active environment in `~/.dbz/config.yaml`.
-. The default `dbz-cli`.
+| Issuer
+| `--issuer`
+| `DEBEZIUM_OIDC_ISSUER`
+| `issuer`
+| Issuer of a session already stored for the platform
+
+| Client ID
+| `--client-id`
+| `DEBEZIUM_OIDC_CLIENT_ID`
+| `clientId`
+| `dbz-cli`
+|===
 
 Use `--platform-address` to sign in to a platform that is not the active environment.
 The CLI stores a separate session for each platform address.
@@ -343,29 +362,23 @@ The access token stays in memory and is refreshed before it expires.
 The CLI refuses a login if the issuer does not return a refresh token.
 
 When a session exists for the platform, the CLI adds the `Authorization: Bearer` header to every platform API request.
-When no session exists, the CLI sends the request without a token, so a platform that does not use IAM continues to work.
+When no session exists, the CLI sends the request without a token, so a platform that does not use OIDC authentication continues to work.
 If the conductor returns `401 Unauthorized`, run `debezium auth login` for that platform.
-
-[NOTE]
-====
-The identity provider client must be public, have the Device Authorization Grant enabled, and include the `conductor` audience in its access tokens.
-For details, see xref:operations/debezium-platform.adoc#debezium-platform-iam[Identity and access management].
-====
 
 ==== Known limitations
 
-* The `pipeline logs --stream` command is not authenticated yet.
-`pipeline logs` without `--stream` is authenticated.
-* `debezium auth logout` posts the refresh token to the issuer's `end_session_endpoint`, the form that Keycloak accepts.
-Another issuer may refuse the request.
-The CLI warns you and still removes the local session.
+* In this release, the `pipeline logs --stream` command does not support authentication.
+The `pipeline logs` command does support authentication when you omit the `--stream` option.
+* `debezium auth logout` sends the refresh token to the issuer's `end_session_endpoint` in the format that Keycloak accepts.
+Other issuers might reject the request.
+If the request fails, the CLI displays a warning and still deletes the local session.
 * Two CLI processes that write the credentials file at the same time are not coordinated.
 The last writer wins, and with refresh token rotation, one of the processes can be left logged out.
 
 [[debezium-cli-catalog]]
-=== Discovering Components (`catalog`)
+=== Discovering components (`catalog`)
 
-The `catalog` commands allow you to explore source connectors, destinations, and transforms available in the platform:
+Use the `catalog` commands to explore the source connectors, destinations, and transforms available in the platform.
 
 ==== Listing available catalog components
 
@@ -410,7 +423,7 @@ $ debezium catalog get source io.debezium.connector.postgresql.PostgresConnector
 ----
 
 [[debezium-cli-connection]]
-=== Connection Management and Live Schema Discovery (`connection`)
+=== Connection management and live schema discovery (`connection`)
 
 The `connection` commands manage database connectivity profiles and provide live introspection capabilities.
 
@@ -457,7 +470,7 @@ $ debezium connection collections 1
 This allows operators to verify table names and schemas directly from the command line without opening database management tools.
 
 [[debezium-cli-sources-destinations-transforms]]
-=== Managing Sources, Destinations, and Transforms
+=== Managing sources, destinations, and transforms
 
 Sources, destinations, and transforms represent reusable platform building blocks:
 
@@ -483,7 +496,7 @@ $ debezium transform delete 1
 ----
 
 [[debezium-cli-pipeline]]
-=== Pipeline Lifecycle and Signaling (`pipeline`)
+=== Pipeline lifecycle and signaling (`pipeline`)
 
 Pipelines bind a source, one or more optional transforms, and a destination into an active data streaming workflow.
 
@@ -536,7 +549,7 @@ Signal sent to pipeline 1.
 ----
 
 [[debezium-cli-command-reference]]
-== Command Reference Summary
+== Command reference summary
 
 [cols="35%a,10%a,55%a",options="header"]
 |===
@@ -576,7 +589,7 @@ Signal sent to pipeline 1.
 
 |[[debezium-cli-command-catalog]]<<debezium-cli-command-catalog, `+catalog+`>>
 | `list`, `get`
-| Queries available source connectors, sinks, and transforms from the platform catalog.
+| Queries the platform catalog for available source connectors, destinations, and transforms.
 
 |[[debezium-cli-command-connection]]<<debezium-cli-command-connection, `+connection+`>>
 | `list`, `get`, `create`, `update`, `delete`, `validate`, `schemas`, `collections`
@@ -600,7 +613,7 @@ Signal sent to pipeline 1.
 |===
 
 [[debezium-cli-project-file-reference]]
-== `dbz.yaml` Schema Reference
+== `dbz.yaml` schema reference
 
 [cols="35%a,10%a,10%a,45%a",options="header"]
 |===
@@ -624,7 +637,8 @@ Signal sent to pipeline 1.
 |[[debezium-cli-property-debezium-source-config]]<<debezium-cli-property-debezium-source-config, `+debezium.source.config+`>>
 | `map`
 | Yes
-| Key-value configuration map for the source connector. Supports `${ENV_VAR:-default}` syntax.
+| Key-value configuration map for the source connector.
+Supports `${ENV_VAR:-default}` syntax.
 
 |[[debezium-cli-property-debezium-sink-type]]<<debezium-cli-property-debezium-sink-type, `+debezium.sink.type+`>>
 | `string`
@@ -634,7 +648,8 @@ Signal sent to pipeline 1.
 |[[debezium-cli-property-debezium-sink-config]]<<debezium-cli-property-debezium-sink-config, `+debezium.sink.config+`>>
 | `map`
 | Yes
-| Key-value configuration map for the sink adapter. Supports `${ENV_VAR:-default}` syntax.
+| Key-value configuration map for the sink adapter.
+Supports `${ENV_VAR:-default}` syntax.
 
 |[[debezium-cli-property-build-target]]<<debezium-cli-property-build-target, `+build.target+`>>
 | `string`
