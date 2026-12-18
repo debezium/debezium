@@ -3371,16 +3371,6 @@ To enable the service to write data to the target table, the following requireme
 [id="debezium-server-zerobus-grpc-route-configuration"]
 ===== gRPC route (`zerobus`)
 
-[NOTE]
-====
-The Zerobus Java SDK that the gRPC route uses includes native libraries for Linux and Windows only.
-To run the gRPC route on macOS, download the `libzerobus_jni-osx-aarch64.dylib` or `libzerobus_jni-osx-x86_64.dylib` file from the https://github.com/databricks/zerobus-sdk/releases[Zerobus SDK release] whose Java version matches the `zerobus-ingest-sdk` JAR file in the `lib` directory of {prodname} Server.
-Rename the file to `libzerobus_jni.dylib`, and add its directory to the Java library path, for example, by setting `JAVA_OPTS="-Djava.library.path=<directory>"` before you start {prodname} Server.
-Use the library from the same release as the JAR file, because the SDK verifies that the library matches its native interface.
-If a later SDK release includes the macOS libraries in the JAR file again, these steps are not needed.
-The REST route and the Kafka route do not use native libraries.
-====
-
 The following table describes the properties that control how Zerobus Ingest behaves when it uses gRPC streams to maintain connections between {prodname} and Zerobus endpoints.
 
 [cols="35%a,10%a,55%a",options="header"]
