@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
@@ -38,6 +39,7 @@ import io.debezium.connector.mongodb.TestHelper;
  *
  * @author Sungho Hwang
  */
+@SuppressKafkaInternalApiUsage("Requirements can be inlined")
 public class MongoEventRouterTestIT extends AbstractMongoConnectorIT {
     protected static final String DB_NAME = "db";
     protected static final String SERVER_NAME = "mongo";

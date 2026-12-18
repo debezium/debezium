@@ -21,6 +21,7 @@ import java.util.ServiceLoader;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.errors.SerializationException;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.Headers;
@@ -87,6 +88,7 @@ import io.debezium.schema.SchemaNameAdjuster;
  * Since Kafka converters has not support headers yet, right now CloudEvents converter use structured mode as the
  * default.
  */
+@SuppressKafkaInternalApiUsage("Requirements can be inlined, JsonConverter cannot, remove once public")
 public class CloudEventsConverter implements Converter, Versioned, ConfigDescriptor {
 
     private static final String EXTENSION_NAME_PREFIX = "iodebezium";

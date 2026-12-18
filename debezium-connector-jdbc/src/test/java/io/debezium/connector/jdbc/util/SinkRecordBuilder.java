@@ -15,6 +15,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
@@ -74,6 +75,7 @@ public class SinkRecordBuilder extends AbstractBaseJdbcSinkTest {
         return new SinkRecordTypeBuilder(Type.CLOUD_EVENT, config);
     }
 
+    @SuppressKafkaInternalApiUsage("JsonConverter cannot be inlined, remove once public")
     public static class SinkRecordTypeBuilder {
         private final Type type;
 

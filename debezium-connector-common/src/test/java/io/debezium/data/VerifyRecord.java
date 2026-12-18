@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Predicate;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.ConnectSchema;
 import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Schema;
@@ -55,6 +56,7 @@ import io.debezium.util.Testing;
  *
  * @author Randall Hauch
  */
+@SuppressKafkaInternalApiUsage("JsonConverter cannot be inlined, remove once public")
 public class VerifyRecord {
 
     @FunctionalInterface

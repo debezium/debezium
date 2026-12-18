@@ -7,6 +7,7 @@ package io.debezium.config;
 
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.json.JsonConverter;
 import org.apache.kafka.connect.runtime.WorkerConfig;
@@ -20,6 +21,7 @@ import org.slf4j.LoggerFactory;
  * and required {@link WorkerConfig} fields which are not used by {@link io.debezium.engine.DebeziumEngine}.
  * Should be removed once {@link io.debezium.engine.DebeziumEngine} is independent on Kafka model (DBZ-6234).
  */
+@SuppressKafkaInternalApiUsage("cannot be inlined, remove with DBZ-6234")
 public class EmbeddedWorkerConfig extends WorkerConfig {
     private final Logger LOGGER = LoggerFactory.getLogger(EmbeddedWorkerConfig.class);
 

@@ -10,6 +10,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.storage.Converter;
 
 import io.debezium.spi.storage.OffsetStorageWriter;
@@ -22,6 +23,7 @@ import io.debezium.spi.storage.OffsetStore;
  *
  * @author Debezium Authors
  */
+@SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
 public class KafkaConnectOffsetStorageWriterAdapter implements OffsetStorageWriter, KafkaConnectStorageAdapter.OffsetStorageWriter {
 
     private final org.apache.kafka.connect.storage.OffsetStorageWriter delegate;

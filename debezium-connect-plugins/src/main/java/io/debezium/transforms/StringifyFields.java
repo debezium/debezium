@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.cache.Cache;
 import org.apache.kafka.common.cache.LRUCache;
 import org.apache.kafka.common.cache.SynchronizedCache;
@@ -71,6 +72,7 @@ import io.debezium.util.Strings;
  *
  * @param <R> the type of {@link ConnectRecord} that the transformation applies to
  */
+@SuppressKafkaInternalApiUsage("Cache can be inlined, JsonConverter cannot, remove once public")
 public class StringifyFields<R extends ConnectRecord<R>> implements Transformation<R>, Versioned, ConfigDescriptor {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(StringifyFields.class);

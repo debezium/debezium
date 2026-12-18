@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
@@ -45,6 +46,7 @@ import io.debezium.pipeline.spi.Partition;
 import io.debezium.util.LoggingContext;
 import io.debezium.util.LoggingContext.RootLoggingContext;
 
+@SuppressKafkaInternalApiUsage("ConnectorTaskId, LoggingContext cannot be inlined, test checks Connect MDC")
 class BaseSourceTaskTest {
 
     private final MyBaseSourceTask baseSourceTask = new MyBaseSourceTask();

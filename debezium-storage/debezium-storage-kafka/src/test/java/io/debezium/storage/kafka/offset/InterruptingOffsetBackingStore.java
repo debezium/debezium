@@ -14,6 +14,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.runtime.WorkerConfig;
 import org.apache.kafka.connect.storage.OffsetBackingStore;
 import org.apache.kafka.connect.util.Callback;
@@ -22,6 +23,7 @@ import org.apache.kafka.connect.util.Callback;
  * An {@link OffsetBackingStore} implementation that throws {@link InterruptedException}
  * when offset commits are called. Useful for testing engine shutdown behavior on interrupts.
  */
+@SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
 public class InterruptingOffsetBackingStore implements OffsetBackingStore {
 
     @Override

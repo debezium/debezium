@@ -8,6 +8,7 @@ package io.debezium.storage.kafka.offset;
 import java.util.Collections;
 import java.util.Optional;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.json.JsonConverter;
 import org.apache.kafka.connect.json.JsonConverterConfig;
 import org.apache.kafka.connect.storage.FileOffsetBackingStore;
@@ -21,6 +22,7 @@ import io.debezium.storage.kafka.KafkaConnectOffsetStoreAdapter;
  * Provider that creates a file-based offset store wrapped with {@link FailureEmulatingOffsetBackingStore}
  * to emulate offset storage failures. Useful for testing engine resilience to storage errors.
  */
+@SuppressKafkaInternalApiUsage("offset storage and JsonConverter cannot be inlined")
 public class KafkaFailureEmulatingOffsetStoreProvider implements OffsetStoreProvider {
 
     public static final String NAME = "failureEmulatingFileStore";

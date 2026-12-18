@@ -7,6 +7,7 @@ package io.debezium.storage.kafka.offset;
 
 import java.util.Collections;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.json.JsonConverter;
 import org.apache.kafka.connect.json.JsonConverterConfig;
 import org.apache.kafka.connect.storage.Converter;
@@ -16,6 +17,7 @@ import org.apache.kafka.connect.storage.Converter;
  *
  * @author Debezium Authors
  */
+@SuppressKafkaInternalApiUsage("JsonConverter cannot be inlined, remove once public")
 public class KafkaOffsetStoreConverter {
 
     public static Converter jsonConverter() {

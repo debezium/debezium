@@ -43,6 +43,7 @@ import javax.management.JMException;
 import javax.management.MBeanServer;
 import javax.management.ObjectName;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.Config;
 import org.apache.kafka.common.config.ConfigValue;
 import org.apache.kafka.connect.data.Field;
@@ -95,6 +96,7 @@ import io.debezium.util.Testing;
  *
  * @author Randall Hauch
  */
+@SuppressKafkaInternalApiUsage("offset storage and JsonConverter cannot be inlined")
 public abstract class AbstractConnectorTest implements Testing {
 
     protected Path OFFSET_STORE_PATH = Testing.Files.createTestingPath("file-connector-offsets.txt").toAbsolutePath();
