@@ -390,4 +390,9 @@ public class IncrementalSnapshotIT extends AbstractIncrementalSnapshotWithSchema
                 topicName,
                 null);
     }
+
+    @Override
+    protected boolean supportsIncrementalSnapshotStatePreservation() {
+        return true;
+    }
 }

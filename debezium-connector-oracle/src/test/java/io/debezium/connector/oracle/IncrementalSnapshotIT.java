@@ -242,4 +242,9 @@ public class IncrementalSnapshotIT extends AbstractIncrementalSnapshotTest<Oracl
         }
         return super.getWaitDurationInSeconds();
     }
+
+    @Override
+    protected boolean supportsIncrementalSnapshotStatePreservation() {
+        return true;
+    }
 }
