@@ -126,6 +126,34 @@ public class OracleSnapshotChangeEventSource extends RelationalSnapshotChangeEve
         }
     }
 
+    /**
+     * A snapshot retry on Oracle can run on the main connection (when {@code snapshot.max.threads} is
+     * {@code 1}, the main connection is the only entry in the snapshot connection pool). The parent's
+     * recovery step issues a full rollback on that connection to clear the aborted transaction, and
+     * Oracle releases every savepoint held in that transaction as a consequence. Any such savepoint
+     * would be gone before {@link #releaseDataSnapshotLocks} ran, and {@code rollback(savepoint)}
+     * there would fail against a released savepoint.
+     * <p>
+     * Guard the retry path against this: when a pre-schema snapshot savepoint is active on the given
+     * connection, delegate to the parent recovery and then re-establish the savepoint so the later
+     * {@code releaseDataSnapshotLocks} still has a valid rollback point. The replacement savepoint
+     * covers only the post-recovery state (the original table locks are released by the rollback),
+     * which matches the {@code shared} snapshot-locking contract where locks are held strictly for
+     * the duration of the snapshot and released at the end.
+     */
+    @Override
+    protected void recoverConnection(RelationalSnapshotContext<OraclePartition, OracleOffsetContext> snapshotContext, JdbcConnection connection)
+            throws SQLException {
+        final OracleSnapshotContext oracleSnapshotContext = (OracleSnapshotContext) snapshotContext;
+        final boolean savepointWasActive = oracleSnapshotContext.preSchemaSnapshotSavepoint != null
+                && connection == jdbcConnection;
+        super.recoverConnection(snapshotContext, connection);
+        if (savepointWasActive) {
+            LOGGER.debug("Re-establishing schema snapshot savepoint after snapshot retry recovery");
+            oracleSnapshotContext.preSchemaSnapshotSavepoint = connection.connection().setSavepoint("dbz_schema_snapshot");
+        }
+    }
+
     @Override
     protected void determineSnapshotOffset(RelationalSnapshotContext<OraclePartition, OracleOffsetContext> ctx,
                                            OracleOffsetContext previousOffset)
