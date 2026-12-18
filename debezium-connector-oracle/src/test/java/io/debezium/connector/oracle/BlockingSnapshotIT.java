@@ -6,21 +6,31 @@
 
 package io.debezium.connector.oracle;
 
+import static io.debezium.pipeline.signal.actions.AbstractSnapshotSignal.SnapshotType.BLOCKING;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.source.SourceRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import io.debezium.config.Configuration;
+import io.debezium.connector.oracle.OracleConnectorConfig.BlockingSnapshotBoundaryMode;
 import io.debezium.connector.oracle.junit.SkipOnDatabaseParameter;
+import io.debezium.connector.oracle.junit.SkipWhenAdapterNameIsNot;
 import io.debezium.connector.oracle.util.TestHelper;
+import io.debezium.data.Envelope;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.pipeline.AbstractBlockingSnapshotTest;
+import io.debezium.pipeline.source.AbstractSnapshotChangeEventSource;
 import io.debezium.relational.history.SchemaHistory;
 import io.debezium.util.Testing;
 
@@ -66,6 +76,181 @@ public class BlockingSnapshotIT extends AbstractBlockingSnapshotTest<OracleConne
     @Override
     public void readsSchemaOnlyForSignaledTables() throws Exception {
         super.readsSchemaOnlyForSignaledTables();
+    }
+
+    @Test
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.LOGMINER_BUFFERED)
+    public void blockingSnapshotShouldIncludeChangesCommittedWhileLongRunningTransactionIsOpen() throws Exception {
+        final List<SourceRecord> snapshotRecords = executeBlockingSnapshotWithLongRunningTransaction(BlockingSnapshotBoundaryMode.READ_POSITION);
+
+        // Read as of the streaming read position, the snapshot sees the changes that streaming
+        // emitted before it paused: the insert of 100, the update of 1 and the delete of 2.
+        assertThat(snapshotValuesByKey(snapshotRecords)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                1, 999, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 100, 100));
+    }
+
+    @Test
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.LOGMINER_BUFFERED)
+    public void blockingSnapshotShouldIncludeChangesCommittedWhileLongRunningTransactionIsOpenWithDeferredTransactionStart() throws Exception {
+        final List<SourceRecord> snapshotRecords = executeBlockingSnapshotWithLongRunningTransaction(BlockingSnapshotBoundaryMode.READ_POSITION, true);
+
+        assertThat(snapshotValuesByKey(snapshotRecords)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                1, 999, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 100, 100));
+    }
+
+    @Test
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.LOGMINER_BUFFERED)
+    public void blockingSnapshotWithOffsetBoundaryModeReadsAsOfOffsetScnWithDeferredTransactionStart() throws Exception {
+        final List<SourceRecord> snapshotRecords = executeBlockingSnapshotWithLongRunningTransaction(BlockingSnapshotBoundaryMode.OFFSET, true);
+
+        assertThat(snapshotValuesByKey(snapshotRecords)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10));
+    }
+
+    @Test
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.LOGMINER_BUFFERED)
+    public void blockingSnapshotWithOffsetBoundaryModeReadsAsOfOffsetScn() throws Exception {
+        final List<SourceRecord> snapshotRecords = executeBlockingSnapshotWithLongRunningTransaction(BlockingSnapshotBoundaryMode.OFFSET);
+
+        // Read as of the offset SCN, which the open transaction holds back, the snapshot misses the
+        // changes that streaming emitted before it paused. This is the behavior before the
+        // log.mining.blocking.snapshot.boundary.mode option, kept by its 'offset' value.
+        assertThat(snapshotValuesByKey(snapshotRecords)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10));
+    }
+
+    /**
+     * Runs a blocking snapshot of table A while a transaction that started earlier is still open, and
+     * returns the snapshot records of table A.
+     * <ol>
+     *     <li>The initial snapshot captures rows 1 to 10 of table A.</li>
+     *     <li>A second connection inserts into table B without committing. The buffered transaction
+     *     holds the offset SCN back at its start.</li>
+     *     <li>Row 100 is inserted, row 1 updated and row 2 deleted, and these changes are committed and
+     *     streamed. Their commit SCNs are after the start of the open transaction.</li>
+     *     <li>A blocking snapshot of table A is signalled.</li>
+     *     <li>The open transaction is committed, and its insert must still be streamed.</li>
+     * </ol>
+     */
+    private List<SourceRecord> executeBlockingSnapshotWithLongRunningTransaction(BlockingSnapshotBoundaryMode mode) throws Exception {
+        return executeBlockingSnapshotWithLongRunningTransaction(mode, false);
+    }
+
+    private List<SourceRecord> executeBlockingSnapshotWithLongRunningTransaction(BlockingSnapshotBoundaryMode mode, boolean deferredTransactionStart)
+            throws Exception {
+        for (int pk = 1; pk <= 10; pk++) {
+            connection.executeWithoutCommitting(String.format("INSERT INTO a (pk, aa) VALUES (%d, %d)", pk, pk));
+        }
+        connection.commit();
+
+        startConnectorWithSnapshot(x -> config()
+                .with(OracleConnectorConfig.LOG_MINING_BLOCKING_SNAPSHOT_BOUNDARY_MODE, mode.getValue())
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, deferredTransactionStart));
+        waitForSnapshotToBeCompleted(connector(), server(), task(), database());
+
+        assertThat(consumeRecordsByTopic(10).recordsForTopic(topicName())).hasSize(10);
+
+        final List<SourceRecord> snapshotRecords;
+        try (OracleConnection longRunning = TestHelper.testConnection()) {
+            longRunning.setAutoCommit(false);
+            longRunning.executeWithoutCommitting("INSERT INTO b (pk, aa) VALUES (1, 1)");
+
+            connection.executeWithoutCommitting("INSERT INTO a (pk, aa) VALUES (100, 100)");
+            connection.executeWithoutCommitting("UPDATE a SET aa = 999 WHERE pk = 1");
+            connection.executeWithoutCommitting("DELETE FROM a WHERE pk = 2");
+            connection.commit();
+
+            // Streaming has read past these commits once it has emitted them: insert, update, delete
+            // and the delete's tombstone.
+            assertThat(consumeRecordsByTopic(4).recordsForTopic(topicName())).hasSize(4);
+
+            sendAdHocSnapshotSignalWithAdditionalConditionWithSurrogateKey("", "", BLOCKING, tableDataCollectionId());
+            waitForLogMessage("Snapshot completed", AbstractSnapshotChangeEventSource.class);
+
+            // The 10 snapshot records of table A and the signal record
+            snapshotRecords = consumeRecordsByTopic(11).recordsForTopic(topicName());
+            assertThat(snapshotRecords).hasSize(10);
+            assertThat(snapshotRecords).allSatisfy(record -> assertThat(((Struct) record.value()).getString(Envelope.FieldName.OPERATION))
+                    .isEqualTo(Envelope.Operation.READ.code()));
+
+            longRunning.commit();
+        }
+
+        // The open transaction was not in the snapshot, so streaming must emit it when it commits
+        final List<SourceRecord> tableB = consumeRecordsByTopic(1).recordsForTopic(topicNames().get(1));
+        assertThat(tableB).hasSize(1);
+        final Struct after = ((Struct) tableB.get(0).value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(((Number) after.get(pkFieldName())).intValue()).isEqualTo(1);
+
+        assertNoRecordsToConsume();
+        return snapshotRecords;
+    }
+
+    @Test
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.LOGMINER_BUFFERED)
+    public void blockingSnapshotShouldStreamDeferredTransactionThatChangesCapturedTableAfterThePause() throws Exception {
+        connection.execute("CREATE TABLE c (pk numeric(9,0) primary key, aa numeric(9,0))");
+        insertRowsOneToTen();
+
+        startConnectorWithSnapshot(x -> config()
+                .with(OracleConnectorConfig.LOG_MINING_BLOCKING_SNAPSHOT_BOUNDARY_MODE, BlockingSnapshotBoundaryMode.READ_POSITION.getValue())
+                .with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, true)
+                .with(OracleConnectorConfig.TABLE_EXCLUDE_LIST, "DEBEZIUM\\.C"));
+        waitForSnapshotToBeCompleted(connector(), server(), task(), database());
+        assertThat(consumeRecordsByTopic(10).recordsForTopic(topicName())).hasSize(10);
+
+        try (OracleConnection longRunning = TestHelper.testConnection()) {
+            // A change to a table that is not captured: the transaction stays deferred (START only)
+            longRunning.setAutoCommit(false);
+            longRunning.executeWithoutCommitting("INSERT INTO c (pk, aa) VALUES (1, 1)");
+
+            commitChangesToTableA();
+            assertThat(consumeRecordsByTopic(4).recordsForTopic(topicName())).hasSize(4);
+
+            sendAdHocSnapshotSignalWithAdditionalConditionWithSurrogateKey("", "", BLOCKING, tableDataCollectionId());
+            waitForLogMessage("Snapshot completed", AbstractSnapshotChangeEventSource.class);
+
+            final List<SourceRecord> snapshotRecords = consumeRecordsByTopic(11).recordsForTopic(topicName());
+            assertThat(snapshotValuesByKey(snapshotRecords)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                    1, 999, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 100, 100));
+
+            // The deferred transaction changes a captured table after the snapshot, then commits
+            longRunning.executeWithoutCommitting("INSERT INTO b (pk, aa) VALUES (1, 1)");
+            longRunning.commit();
+        }
+
+        assertTableBRecordStreamed();
+        assertNoRecordsToConsume();
+    }
+
+    private void insertRowsOneToTen() throws SQLException {
+        for (int pk = 1; pk <= 10; pk++) {
+            connection.executeWithoutCommitting(String.format("INSERT INTO a (pk, aa) VALUES (%d, %d)", pk, pk));
+        }
+        connection.commit();
+    }
+
+    private void commitChangesToTableA() throws SQLException {
+        connection.executeWithoutCommitting("INSERT INTO a (pk, aa) VALUES (100, 100)");
+        connection.executeWithoutCommitting("UPDATE a SET aa = 999 WHERE pk = 1");
+        connection.executeWithoutCommitting("DELETE FROM a WHERE pk = 2");
+        connection.commit();
+    }
+
+    private void assertTableBRecordStreamed() throws InterruptedException {
+        final List<SourceRecord> tableB = consumeRecordsByTopic(1).recordsForTopic(topicNames().get(1));
+        assertThat(tableB).hasSize(1);
+        final Struct after = ((Struct) tableB.get(0).value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(((Number) after.get(pkFieldName())).intValue()).isEqualTo(1);
+    }
+
+    private Map<Integer, Integer> snapshotValuesByKey(List<SourceRecord> records) {
+        final Map<Integer, Integer> values = new HashMap<>();
+        for (SourceRecord record : records) {
+            final Struct after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+            values.put(((Number) after.get(pkFieldName())).intValue(), ((Number) after.get(valueFieldName())).intValue());
+        }
+        return values;
     }
 
     @Override
