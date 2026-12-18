@@ -98,6 +98,29 @@ public class OracleNumberNegativeScaleIT extends AbstractAsyncEngineConnectorTes
     }
 
     @Test
+    @FixFor("debezium/dbz#3196")
+    public void testNegativeScaleWithPreciseSpecialHandling() throws Exception {
+        final SchemaAndValueField[] expectedRecords = {
+                new SchemaAndValueField("VAL_NUMBER_2_NEGATIVE_SCALE", Schema.OPTIONAL_INT8_SCHEMA, (byte) 90),
+                new SchemaAndValueField("VAL_NUMBER_4_NEGATIVE_SCALE", Schema.OPTIONAL_INT16_SCHEMA, (short) 9900),
+                new SchemaAndValueField("VAL_NUMBER_9_NEGATIVE_SCALE", Schema.OPTIONAL_INT32_SCHEMA, 9999_99990),
+                new SchemaAndValueField("VAL_NUMBER_18_NEGATIVE_SCALE", Schema.OPTIONAL_INT64_SCHEMA, 999_99999_99999_99900L),
+                new SchemaAndValueField("VAL_NUMBER_36_NEGATIVE_SCALE", Decimal.builder(0).optional()
+                        .parameter(PRECISION_PARAMETER_KEY, "36").build(),
+                        new BigDecimal(
+                                new BigInteger("99999999999999999999999999999999999900"), 0)) };
+
+        final Configuration config = TestHelper.defaultConfig()
+                .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "debezium.number_negative_scale")
+                .with(OracleConnectorConfig.CUSTOM_CONVERTERS, "zero_scale")
+                .with("zero_scale.type", "io.debezium.connector.oracle.converters.NumberToZeroScaleConverter")
+                .with("zero_scale.decimal.mode", "precise_special")
+                .build();
+
+        insertAndStreamNegativeScaleNumbers(config, expectedRecords);
+    }
+
+    @Test
     @FixFor("DBZ-5880")
     public void testNegativeScaleWithStringHandling() throws Exception {
         final SchemaAndValueField[] expectedRecords = {

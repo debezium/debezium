@@ -29,9 +29,11 @@ import org.bson.BsonDocument;
 import org.bson.BsonValue;
 import org.bson.json.JsonMode;
 import org.bson.json.JsonWriterSettings;
+import org.bson.types.Decimal128;
 
 import io.debezium.data.Bits;
 import io.debezium.data.Json;
+import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.Uuid;
 import io.debezium.data.VariableScaleDecimal;
 import io.debezium.time.MicroDuration;
@@ -98,6 +100,8 @@ final class MongoMappingType {
                 return Uuid.builder().optional().build();
             case "io.debezium.data.VariableScaleDecimal":
                 return VariableScaleDecimal.builder().optional().build();
+            case "io.debezium.data.Decimal":
+                return io.debezium.data.Decimal.builder().optional().build();
             case "org.apache.kafka.connect.data.Decimal":
                 return decimalSchema(scale, precision);
             case "org.apache.kafka.connect.data.Timestamp":
@@ -187,6 +191,8 @@ final class MongoMappingType {
                     return decimal;
                 case VariableScaleDecimal.LOGICAL_NAME:
                     return VariableScaleDecimal.fromLogical(schema, number(value));
+                case io.debezium.data.Decimal.LOGICAL_NAME:
+                    return io.debezium.data.Decimal.fromLogical(schema, numberOrSpecial(value));
                 case Date.LOGICAL_NAME:
                     return new java.util.Date(Math.multiplyExact(epochDay(value), 86_400_000L));
                 case Time.LOGICAL_NAME:
@@ -252,6 +258,32 @@ final class MongoMappingType {
             case STRING -> new BigDecimal(value.asString().getValue());
             default -> throw new DataException("Expected a BSON number or numeric string");
         };
+    }
+
+    private static SpecialValueDecimal numberOrSpecial(BsonValue value) {
+        switch (value.getBsonType()) {
+            case DOUBLE:
+                final double doubleValue = value.asDouble().getValue();
+                if (Double.isNaN(doubleValue)) {
+                    return SpecialValueDecimal.NOT_A_NUMBER;
+                }
+                if (Double.isInfinite(doubleValue)) {
+                    return doubleValue > 0 ? SpecialValueDecimal.POSITIVE_INF : SpecialValueDecimal.NEGATIVE_INF;
+                }
+                break;
+            case DECIMAL128:
+                final Decimal128 decimal128 = value.asDecimal128().getValue();
+                if (decimal128.isNaN()) {
+                    return SpecialValueDecimal.NOT_A_NUMBER;
+                }
+                if (decimal128.isInfinite()) {
+                    return decimal128.isNegative() ? SpecialValueDecimal.NEGATIVE_INF : SpecialValueDecimal.POSITIVE_INF;
+                }
+                break;
+            default:
+                break;
+        }
+        return new SpecialValueDecimal(number(value));
     }
 
     private static float finiteFloat(BigDecimal number) {

@@ -10,6 +10,7 @@ import static io.debezium.connector.oracle.util.OracleZeroDates.ZERO_TIMESTAMP_B
 import static io.debezium.connector.oracle.util.OracleZeroDates.ZERO_TIMESTAMP_TZ_BYTES;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.math.BigDecimal;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -517,6 +518,47 @@ public class OracleValueConvertersTest {
                 .scale(6)
                 .optional(optional)
                 .create();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3196")
+    public void shouldConvertNumberInPreciseSpecialMode() {
+        final Configuration configuration = TestHelper.defaultConfig()
+                .with(OracleConnectorConfig.DECIMAL_HANDLING_MODE, "precise_special")
+                .build();
+        final OracleConnectorConfig connectorConfig = new OracleConnectorConfig(configuration);
+        final OracleValueConverters converters = connectorConfig.getAdapter()
+                .getValueConverter(connectorConfig, Mockito.mock(OracleConnection.class), settings(CharacterSet.AL32UTF8_CHARSET));
+
+        assertPreciseSpecialNumber(converters, numberColumn("VAL_NUMBER_10_2", 10, 2), new BigDecimal("12345678.91"), "12345678.91");
+        assertPreciseSpecialNumber(converters, numberColumn("VAL_NUMBER_38_0", 38, 0), new BigDecimal("12345678901234567890123456789012345678"),
+                "12345678901234567890123456789012345678");
+        assertPreciseSpecialNumber(converters, numberColumn("VAL_NUMBER", 0, null), "1234.5678", "1234.5678");
+    }
+
+    private static void assertPreciseSpecialNumber(OracleValueConverters converters, Column column, Object data, String expected) {
+        final Schema schema = converters.schemaBuilder(column).optional().build();
+        assertThat(schema.name()).as(column.name()).isEqualTo(io.debezium.data.Decimal.LOGICAL_NAME);
+
+        final Field field = new Field(column.name(), 0, schema);
+        final Struct converted = (Struct) converters.converter(column, field).convert(data);
+        converted.validate();
+        assertThat(io.debezium.data.Decimal.toLogical(converted).getDecimalValue()).as(column.name()).contains(new BigDecimal(expected));
+        assertThat(converted.getString(io.debezium.data.Decimal.SPECIAL_FIELD)).as(column.name()).isNull();
+        assertThat(converters.converter(column, field).convert(null)).as(column.name()).isNull();
+    }
+
+    private static Column numberColumn(String name, int length, Integer scale) {
+        final var editor = Column.editor()
+                .name(name)
+                .type("NUMBER")
+                .jdbcType(Types.NUMERIC)
+                .length(length)
+                .optional(true);
+        if (scale != null) {
+            editor.scale(scale);
+        }
+        return editor.create();
     }
 
     private static Column timestampColumn(boolean optional) {
