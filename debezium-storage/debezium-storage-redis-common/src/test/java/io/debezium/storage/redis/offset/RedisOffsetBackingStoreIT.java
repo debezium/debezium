@@ -18,17 +18,14 @@ import java.net.Socket;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.testcontainers.containers.ComposeContainer;
 import org.testcontainers.containers.GenericContainer;
@@ -43,8 +40,12 @@ import io.debezium.storage.redis.RedisConnection;
 import io.debezium.testing.testcontainers.ImageNames;
 import io.debezium.util.Testing;
 
+/**
+ * Integration tests of {@link RedisOffsetBackingStore}. Each client module runs them against its own client
+ * by extending this class; the cluster mode cases run only for a client that supports cluster mode.
+ */
 @Testcontainers
-class RedisOffsetBackingStoreIT {
+public abstract class RedisOffsetBackingStoreIT {
     // Single Redis instance container
     @Container
     public GenericContainer<?> redis = new GenericContainer<>(DockerImageName.parse(REDIS_CONTAINER_IMAGE))
@@ -70,8 +71,22 @@ class RedisOffsetBackingStoreIT {
     private String address;
     private int port;
 
-    @BeforeAll
-    static void initCluster() {
+    private static boolean clusterStartAttempted;
+
+    /**
+     * @return whether the client under test supports Redis Cluster mode; the module of a client that does
+     *         must provide {@code src/test/resources/docker-compose-redis-cluster.yml}
+     */
+    protected abstract boolean supportsClusterMode();
+
+    /**
+     * Starts the cluster once per test class, and only for a client that supports cluster mode.
+     */
+    private static synchronized void ensureClusterStarted() {
+        if (clusterStartAttempted) {
+            return;
+        }
+        clusterStartAttempted = true;
         try {
             redisCluster = new ComposeContainer(new File("src/test/resources/docker-compose-redis-cluster.yml"));
             redisCluster.start();
@@ -89,17 +104,10 @@ class RedisOffsetBackingStoreIT {
         redis.start();
         this.address = redis.getHost();
         this.port = redis.getFirstMappedPort();
-    }
-
-    /**
-     * Provides test parameters for cluster enabled/disabled scenarios.
-     *
-     * @return Stream of Arguments containing cluster enabled flag
-     */
-    static Stream<Arguments> clusterScenarios() {
-        return Stream.of(
-                Arguments.of(false),
-                Arguments.of(true));
+        // Started here rather than in the tests, whose timeout must not cover the cluster startup
+        if (supportsClusterMode()) {
+            ensureClusterStarted();
+        }
     }
 
     @AfterEach
@@ -113,11 +121,13 @@ class RedisOffsetBackingStoreIT {
     static void shutdownCluster() {
         if (redisCluster != null) {
             redisCluster.stop();
+            redisCluster = null;
         }
+        clusterStartAttempted = false;
     }
 
     @ParameterizedTest
-    @MethodSource("clusterScenarios")
+    @ValueSource(booleans = { false, true })
     @DisplayName("Test Redis connection with cluster mode")
     public void testRedisConnection(boolean clusterEnabled) throws InterruptedException {
         RedisOffsetBackingStore redisOffsetBackingStore = getRedisOffsetBackingStore(clusterEnabled);
@@ -134,7 +144,7 @@ class RedisOffsetBackingStoreIT {
     }
 
     @ParameterizedTest
-    @MethodSource("clusterScenarios")
+    @ValueSource(booleans = { false, true })
     @Timeout(5) // Ensure we don't stuck in endless retry loop
     @DisplayName("Test load with retry mechanism")
     public void testLoadWithRetry(boolean clusterEnabled) throws InterruptedException {
@@ -157,7 +167,7 @@ class RedisOffsetBackingStoreIT {
     }
 
     @ParameterizedTest
-    @MethodSource("clusterScenarios")
+    @ValueSource(booleans = { false, true })
     @Timeout(5) // Ensure we don't stuck in endless retry loop
     @DisplayName("Test save with retry mechanism")
     public void testSaveWithRetry(boolean clusterEnabled) throws InterruptedException {
@@ -204,6 +214,7 @@ class RedisOffsetBackingStoreIT {
 
         if (clusterEnabled) {
             // For cluster mode, use cluster addresses
+            assumeTrue(supportsClusterMode(), () -> "Skipping cluster tests: the client under test does not support cluster mode");
             assumeTrue(isClusterAvailable(), () -> "Skipping cluster tests: Redis Cluster not available on localhost:7001-7003");
             String clusterAddresses = HOSTNAME + ":" + PORT_1 + "," + HOSTNAME + ":" + PORT_2 + "," + HOSTNAME + ":" + PORT_3;
             dummyConfig.put(PROP_PREFIX + "address", clusterAddresses);

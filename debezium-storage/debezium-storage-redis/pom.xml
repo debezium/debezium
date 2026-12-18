@@ -59,15 +59,21 @@
             <scope>provided</scope>
         </dependency>
         <dependency>
+            <groupId>io.debezium</groupId>
+            <artifactId>debezium-storage-redis-common</artifactId>
+        </dependency>
+        <dependency>
             <groupId>redis.clients</groupId>
             <artifactId>jedis</artifactId>
         </dependency>
-        <dependency>
-            <groupId>io.smallrye.reactive</groupId>
-            <artifactId>mutiny</artifactId>
-        </dependency>
 
         <!-- Testing -->
+        <dependency>
+            <groupId>io.debezium</groupId>
+            <artifactId>debezium-storage-redis-common</artifactId>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>io.debezium</groupId>
             <artifactId>debezium-connector-common</artifactId>
@@ -139,7 +145,7 @@
                         </configuration>
                         <executions>
                             <execution>
-                                <id>integration-test-mysql</id>
+                                <id>integration-test-redis</id>
                                 <goals>
                                     <goal>integration-test</goal>
                                 </goals>
