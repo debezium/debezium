@@ -61,4 +61,31 @@ public class PostgresOffsetContextTest {
                 tx -> offsetContext.getOffset(),
                 offset -> loader.load(offset).getTransactionContext());
     }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldNotTellALastCommitLsnInTheSequenceBeforeTheFirstCommit() throws Exception {
+        final Map<String, Object> offsetValues = new HashMap<>();
+        offsetValues.put(SourceInfo.LSN_KEY, 12345L);
+        offsetValues.put(PostgresOffsetContext.LAST_COMPLETELY_PROCESSED_LSN_KEY, 12000L);
+        offsetValues.put(SourceInfo.TIMESTAMP_USEC_KEY, 67890L);
+
+        final PostgresOffsetContext offsetContext = (PostgresOffsetContext) offsetLoader.load(offsetValues);
+
+        assertThat(offsetContext.lastCommitLsn()).isEqualTo(Lsn.valueOf(12000L));
+        assertThat(offsetContext.getSourceInfo().getString(SourceInfo.SEQUENCE_KEY)).isEqualTo("[null,\"12345\",\"0\"]");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldTellTheStoredLastCommitLsnInTheSequence() throws Exception {
+        final Map<String, Object> offsetValues = new HashMap<>();
+        offsetValues.put(SourceInfo.LSN_KEY, 12345L);
+        offsetValues.put(PostgresOffsetContext.LAST_COMMIT_LSN_KEY, 12100L);
+        offsetValues.put(SourceInfo.TIMESTAMP_USEC_KEY, 67890L);
+
+        final PostgresOffsetContext offsetContext = (PostgresOffsetContext) offsetLoader.load(offsetValues);
+
+        assertThat(offsetContext.getSourceInfo().getString(SourceInfo.SEQUENCE_KEY)).isEqualTo("[\"12100\",\"12345\",\"0\"]");
+    }
 }

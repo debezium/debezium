@@ -100,6 +100,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
     private final ChangeConsumer<R> handler;
     private final CompletionCallback completionCallback;
     private final Optional<ConnectorCallback> connectorCallback;
+    private final CommitParticipants commitParticipants;
     private final Configuration workerConfig;
     private final OffsetCommitPolicy offsetCommitPolicy;
     private final EngineSourceConnector connector;
@@ -135,7 +136,8 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                                 OffsetCommitPolicy offsetCommitPolicy,
                                 HeaderConverter headerConverter,
                                 Function<SourceRecord, R> recordConverter,
-                                Shutdown<R> shutdown) {
+                                Shutdown<R> shutdown,
+                                List<CommitParticipant> commitParticipants) {
 
         this.config = Configuration.from(Objects.requireNonNull(config, "A connector configuration must be specified."));
         this.consumer = consumer;
@@ -144,6 +146,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
         this.clock = clock == null ? io.debezium.util.Clock.system() : clock;
         this.completionCallback = completionCallback != null ? completionCallback : new DefaultCompletionCallback();
         this.connectorCallback = Optional.ofNullable(connectorCallback);
+        this.commitParticipants = new CommitParticipants(commitParticipants, this.connectorCallback);
         this.headerConverter = headerConverter;
         this.recordConverter = recordConverter;
         this.sourceConverter = (record) -> ((EmbeddedEngineChangeEvent<?, ?, ?>) record).sourceRecord();
@@ -387,8 +390,13 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
 
             LOGGER.debug("Initializing offset store, offset reader and writer");
             final OffsetStore offsetStore = createAndStartOffsetStore(connectorConfig); // TODO pass only Debezium config instead of connectorConfig (Kafka config map)
-            final OffsetStorageReader offsetReader = offsetStore.createReader(engineName);
-            final OffsetStorageWriter offsetWriter = offsetStore.createWriter(engineName);
+            // Wrapped to give the commit participants the checkpoints stored with the offsets, which the connector does not read.
+            final OffsetStorageReader offsetReader = commitParticipants.restoring(offsetStore.createReader(engineName));
+            // Wrapped to know which offsets each commit stored, see ConnectorCallback#offsetsCommitted(CommittedOffsets).
+            final OffsetStorageWriter offsetWriter = new CommitTrackingOffsetStorageWriter(offsetStore.createWriter(engineName));
+            if (config.getBoolean(AsyncEngineConfig.COMMIT_METRICS_ENABLED)) {
+                commitParticipants.registerMetrics(engineName);
+            }
 
             LOGGER.debug("Initializing Connect connector itself");
             connector.initialize(new EngineSourceConnectorContext(this, offsetStore, offsetReader, offsetWriter));
@@ -541,7 +549,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                 final RecordProcessor<?> processor = createRecordProcessor(processorClassName, task);
                 processor.initialize(recordService, transformations);
                 synchronized (pollingFutures) {
-                    pollingFutures.add(taskCompletionService.submit(new PollRecords(task, processor, state, pollingThread)));
+                    pollingFutures.add(taskCompletionService.submit(new PollRecords(task, processor, state, pollingThread, commitParticipants)));
                 }
             }
         }
@@ -620,7 +628,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
     private RecordProcessor<?> createRecordProcessor(String processorClassName, EngineSourceTask task) {
 
         if (ParallelSmtBatchProcessor.class.getName().equals(processorClassName)) {
-            return ParallelSmtBatchProcessor.create(new SourceRecordCommitter(task),
+            return ParallelSmtBatchProcessor.create(new SourceRecordCommitter(task, commitParticipants),
                     handler,
                     watcher,
                     shutdown,
@@ -628,7 +636,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     config.asMap());
         }
         if (ParallelSmtAndConvertBatchProcessor.class.getName().equals(processorClassName)) {
-            final SourceRecordCommitter sourceCommitter = new SourceRecordCommitter(task);
+            final SourceRecordCommitter sourceCommitter = new SourceRecordCommitter(task, commitParticipants);
             return ParallelSmtAndConvertBatchProcessor.create(new ConvertingRecordCommitter(sourceCommitter),
                     sourceCommitter,
                     recordConverter,
@@ -639,7 +647,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     config.asMap());
         }
         if (ParallelSmtConsumerProcessor.class.getName().equals(processorClassName)) {
-            return ParallelSmtConsumerProcessor.create(new SourceRecordCommitter(task),
+            return ParallelSmtConsumerProcessor.create(new SourceRecordCommitter(task, commitParticipants),
                     consumer,
                     watcher,
                     shutdown,
@@ -647,7 +655,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     config.asMap());
         }
         if (ParallelSmtAndConvertConsumerProcessor.class.getName().equals(processorClassName)) {
-            return ParallelSmtAndConvertConsumerProcessor.create(new SourceRecordCommitter(task),
+            return ParallelSmtAndConvertConsumerProcessor.create(new SourceRecordCommitter(task, commitParticipants),
                     consumer,
                     recordConverter,
                     watcher,
@@ -656,7 +664,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     config.asMap());
         }
         if (ParallelSmtAsyncConsumerProcessor.class.getName().equals(processorClassName)) {
-            return ParallelSmtAsyncConsumerProcessor.create(new SourceRecordCommitter(task),
+            return ParallelSmtAsyncConsumerProcessor.create(new SourceRecordCommitter(task, commitParticipants),
                     (Consumer<SourceRecord>) consumer,
                     shutdown,
                     shutdownWorkflow(),
@@ -665,7 +673,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     config.asMap());
         }
         if (ParallelSmtAndConvertAsyncConsumerProcessor.class.getName().equals(processorClassName)) {
-            return ParallelSmtAndConvertAsyncConsumerProcessor.create(new SourceRecordCommitter(task),
+            return ParallelSmtAndConvertAsyncConsumerProcessor.create(new SourceRecordCommitter(task, commitParticipants),
                     consumer,
                     recordConverter,
                     watcher,
@@ -777,8 +785,8 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                         Thread.currentThread().setContextClassLoader(this.classLoader);
                         try {
                             LOGGER.debug("Committing task's offset.");
-                            commitOffsets(task.context().offsetStorageWriter(), task.context().offsetCommitLock(), task.context().clock(), commitTimeout,
-                                    task.connectTask(), true);
+                            commitOffsets(tracking(task.context().offsetStorageWriter()), task.context().offsetCommitLock(), task.context().clock(),
+                                    commitTimeout, task.connectTask(), true, commitParticipants);
                         }
                         catch (InterruptedException e) {
                             // Keep the interrupt status for the rest of the stop; the failure is still recorded below.
@@ -863,6 +871,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
      * @param connectorContext {@link DebeziumSourceConnectorContext} used by the connector or {@code null} if the context hasn't been initialized yet.
      */
     private void stopOffsetStore(final DebeziumSourceConnectorContext connectorContext) {
+        commitParticipants.unregisterMetrics();
         if (connectorContext == null || connectorContext.offsetStore() == null) {
             LOGGER.debug("Offset store hasn't been initialized yet, closing of the offset store is skipped.");
             return;
@@ -976,6 +985,8 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
             LOGGER.debug("No ServiceLoader provider found for '{}', attempting direct instantiation of a Kafka OffsetBackingStore (legacy mode)", offsetStoreName);
             offsetStore = KafkaConnectOffsetUtil.createKafkaOffsetStoreWithAdapter(classLoader, offsetStoreName, connectorConfig);
         }
+        // Before the store starts, so that a store that cannot write the offsets in the transaction of a participant isn't started.
+        commitParticipants.checkOffsetStore(offsetStore);
 
         // Configure and start the offset store
         try {
@@ -1007,11 +1018,15 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
      * @param task {@link SourceTask} which performs the offset commit.
      * @param failOnError {@code true} to throw a {@link DebeziumException} when the flush fails, {@code false} to log the failure and
      *            return {@code false}. A flush with nothing to commit is not a failure and returns {@code false} in both cases.
+     * @param commitParticipants the participants prepared before the flush, whose checkpoints the flush stores with the offsets,
+     *            and which are told about the result with the connector callback before the lock is released, so that they are told
+     *            about the commits in the order they were made.
      * @return {@code true} if the offset was successfully committed, {@code false} otherwise.
      * @throws DebeziumException if {@code failOnError} is {@code true} and the offsets could not be committed.
      */
-    private static boolean commitOffsets(final OffsetStorageWriter offsetWriter, final Lock offsetCommitLock, final io.debezium.util.Clock clock,
-                                         final long commitTimeout, final SourceTask task, final boolean failOnError)
+    private static boolean commitOffsets(final CommitTrackingOffsetStorageWriter offsetWriter, final Lock offsetCommitLock,
+                                         final io.debezium.util.Clock clock, final long commitTimeout, final SourceTask task,
+                                         final boolean failOnError, final CommitParticipants commitParticipants)
             throws InterruptedException, TimeoutException {
         if (!offsetCommitLock.tryLock(commitTimeout, TimeUnit.MILLISECONDS)) {
             if (failOnError) {
@@ -1021,10 +1036,47 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
             return false;
         }
         try {
+            final Throwable transactionFailure = commitParticipants.transactionFailure();
+            if (transactionFailure != null) {
+                throw new DebeziumException("The offsets were not committed: a commit failed after the transactional commit participant "
+                        + "wrote data in its transaction, so the engine makes no more commits. It resumes from the stored offsets when it starts again.",
+                        transactionFailure);
+            }
             final long timeout = clock.currentTimeInMillis() + commitTimeout;
-            if (!offsetWriter.beginFlush(commitTimeout, TimeUnit.MILLISECONDS)) {
+            // Taken before the participants are prepared, so the commit stores only the offsets of records marked before prepare().
+            if (!offsetWriter.takePending()) {
                 LOGGER.trace("No offset to be committed.");
                 return false;
+            }
+            final long commitId = offsetWriter.nextCommitId();
+            try {
+                commitParticipants.prepare(commitId);
+            }
+            catch (Exception e) {
+                offsetWriter.cancelTaken();
+                if (e instanceof InterruptedException) {
+                    throw (InterruptedException) e;
+                }
+                if (failOnError || commitParticipants.transactionFailure() != null) {
+                    throw new DebeziumException("A commit participant failed to prepare the commit, the offsets were not committed.", e);
+                }
+                LOGGER.warn("A commit participant failed to prepare the commit, the offsets were not committed.", e);
+                return false;
+            }
+            if (!offsetWriter.beginFlush(commitTimeout, TimeUnit.MILLISECONDS, commitParticipants::checkpointed)) {
+                final DebeziumException notBegun = new DebeziumException("The flush of the offsets did not begin.");
+                commitParticipants.aborted(commitId, notBegun);
+                if (commitParticipants.transactionFailure() != null) {
+                    throw new DebeziumException("The flush of the offsets did not begin, and the transactional commit participant aborted its transaction.",
+                            notBegun);
+                }
+                LOGGER.debug("The flush of the offsets did not begin, the offsets are kept for the next commit.");
+                return false;
+            }
+
+            if (commitParticipants.isTransactional()) {
+                commitInTransaction(offsetWriter, task, commitId, commitParticipants, clock, timeout);
+                return true;
             }
 
             // A flush that could not start is handled after the try, so the catch below only sees the failures of the started flush.
@@ -1039,10 +1091,12 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
             catch (InterruptedException e) {
                 LOGGER.debug("Flush of the offsets interrupted, canceling the flush.");
                 offsetWriter.cancelFlush();
+                commitParticipants.aborted(commitId, e);
                 throw e;
             }
             catch (Exception e) {
                 offsetWriter.cancelFlush();
+                commitParticipants.aborted(commitId, e);
                 if (failOnError) {
                     // Keep the exception if it's already a DebeziumException rather than wrapping it again.
                     throw e instanceof DebeziumException ? (DebeziumException) e
@@ -1054,6 +1108,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
 
             if (flush == null) {
                 offsetWriter.cancelFlush();
+                commitParticipants.aborted(commitId, new DebeziumException("The flush of the offsets failed."));
                 if (failOnError) {
                     throw new DebeziumException("Flushing process probably failed, the offsets were not committed.");
                 }
@@ -1068,11 +1123,55 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
             catch (RuntimeException e) {
                 LOGGER.warn("The offsets were stored, but the task failed to commit them.", e);
             }
+            commitParticipants.committed(offsetWriter.committed());
             return true;
         }
         finally {
             offsetCommitLock.unlock();
         }
+    }
+
+    /**
+     * The commit of {@link #commitOffsets} when the offsets are written in the transaction of a transactional commit participant: the
+     * store writes them in the transaction, and the participant commits the transaction. Called with the commit lock held, after the
+     * flush began. The store must hold the offsets in the transaction before the commit timeout; the participant bounds the
+     * commit of its transaction itself.
+     *
+     * @param timeout the time by which the offsets must be written, as {@link io.debezium.util.Clock#currentTimeInMillis()}
+     * @throws DebeziumException if the offsets could not be written in time or the transaction could not be committed; the engine
+     *             then makes no more commits
+     */
+    private static void commitInTransaction(final CommitTrackingOffsetStorageWriter offsetWriter, final SourceTask task, final long commitId,
+                                            final CommitParticipants commitParticipants, final io.debezium.util.Clock clock,
+                                            final long timeout)
+            throws InterruptedException {
+        final long start = System.nanoTime();
+        try {
+            offsetWriter.doFlush(commitParticipants.transaction(commitId))
+                    .get(Math.max(timeout - clock.currentTimeInMillis(), 0), TimeUnit.MILLISECONDS);
+            commitParticipants.commit(commitId);
+        }
+        catch (Exception e) {
+            offsetWriter.flushAborted();
+            commitParticipants.aborted(commitId, e);
+            if (e instanceof InterruptedException) {
+                throw (InterruptedException) e;
+            }
+            throw new DebeziumException("The transaction of commit " + commitId + " failed after "
+                    + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) + " ms, so its data and the offsets are stored together or not at all. "
+                    + "The engine makes no more commits, and resumes from the stored offsets when it starts again.", e);
+        }
+        offsetWriter.flushCommitted();
+        LOGGER.debug("Commit {} wrote the offsets in the transaction of the commit participant and committed it in {} ms.", commitId,
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+        // The source is told only now, since it may then discard what it would send again, as PostgreSQL does with its replication slot.
+        try {
+            task.commit();
+        }
+        catch (RuntimeException e) {
+            LOGGER.warn("The offsets were stored, but the task failed to commit them.", e);
+        }
+        commitParticipants.committed(offsetWriter.committed());
     }
 
     @Override
@@ -1105,6 +1204,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
         private Function<SourceRecord, R> recordConverter;
         private ConverterBuilder converterBuilder;
         private Shutdown<R> shutdown;
+        private final List<CommitParticipant> commitParticipants = new ArrayList<>();
 
         AsyncEngineBuilder() {
             this((KeyValueHeaderChangeEventFormat<?, ?, ?>) null);
@@ -1198,6 +1298,12 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
         }
 
         @Override
+        public Builder<R> using(final CommitParticipant participant) {
+            this.commitParticipants.add(Objects.requireNonNull(participant, "A commit participant must not be null."));
+            return this;
+        }
+
+        @Override
         public DebeziumEngine<R> build() {
             if (converterBuilder != null) {
                 headerConverter = converterBuilder.headerConverter();
@@ -1213,7 +1319,8 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
                     offsetCommitPolicy,
                     headerConverter,
                     recordConverter,
-                    shutdown);
+                    shutdown,
+                    commitParticipants);
         }
     }
 
@@ -1438,13 +1545,13 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
         private final SourceRecordCommitter committer;
 
         PollRecords(final EngineSourceTask task, final RecordProcessor processor, final AtomicReference<State> engineState,
-                    final ThreadLocal<Boolean> pollingThread) {
+                    final ThreadLocal<Boolean> pollingThread, final CommitParticipants commitParticipants) {
             super(Configuration.from(task.context().config()).getInteger(EmbeddedEngineConfig.ERRORS_MAX_RETRIES));
             this.task = task;
             this.processor = processor;
             this.engineState = engineState;
             this.pollingThread = pollingThread;
-            this.committer = new SourceRecordCommitter(task);
+            this.committer = new SourceRecordCommitter(task, commitParticipants);
         }
 
         @Override
@@ -1496,24 +1603,33 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
     }
 
     /**
+     * The writer of the tasks, which the engine created in {@link #initializeConnector}.
+     */
+    private static CommitTrackingOffsetStorageWriter tracking(final OffsetStorageWriter offsetWriter) {
+        return (CommitTrackingOffsetStorageWriter) offsetWriter;
+    }
+
+    /**
      * The default implementation of {@link RecordCommitter}.
      * The implementation is not thread safe and the caller has to ensure it's used in thread safe manner.
      */
     private static class SourceRecordCommitter implements RecordCommitter<SourceRecord> {
 
         final SourceTask task;
-        final OffsetStorageWriter offsetWriter;
+        final CommitTrackingOffsetStorageWriter offsetWriter;
         final Lock offsetCommitLock;
         final OffsetCommitPolicy offsetCommitPolicy;
         final io.debezium.util.Clock clock;
         final long commitTimeout;
+        final CommitParticipants commitParticipants;
 
         private long recordsSinceLastCommit = 0;
         private long timeOfLastCommitMillis = 0;
 
-        SourceRecordCommitter(final EngineSourceTask task) {
+        SourceRecordCommitter(final EngineSourceTask task, final CommitParticipants commitParticipants) {
             this.task = task.connectTask();
-            this.offsetWriter = task.context().offsetStorageWriter();
+            this.commitParticipants = commitParticipants;
+            this.offsetWriter = tracking(task.context().offsetStorageWriter());
             this.offsetCommitLock = task.context().offsetCommitLock();
             this.offsetCommitPolicy = task.context().offsetCommitPolicy();
             this.clock = task.context().clock();
@@ -1532,7 +1648,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
             final Duration durationSinceLastCommit = Duration.ofMillis(clock.currentTimeInMillis() - timeOfLastCommitMillis);
             if (offsetCommitPolicy.performCommit(recordsSinceLastCommit, durationSinceLastCommit)) {
                 try {
-                    if (commitOffsets(offsetWriter, offsetCommitLock, clock, commitTimeout, task, false)) {
+                    if (commitOffsets(offsetWriter, offsetCommitLock, clock, commitTimeout, task, false, commitParticipants)) {
                         recordsSinceLastCommit = 0;
                         timeOfLastCommitMillis = clock.currentTimeInMillis();
                     }

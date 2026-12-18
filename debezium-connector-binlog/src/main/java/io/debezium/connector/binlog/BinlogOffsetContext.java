@@ -246,6 +246,7 @@ public class BinlogOffsetContext<T extends BinlogSourceInfo> extends CommonOffse
         if (inTransaction) {
             ++restartEventsToSkip;
         }
+        sourceInfo.completeEvent(inTransaction);
     }
 
     /**

@@ -122,6 +122,170 @@ public interface DebeziumEngine<R> extends Runnable, Closeable {
         default void pollingStopped() {
             // nothing by default
         }
+
+        /**
+         * Called after the engine stored in the offset store the offsets of the records marked as processed, that is, after a
+         * commit that {@link RecordCommitter#markBatchFinished()} or the stop of the engine performed succeeded. It is not called
+         * when there was nothing to commit or the commit failed.
+         * <p>
+         * The tasks of a connector share the offsets to commit: a commit stores the offsets that every task marked before it
+         * started, whichever task triggered it, and {@code committed} tells which ones. The offsets marked while it runs are
+         * stored by the next commit. A consumer that keeps state for the records it delivered can use it to drop the state of the
+         * records that the source no longer sends again after a restart: the source resumes after the stored offset of each
+         * partition.
+         * <p>
+         * A commit in {@link RecordCommitter#markBatchFinished()} calls it on the thread that called that method, before the method
+         * returns. The engine calls it while it holds the lock that serializes the commits, so the calls follow the order of the
+         * commits, and the next commit waits for the call to return: it should be short.
+         * <p>
+         * An exception thrown by this method is logged and does not fail the commit, whose offsets are already stored.
+         *
+         * @param committed the offsets the commit stored
+         */
+        default void offsetsCommitted(CommittedOffsets committed) {
+            // nothing by default
+        }
+    }
+
+    /**
+     * The offsets that a commit of the engine stored in the offset store, passed to
+     * {@link ConnectorCallback#offsetsCommitted(CommittedOffsets)}.
+     */
+    interface CommittedOffsets {
+
+        /**
+         * @return the number of the commit: the commits of an engine are numbered from 1 in the order the engine made them. The
+         *         numbering starts again when the engine starts.
+         */
+        long id();
+
+        /**
+         * @return the offsets the commit stored, by source partition: for each partition, the offset of the last record marked as
+         *         processed before the commit started. The map cannot be modified.
+         */
+        Map<Map<String, ?>, Map<String, ?>> offsets();
+    }
+
+    /**
+     * A component that takes part in the offset commits of the engine, registered with {@link Builder#using(CommitParticipant)}.
+     * <p>
+     * The engine prepares the participants before it stores the offsets, stores the checkpoint that each one returns together with
+     * the offsets, and tells them the result. Each commit runs these steps while the engine holds the lock that serializes the
+     * commits:
+     * <ol>
+     * <li>It stops if no record was marked as processed since the last commit.</li>
+     * <li>It calls {@link #prepare(long)} on each participant, in the order they were registered. If one fails, it calls
+     * {@link #aborted(long, Throwable)} on the ones it already prepared, and stores nothing.</li>
+     * <li>It writes the checkpoint of each participant in the offset of every source partition that the commit stores, under keys
+     * that start with {@code __debezium.commit.<name>.}, so that the checkpoint and the offsets are stored together.</li>
+     * <li>It stores the offsets. If that fails, it calls {@link #aborted(long, Throwable)} on each participant.</li>
+     * <li>It calls {@link #committed(CommittedOffsets)} on each participant, and then
+     * {@link ConnectorCallback#offsetsCommitted(CommittedOffsets)}.</li>
+     * </ol>
+     * Every commit of the engine runs these steps: the ones of {@link RecordCommitter#markBatchFinished()}, including the ones
+     * for records dropped by a transformation and for polls that return no records, and the one when the engine stops.
+     * <p>
+     * When the engine starts, the connector reads the offsets without the checkpoints, and the engine passes the checkpoint
+     * stored with the offset of each source partition to {@link #restored(Map, Map)}.
+     * <p>
+     * The engine waits for each method to return before the next commit, so the methods should be short.
+     */
+    @Incubating
+    interface CommitParticipant {
+
+        /**
+         * @return the name of the participant, unique among the participants of the engine. It may contain letters, digits,
+         *         {@code _} and {@code -}, and it is part of the keys of the checkpoint in the offsets, so it should not change.
+         */
+        String name();
+
+        /**
+         * Called before the engine stores the offsets of a commit. The participant should complete the writes of the records it
+         * received so far, since the commit stores the offsets of all the records marked as processed before it started.
+         *
+         * @param commitId the number of the commit, as {@link CommittedOffsets#id()} tells it if the commit succeeds. A commit that
+         *            fails keeps its number for the next attempt.
+         * @return the checkpoint to store with the offsets, or empty to store again the one stored before. An empty map removes
+         *         it. The values must be strings, numbers or booleans, since the offset stores accept only these in an offset.
+         * @throws Exception if the participant cannot prepare the commit; the engine stores nothing
+         */
+        Optional<Map<String, ?>> prepare(long commitId) throws Exception;
+
+        /**
+         * Called after the engine stored the offsets and the checkpoints of a commit.
+         *
+         * @param committed the offsets that the commit stored, without the checkpoints
+         */
+        void committed(CommittedOffsets committed);
+
+        /**
+         * Called when a commit fails after {@link #prepare(long)} returned, and on a {@link TransactionalCommitParticipant} also when
+         * its own {@code prepare} throws. The engine keeps the offsets of the commit for the next one, and drops the checkpoint that
+         * {@code prepare} returned. When the store did not answer in time, it may still write the offsets with the checkpoint, so
+         * the participant must not assume that they were not stored.
+         *
+         * @param commitId the number of the commit
+         * @param cause the failure
+         */
+        void aborted(long commitId, Throwable cause);
+
+        /**
+         * Called when the connector reads the stored offset of a source partition that has a checkpoint of this participant,
+         * once for each partition, before the records of the partition are passed to the consumer. An exception thrown by this
+         * method is thrown to the connector, from the read of the offset.
+         *
+         * @param sourcePartition the source partition
+         * @param checkpoint the checkpoint stored with its offset
+         */
+        void restored(Map<String, ?> sourcePartition, Map<String, ?> checkpoint);
+    }
+
+    /**
+     * A {@link CommitParticipant} that writes its data in a transaction, in which the offset store can write the offsets too, so
+     * that the data and the offsets are stored together or not at all. The offset store must be able to join a transaction of
+     * {@link #transactionType()}, otherwise the engine fails to start. An engine accepts at most one transactional participant.
+     * <p>
+     * A commit with a transactional participant runs these steps, while the engine holds the lock that serializes the commits:
+     * <ol>
+     * <li>The engine calls {@link #prepare(long)} on each participant. The transactional one writes the data it received so far
+     * in its open transaction, without committing it.</li>
+     * <li>The offset store writes the offsets, with the checkpoints of the participants, in {@link #transaction(long)}.</li>
+     * <li>The engine calls {@link #commit(long)}, which commits the data and the offsets together.</li>
+     * <li>The engine tells the connector that the offsets are stored, and calls {@link #committed(CommittedOffsets)} on each
+     * participant.</li>
+     * </ol>
+     * If a step before {@link #commit(long)} fails, or {@code commit} fails, the engine calls {@link #aborted(long, Throwable)}, in
+     * which the participant aborts its transaction if it is still open. The data and the offsets of the transaction are then
+     * stored together or not at all, and the engine cannot tell which, so it does not commit again: it fails, and when it starts
+     * again, the connector resumes from the offsets that are stored.
+     *
+     * @param <T> the type of the transaction
+     */
+    @Incubating
+    interface TransactionalCommitParticipant<T> extends CommitParticipant {
+
+        /**
+         * @return the type of the transaction of the participant, which the offset store must be able to join
+         */
+        Class<T> transactionType();
+
+        /**
+         * Called after {@link #prepare(long)} returned.
+         *
+         * @param commitId the number of the commit
+         * @return the open transaction that holds the data written since the last commit, never null
+         */
+        T transaction(long commitId);
+
+        /**
+         * Commits the transaction, with the data and the offsets the offset store wrote in it. If it throws, the engine calls
+         * {@link #aborted(long, Throwable)}. The engine waits for it without a limit, while it holds the commit lock, so the
+         * participant bounds it with the timeouts of its destination.
+         *
+         * @param commitId the number of the commit
+         * @throws Exception if the transaction could not be committed
+         */
+        void commit(long commitId) throws Exception;
     }
 
     /**
@@ -393,6 +557,17 @@ public interface DebeziumEngine<R> extends Runnable, Closeable {
          * @return this builder object so methods can be chained together; never null
          */
         Builder<R> using(OffsetCommitPolicy policy);
+
+        /**
+         * Register a {@link CommitParticipant} that takes part in the offset commits of the engine. Call it once for each
+         * participant; the engine calls them in the order they were registered.
+         *
+         * @param participant the participant
+         * @return this builder object so methods can be chained together; never null
+         */
+        default Builder<R> using(CommitParticipant participant) {
+            throw new UnsupportedOperationException("commit participants are not supported");
+        }
 
         /**
          * Build a new connector with the information previously supplied to this builder.

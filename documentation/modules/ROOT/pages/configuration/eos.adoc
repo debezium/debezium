@@ -86,3 +86,21 @@ exactly.once.support=required
 
 An additional setting, `transaction.boundary`, must be set to `poll` for all {prodname} source connectors.
 However, since `poll` is the default value, this setting does not need to be explicitly included in the configuration unless being overridden.
+
+[[event-positions]]
+== Event positions
+
+Outside of Kafka Connect, a consumer that writes the change events to a system of its own can avoid writing an event twice when it recognizes the events that the connector sends again after a restart.
+For that, connectors that support it fill the `sequence` field of the `source` block of each streaming change event with the position of the event in the source.
+
+* The connector gives an event the same `sequence` when it sends the event again after a restart, and gives different values to events that a restart can separate.
+The records of one change, such as the delete and the create of a primary key change, share the value, and their `op` field tells them apart.
+A tombstone has no `source` block.
+* The value identifies the event within its source partition, so a consumer that reads the events of several partitions keys them by the partition too.
+* The value is a JSON array of strings, and its elements depend on the connector.
+Compare the elements by the type of the value that they hold: decimal numbers as numbers, so that `"9"` is less than `"10"`, and fixed-width hexadecimal values as strings.
+Where the source allows it, the value also orders the events of a partition.
+The documentation of each connector describes its elements and whether they order the events.
+* Events that a snapshot reads, including an incremental snapshot, and schema change events have no `sequence`.
+* A transformation that flattens the event, such as `ExtractNewRecordState`, removes the `source` block.
+To keep the value, add it with the `add.headers` or the `add.fields` option of the transformation, for example `add.headers=op,source.sequence`.
