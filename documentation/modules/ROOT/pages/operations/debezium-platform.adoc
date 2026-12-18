@@ -50,6 +50,7 @@ image::debezium-platform-architecture.svg[{prodname} Platform Architecture]
 
 For information about authentication and authorization, see xref:debezium-platform-iam[Identity and access management].
 
+[id="debezium-platform-installation"]
 == Installation
 
 include::{partialsdir}/modules/platform/proc-installing-debezium-platform.adoc[]
@@ -933,7 +934,8 @@ The browser obtains an access token from the identity provider and sends it to t
 It never starts a login flow.
 It validates the token issuer and audience, and it reads the user's roles from the token claims.
 * The *Debezium CLI* uses a public client, `dbz-cli` by default, that runs the Device Authorization Grant (RFC 8628).
-The CLI opens a browser for the user to approve the device code, and then sends the resulting access token to the conductor.
+The CLI displays a verification URL and a user code.
+The user approves the request in a browser, and then the CLI sends the resulting access token to the conductor.
 * Automation clients, such as CI, use a confidential client with a service account or client credentials.
 
 The stage client is public and does not use a client secret.
@@ -988,7 +990,8 @@ Direct access grants disabled.
 |Confidential
 |No login flow
 |Used as the audience and role target.
-Add an Audience mapper that adds `conductor` to the access token to every client that calls the conductor.
+Add an Audience mapper to every client that calls the conductor.
+The mapper adds `conductor` to the client's access tokens.
 
 |`dbz-cli`
 |Public
@@ -1012,7 +1015,7 @@ The CLI displays a verification URL and code, the user approves the request in a
 The CLI client, `dbz-cli` by default, is public and does not use a client secret.
 Keycloak, Auth0, and other OIDC providers support this grant.
 The CLI's access token is subject to the same role-to-permission mapping as the stage.
-For information about using the CLI with the platform, see xref:operations/debezium-cli.adoc#debezium-cli-authentication[Debezium CLI authentication].
+For information about using the CLI with the platform, see {link-prefix}:{link-cli}#debezium-cli-authentication[Platform authentication] in the {prodname} CLI documentation.
 ====
 
 Create the roles that you want to map to permissions.
@@ -1020,7 +1023,8 @@ The default bundles use the realm roles `dmp-admin`, `dmp-editor`, `dmp-operator
 You can also use groups or another claim, as long as the claim value matches the role name exactly.
 
 Create the users and assign the roles.
-If you use Keycloak's User Profile feature, set `firstName` and `lastName` for every user, otherwise Keycloak rejects the login with `Account is not fully set up`.
+If you use Keycloak's User Profile feature, set `firstName` and `lastName` for every user.
+Otherwise, Keycloak rejects the login with `Account is not fully set up`.
 
 [NOTE]
 ====
@@ -1045,7 +1049,7 @@ kubectl create secret generic conductor-internal-credential \
   --namespace debezium-platform
 ----
 
-. Add the IAM properties to your Helm values:
+. Save the following IAM properties in a Helm values file named `iam-values.yaml`:
 +
 [source,yaml]
 ----
@@ -1071,20 +1075,15 @@ The conductor validates the token's `iss` claim against this issuer.
 <2> Required.
 Every client that calls the conductor must add this audience to its access tokens.
 <3> Empty means that the shipped `dmp-admin`, `dmp-editor`, `dmp-operator`, and `dmp-viewer` bundles apply.
-<4> Optional, but required for authenticated snapshot-notification callbacks.
+<4> Required for authenticated snapshot-notification callbacks.
+If you omit this property, {prodname} Server has no credential to send, and the conductor rejects snapshot notifications with `401`.
+Data replication continues, but snapshot progress is missing in the UI.
 <5> Set the stage issuer to the issuer that the browser uses.
 If this value is empty, the stage stays unauthenticated.
 The stage issuer is independent of `conductor.oidc.authServerUrl`.
 In most deployments, set both to the same issuer.
 <6> Required when `stage.oidc.issuer` is set.
 This is the public PKCE client, not `conductor.oidc.clientId`.
-
-[NOTE]
-====
-Set the stage OIDC values and `conductor.security.enabled` to `true` together.
-If the stage is configured for login but the conductor IAM is disabled, `/api/me` reports `iamEnabled: false` and the stage shows a configuration mismatch screen.
-If the conductor IAM is enabled but the stage issuer is empty, the UI remains unauthenticated and its API calls are rejected with `401`.
-====
 
 . Install or upgrade the platform:
 +
@@ -1096,6 +1095,17 @@ helm upgrade --install debezium-platform debezium/debezium-platform \
   --set domain.name=platform.debezium.io \
   -f iam-values.yaml
 ----
++
+The `database.enabled` property deploys a PostgreSQL database for testing environments.
+In a production environment, omit this property and specify an existing database instead.
+For more information, see xref:debezium-platform-installation[Installation].
++
+[NOTE]
+====
+Set the stage OIDC values and `conductor.security.enabled` to `true` together.
+If the stage is configured for login but the conductor IAM is disabled, `/api/me` reports `iamEnabled: false` and the stage shows a configuration mismatch screen.
+If the conductor IAM is enabled but the stage issuer is empty, the UI remains unauthenticated and its API calls are rejected with `401`.
+====
 
 . Log in to the stage and verify the user's permissions.
 Obtain an access token from your identity provider, set it in the `TOKEN` environment variable, and run:
