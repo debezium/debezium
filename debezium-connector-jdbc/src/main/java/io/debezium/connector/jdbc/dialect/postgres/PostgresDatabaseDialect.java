@@ -9,12 +9,18 @@ import static io.debezium.connector.jdbc.type.debezium.DebeziumZonedTimestampTyp
 import static io.debezium.connector.jdbc.type.debezium.DebeziumZonedTimestampType.POSITIVE_INFINITY;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.apache.kafka.connect.data.Schema;
 import org.hibernate.SessionFactory;
@@ -85,6 +91,25 @@ public class PostgresDatabaseDialect extends GeneralDatabaseDialect {
     }
 
     @Override
+    protected Set<String> readGeneratedAlwaysIdentityColumnNames(Connection connection, String schemaName, String tableName) throws SQLException {
+        final String sql = "SELECT a.attname FROM pg_catalog.pg_attribute a"
+                + " JOIN pg_catalog.pg_class c ON c.oid = a.attrelid"
+                + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
+                + " WHERE n.nspname = ? AND c.relname = ? AND a.attidentity = 'a' AND NOT a.attisdropped";
+        final Set<String> columnNames = new HashSet<>();
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, schemaName);
+            statement.setString(2, tableName);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    columnNames.add(rs.getString(1));
+                }
+            }
+        }
+        return columnNames;
+    }
+
+    @Override
     public String getAlterTablePrefix() {
         return "";
     }
@@ -119,12 +144,13 @@ public class PostgresDatabaseDialect extends GeneralDatabaseDialect {
         builder.appendLists(",", record.keyFieldNames(), record.nonKeyFieldNames(), (name) -> columnQueryBindingFromField(name, table, record));
         builder.append(") ON CONFLICT (");
         builder.appendList(",", record.keyFieldNames(), (name) -> columnNameFromField(name, record));
-        if (record.nonKeyFieldNames().isEmpty()) {
+        final Set<String> updatableFieldNames = getUpdatableFieldNames(table, record);
+        if (updatableFieldNames.isEmpty()) {
             builder.append(") DO NOTHING");
         }
         else {
             builder.append(") DO UPDATE SET ");
-            builder.appendList(",", record.nonKeyFieldNames(), (name) -> {
+            builder.appendList(",", updatableFieldNames, (name) -> {
                 final String columnNme = columnNameFromField(name, record);
                 return columnNme + "=EXCLUDED." + columnNme;
             });
@@ -211,6 +237,16 @@ public class PostgresDatabaseDialect extends GeneralDatabaseDialect {
                         || Enum.LOGICAL_NAME.equals(field.getSchema().name()));
     }
 
+    /**
+     * Assigning a GENERATED ALWAYS identity column fails the whole statement, even when no row
+     * conflicts, so such a column keeps its inserted value.
+     */
+    private Set<String> getUpdatableFieldNames(TableDescriptor table, JdbcSinkRecord record) {
+        return record.nonKeyFieldNames().stream()
+                .filter(name -> !table.isGeneratedAlwaysIdentityColumn(resolveColumnName(record.allFields().get(name))))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
     @Override
     public Optional<String> getBatchUpsertStatement(TableDescriptor table, List<JdbcSinkRecord> records) {
         if (records.isEmpty() || !getConfig().isPostgresUnnestInsertEnabled()) {
@@ -236,12 +272,13 @@ public class PostgresDatabaseDialect extends GeneralDatabaseDialect {
         builder.append(" ON CONFLICT (");
         builder.appendList(",", firstRecord.keyFieldNames(), (name) -> columnNameFromField(name, firstRecord));
 
-        if (firstRecord.nonKeyFieldNames().isEmpty()) {
+        final Set<String> updatableFieldNames = getUpdatableFieldNames(table, firstRecord);
+        if (updatableFieldNames.isEmpty()) {
             builder.append(") DO NOTHING");
         }
         else {
             builder.append(") DO UPDATE SET ");
-            builder.appendList(",", firstRecord.nonKeyFieldNames(), (name) -> {
+            builder.appendList(",", updatableFieldNames, (name) -> {
                 final String columnName = columnNameFromField(name, firstRecord);
                 return columnName + "=EXCLUDED." + columnName;
             });
