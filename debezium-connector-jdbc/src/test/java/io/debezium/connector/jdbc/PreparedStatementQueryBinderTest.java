@@ -11,7 +11,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.sql.Clob;
 import java.sql.Connection;
+import java.sql.NClob;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -70,5 +72,37 @@ class PreparedStatementQueryBinderTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Unsupported ARRAY value type")
                 .hasMessageContaining(int[].class.getName());
+    }
+
+    @Test
+    @DisplayName("Should bind a CLOB value through a Clob object")
+    void testBindsClobValueAsClob() throws SQLException {
+        final PreparedStatement statement = mock(PreparedStatement.class);
+        final Connection connection = mock(Connection.class);
+        final Clob clob = mock(Clob.class);
+        when(statement.getConnection()).thenReturn(connection);
+        when(connection.createClob()).thenReturn(clob);
+
+        final String value = "x".repeat(40_000);
+        new PreparedStatementQueryBinder(statement).bind(new ValueBindDescriptor(1, value, Types.CLOB));
+
+        verify(clob).setString(1, value);
+        verify(statement).setClob(1, clob);
+    }
+
+    @Test
+    @DisplayName("Should bind an NCLOB value through an NClob object")
+    void testBindsNClobValueAsNClob() throws SQLException {
+        final PreparedStatement statement = mock(PreparedStatement.class);
+        final Connection connection = mock(Connection.class);
+        final NClob nclob = mock(NClob.class);
+        when(statement.getConnection()).thenReturn(connection);
+        when(connection.createNClob()).thenReturn(nclob);
+
+        final String value = "x".repeat(40_000);
+        new PreparedStatementQueryBinder(statement).bind(new ValueBindDescriptor(1, value, Types.NCLOB));
+
+        verify(nclob).setString(1, value);
+        verify(statement).setNClob(1, nclob);
     }
 }
