@@ -27,6 +27,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.debezium.data.Envelope;
+import io.debezium.doc.FixFor;
 import io.debezium.time.Date;
 import io.debezium.time.MicroTimestamp;
 import io.debezium.time.Timestamp;
@@ -519,6 +520,40 @@ class Neo4jCudConverterTest {
         }
 
         @Test
+        @FixFor("debezium/dbz#3340")
+        @DisplayName("Null column with a default is left out of the properties")
+        void nullColumnWithDefaultOmitted() throws Exception {
+            final var schema = SchemaBuilder.struct()
+                    .field("id", Schema.INT32_SCHEMA)
+                    .field("first_name", Schema.STRING_SCHEMA)
+                    .field("nickname", SchemaBuilder.string().optional().defaultValue("none").build())
+                    .build();
+            final var after = new Struct(schema);
+            after.put("id", 1004);
+            after.put("first_name", "John");
+            after.put("nickname", null);
+
+            final var envelope = Envelope.defineSchema()
+                    .withName("test.Envelope")
+                    .withRecord(schema)
+                    .withSource(SOURCE_SCHEMA)
+                    .build();
+            final var payload = envelope.create(after, createSource("customers"), Instant.now());
+            final var record = new SourceRecord(new HashMap<>(), new HashMap<>(), "test.customers",
+                    envelope.schema(), payload);
+
+            final var transform = configureCustomerTransform();
+
+            final var result = transform.apply(record);
+
+            final var events = parseArray(result);
+            assertThat(asMap(events.get(0), "properties")).containsEntry("first_name", "John");
+            assertThat(asMap(events.get(0), "properties")).doesNotContainKey("nickname");
+
+            transform.close();
+        }
+
+        @Test
         @DisplayName("Transforms DELETE into a delete event reading from before")
         void deleteEvent() throws Exception {
             final var transform = configureCustomerTransform();
@@ -655,6 +690,42 @@ class Neo4jCudConverterTest {
                     .build();
             final var source = createSource("orders");
             final var payload = envelope.create(nullableAfter, source, Instant.now());
+            final var record = new SourceRecord(new HashMap<>(), new HashMap<>(), "test.orders",
+                    envelope.schema(), payload);
+
+            final var transform = configureOrderTransform();
+
+            final var result = transform.apply(record);
+
+            final var events = parseArray(result);
+            assertThat(events).hasSize(1);
+            assertThat(events.get(0).get("type")).isEqualTo("node");
+
+            transform.close();
+        }
+
+        @Test
+        @FixFor("debezium/dbz#3340")
+        @DisplayName("Null FK value with a default skips the relationship event")
+        void nullFkWithDefaultSkipped() throws Exception {
+            final var orderSchema = SchemaBuilder.struct()
+                    .field("id", Schema.INT32_SCHEMA)
+                    .field("customer_id", SchemaBuilder.int32().optional().defaultValue(1).build())
+                    .field("total", Schema.FLOAT64_SCHEMA)
+                    .field("status", Schema.STRING_SCHEMA)
+                    .build();
+            final var after = new Struct(orderSchema);
+            after.put("id", 5001);
+            after.put("customer_id", null);
+            after.put("total", 99.95);
+            after.put("status", "pending");
+
+            final var envelope = Envelope.defineSchema()
+                    .withName("test.Envelope")
+                    .withRecord(orderSchema)
+                    .withSource(SOURCE_SCHEMA)
+                    .build();
+            final var payload = envelope.create(after, createSource("orders"), Instant.now());
             final var record = new SourceRecord(new HashMap<>(), new HashMap<>(), "test.orders",
                     envelope.schema(), payload);
 
