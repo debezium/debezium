@@ -255,7 +255,7 @@ public class CudEventFactory {
      * here rather than in the serializer.
      */
     private static Optional<Object> columnValue(Struct data, Field field) {
-        return Optional.ofNullable(normalizeTemporal(data.get(field), field.schema()));
+        return Optional.ofNullable(normalizeTemporal(data.getWithoutDefault(field.name()), field.schema()));
     }
 
     private static Optional<Object> columnValue(Struct data, String fieldName) {
