@@ -25,6 +25,11 @@ class BytesType extends AbstractBytesType {
 
     public static final BytesType INSTANCE = new BytesType();
 
+    /**
+     * The largest value that the driver binds as {@code RAW} without a SQL type (32767 bytes).
+     */
+    static final int MAX_UNTYPED_BIND_SIZE = 32767;
+
     @Override
     public String getTypeName(Schema schema, boolean isKey) {
         // Hibernate will elect to use RAW(n) when column propagation is enabled, and we ideally do not want
@@ -42,8 +47,15 @@ class BytesType extends AbstractBytesType {
     @Override
     public List<ValueBindDescriptor> bind(int index, Schema schema, Object value) {
         if (value instanceof byte[] || value instanceof ByteBuffer) {
-            // Enforce binding as BLOB, also for ByteBuffer values produced by converters such as Avro
-            return List.of(new ValueBindDescriptor(index, ByteArrayUtils.getByteArrayFromValue(value), Types.BLOB));
+            final byte[] bytes = ByteArrayUtils.getByteArrayFromValue(value);
+            if (bytes.length == 0 || bytes.length > MAX_UNTYPED_BIND_SIZE) {
+                // An empty value must be bound as BLOB to stay an empty LOB (untyped it becomes NULL),
+                // and a value over the limit cannot be bound as RAW inside a MERGE (ORA-01461).
+                return List.of(new ValueBindDescriptor(index, bytes, Types.BLOB));
+            }
+            // Bind without a SQL type: the driver sends RAW, which can be compared in the ON clause of a MERGE
+            // and in a WHERE clause (a BLOB cannot, ORA-22848), and is implicitly converted to a BLOB column value.
+            return List.of(new ValueBindDescriptor(index, bytes));
         }
         return super.bind(index, schema, value);
     }

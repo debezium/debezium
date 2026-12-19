@@ -28,16 +28,16 @@ class BytesTypeTest {
     private static final byte[] DATA = { 1, 2, 3, 4, 5, 6, 7, 8 };
 
     @Test
-    @DisplayName("Should bind byte array as BLOB")
+    @DisplayName("Should bind byte array without a SQL type")
     void shouldBindByteArrayAsBlob() {
-        assertBlobBinding(DATA.clone(), DATA);
+        assertUntypedBinding(DATA.clone(), DATA);
     }
 
     @Test
     @FixFor("debezium/dbz#3334")
-    @DisplayName("Should bind ByteBuffer from Avro converter as BLOB")
+    @DisplayName("Should bind ByteBuffer from Avro converter without a SQL type")
     void shouldBindByteBufferAsBlob() {
-        assertBlobBinding(ByteBuffer.wrap(DATA.clone()), DATA);
+        assertUntypedBinding(ByteBuffer.wrap(DATA.clone()), DATA);
     }
 
     @Test
@@ -45,25 +45,25 @@ class BytesTypeTest {
     @DisplayName("Should bind only the remaining bytes of a ByteBuffer with an offset")
     void shouldBindRemainingBytesOfOffsetByteBuffer() {
         final byte[] expected = { 3, 4, 5, 6 };
-        assertBlobBinding(ByteBuffer.wrap(DATA.clone(), 2, 4), expected);
-        assertBlobBinding(ByteBuffer.wrap(DATA.clone(), 2, 4).slice(), expected);
-        assertBlobBinding(ByteBuffer.wrap(DATA.clone()).position(2).limit(6), expected);
+        assertUntypedBinding(ByteBuffer.wrap(DATA.clone(), 2, 4), expected);
+        assertUntypedBinding(ByteBuffer.wrap(DATA.clone(), 2, 4).slice(), expected);
+        assertUntypedBinding(ByteBuffer.wrap(DATA.clone()).position(2).limit(6), expected);
     }
 
     @Test
     @FixFor("debezium/dbz#3334")
-    @DisplayName("Should bind read-only ByteBuffer as BLOB")
+    @DisplayName("Should bind read-only ByteBuffer without a SQL type")
     void shouldBindReadOnlyByteBufferAsBlob() {
-        assertBlobBinding(ByteBuffer.wrap(DATA.clone()).asReadOnlyBuffer(), DATA);
+        assertUntypedBinding(ByteBuffer.wrap(DATA.clone()).asReadOnlyBuffer(), DATA);
     }
 
     @Test
     @FixFor("debezium/dbz#3334")
-    @DisplayName("Should bind direct ByteBuffer as BLOB")
+    @DisplayName("Should bind direct ByteBuffer without a SQL type")
     void shouldBindDirectByteBufferAsBlob() {
         final ByteBuffer buffer = ByteBuffer.allocateDirect(DATA.length);
         buffer.put(DATA).flip();
-        assertBlobBinding(buffer, DATA);
+        assertUntypedBinding(buffer, DATA);
     }
 
     @Test
@@ -71,7 +71,7 @@ class BytesTypeTest {
     @DisplayName("Should not consume the ByteBuffer when binding")
     void shouldNotConsumeByteBuffer() {
         final ByteBuffer buffer = ByteBuffer.wrap(DATA.clone());
-        assertBlobBinding(buffer, DATA);
+        assertUntypedBinding(buffer, DATA);
         assertThat(buffer.position()).isZero();
         assertThat(buffer.remaining()).isEqualTo(DATA.length);
     }
@@ -86,13 +86,40 @@ class BytesTypeTest {
         assertThat(descriptors.get(0).getTargetSqlType()).isNull();
     }
 
-    private void assertBlobBinding(Object value, byte[] expected) {
+    private void assertUntypedBinding(Object value, byte[] expected) {
         final List<ValueBindDescriptor> descriptors = BytesType.INSTANCE.bind(1, Schema.OPTIONAL_BYTES_SCHEMA, value);
 
         assertThat(descriptors).hasSize(1);
         assertThat(descriptors.get(0).getIndex()).isEqualTo(1);
+        assertThat(descriptors.get(0).getTargetSqlType()).isNull();
+        assertThat(descriptors.get(0).getValue()).isInstanceOf(byte[].class);
+        assertThat((byte[]) descriptors.get(0).getValue()).containsExactly(expected);
+    }
+
+    private void assertBlobBinding(Object value, byte[] expected) {
+        final List<ValueBindDescriptor> descriptors = BytesType.INSTANCE.bind(1, Schema.OPTIONAL_BYTES_SCHEMA, value);
+
+        assertThat(descriptors).hasSize(1);
         assertThat(descriptors.get(0).getTargetSqlType()).isEqualTo(Types.BLOB);
         assertThat(descriptors.get(0).getValue()).isInstanceOf(byte[].class);
         assertThat((byte[]) descriptors.get(0).getValue()).containsExactly(expected);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3334")
+    @DisplayName("Should bind empty values as BLOB so that they stay empty and do not become NULL")
+    void shouldBindEmptyAsBlob() {
+        assertBlobBinding(new byte[0], new byte[0]);
+        assertBlobBinding(ByteBuffer.allocate(0), new byte[0]);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3334")
+    @DisplayName("Should bind values up to 32767 bytes without a SQL type and larger values as BLOB")
+    void shouldSwitchToBlobAboveRawBindLimit() {
+        assertUntypedBinding(new byte[32767], new byte[32767]);
+        assertUntypedBinding(ByteBuffer.wrap(new byte[2001]), new byte[2001]);
+        assertBlobBinding(new byte[32768], new byte[32768]);
+        assertBlobBinding(ByteBuffer.wrap(new byte[100_000]), new byte[100_000]);
     }
 }

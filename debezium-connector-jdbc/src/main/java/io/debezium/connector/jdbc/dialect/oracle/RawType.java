@@ -5,25 +5,18 @@
  */
 package io.debezium.connector.jdbc.dialect.oracle;
 
-import java.nio.ByteBuffer;
-import java.sql.Types;
-import java.util.List;
-
 import org.apache.kafka.connect.data.Schema;
 
 import io.debezium.connector.jdbc.type.AbstractBytesType;
 import io.debezium.connector.jdbc.type.JdbcType;
-import io.debezium.connector.jdbc.util.ByteArrayUtils;
-import io.debezium.sink.valuebinding.ValueBindDescriptor;
 
 /**
  * An implementation of {@link JdbcType} for Oracle {@code RAW} columns.
  *
  * Kafka Connect has only one type for binary data ({@code BYTES}), which {@link BytesType} writes as {@code BLOB}.
  * When the source connector sends the column type ({@code column.propagate.source.type} or
- * {@code datatype.propagate.source.type}), a {@code RAW} column is bound as {@code RAW}. This is required when the
- * column is part of the primary key: a {@code BLOB} cannot be compared in the {@code MERGE} of the upsert mode
- * (ORA-22848).
+ * {@code datatype.propagate.source.type}), a {@code RAW} key column is created as {@code RAW(n)}: a {@code BLOB}
+ * cannot be a primary key. The values are bound like any other bytes, see {@link BytesType}.
  */
 class RawType extends AbstractBytesType {
 
@@ -41,6 +34,10 @@ class RawType extends AbstractBytesType {
 
     @Override
     public String getTypeName(Schema schema, boolean isKey) {
+        if (!isKey) {
+            // Non-key binary values keep the BLOB mapping, RAW is only needed where a BLOB is not allowed
+            return BytesType.INSTANCE.getTypeName(schema, isKey);
+        }
         final int size = getSourceColumnSize(schema).map(Integer::parseInt).orElse(0);
         if (size > 0 && size <= MAX_RAW_SIZE) {
             return "raw(" + size + ")";
@@ -51,13 +48,5 @@ class RawType extends AbstractBytesType {
     @Override
     public String getDefaultValueBinding(Schema schema, Object value) {
         return null;
-    }
-
-    @Override
-    public List<ValueBindDescriptor> bind(int index, Schema schema, Object value) {
-        if (value instanceof byte[] || value instanceof ByteBuffer) {
-            return List.of(new ValueBindDescriptor(index, ByteArrayUtils.getByteArrayFromValue(value), Types.VARBINARY));
-        }
-        return super.bind(index, schema, value);
     }
 }
