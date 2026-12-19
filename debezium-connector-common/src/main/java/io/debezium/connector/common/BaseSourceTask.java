@@ -13,7 +13,6 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +31,7 @@ import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.errors.RetriableException;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.source.SourceTask;
+import org.apache.kafka.connect.storage.OffsetStorageReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -208,8 +208,9 @@ public abstract class BaseSourceTask<P extends Partition, O extends OffsetContex
     protected ChangeEventSourceCoordinator<P, O> coordinator;
 
     /**
-     * The latest offsets that have been acknowledged by the Kafka producer. Will be
-     * acknowledged with the source database in {@link BaseSourceTask#commit()}
+     * The latest offsets that have been acknowledged by the Kafka producer, by partition. They can be up
+     * to an offset flush interval ahead of the offset store, so {@link BaseSourceTask#performCommit()}
+     * acknowledges with the source database the offsets the store holds for these partitions instead
      * (which may be a no-op depending on the connector).
      */
     private final Map<Map<String, ?>, Map<String, ?>> lastOffsets = new HashMap<>();
@@ -638,14 +639,13 @@ public abstract class BaseSourceTask<P extends Partition, O extends OffsetContex
         if (locked) {
             try (var rootLoggingContext = LoggingContext.initRootContext()) {
                 if (coordinator != null) {
-                    Iterator<Map<String, ?>> iterator = lastOffsets.keySet().iterator();
-                    while (iterator.hasNext()) {
-                        Map<String, ?> partition = iterator.next();
-                        Map<String, ?> lastOffset = lastOffsets.get(partition);
-
-                        LOGGER.debug("Committing offset '{}' for partition '{}'", partition, lastOffset);
-                        coordinator.commitOffset(partition, lastOffset);
-                        iterator.remove();
+                    final OffsetStorageReader offsetStorageReader = context.offsetStorageReader();
+                    for (Map<String, ?> partition : lastOffsets.keySet()) {
+                        final Map<String, Object> persistedOffset = offsetStorageReader.offset(partition);
+                        if (persistedOffset != null) {
+                            LOGGER.debug("Committing offset '{}' for partition '{}'", persistedOffset, partition);
+                            coordinator.commitOffset(partition, persistedOffset);
+                        }
                     }
                 }
             }
