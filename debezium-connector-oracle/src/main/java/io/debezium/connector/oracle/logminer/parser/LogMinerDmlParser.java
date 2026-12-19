@@ -44,6 +44,9 @@ import io.debezium.relational.Table;
  */
 public class LogMinerDmlParser implements DmlParser {
 
+    // Column index of a value that belongs to a column that isn't part of the table
+    protected static final int SKIPPED_COLUMN = -1;
+
     private static final String NULL_SENTINEL = "${DBZ_NULL}";
     private static final String NULL = "NULL";
     private static final String INSERT_INTO = "insert into ";
@@ -101,10 +104,22 @@ public class LogMinerDmlParser implements DmlParser {
      *
      * @param columnName the column name
      * @param table the relational table mode, should not be {@code null}
-     * @return the column's index
+     * @return the column's index, or {@link #SKIPPED_COLUMN} when the value belongs to a column that is not part
+     *         of the table, such as a hidden column
      */
     protected int getColumnIndexByName(String columnName, Table table) {
         return LogMinerHelper.getColumnIndexByName(columnName, table);
+    }
+
+    /**
+     * Gets how many columns a row of the table can name, which is more than the table's columns when LogMiner
+     * also reports the values of columns that are not part of the table.
+     *
+     * @param table the relational table model, should not be {@code null}
+     * @return the most columns a row of the table can name
+     */
+    protected int getMaxColumnCount(Table table) {
+        return table.columns().size();
     }
 
     /**
@@ -123,7 +138,7 @@ public class LogMinerDmlParser implements DmlParser {
             index = parseTableName(sql, index);
 
             // capture column names
-            String[] columnNames = new String[table.columns().size()];
+            String[] columnNames = new String[getMaxColumnCount(table)];
             index = parseColumnListClause(sql, index, columnNames);
 
             // capture values
@@ -442,7 +457,9 @@ public class LogMinerDmlParser implements DmlParser {
                 if (sql.charAt(start) == '\'' && sql.charAt(index - 1) == '\'') {
                     // value is single-quoted at the start/end, use the collected value without the quotes.
                     int position = getColumnIndexByName(columnNames[columnIndex], table);
-                    values[position] = collectedValue;
+                    if (position != SKIPPED_COLUMN) {
+                        values[position] = collectedValue;
+                    }
                     collectedValue = null;
                 }
                 else {
@@ -450,7 +467,9 @@ public class LogMinerDmlParser implements DmlParser {
                     String s = sql.substring(start, index);
                     if (!s.equals(UNSUPPORTED_TYPE) && !s.equals(NULL)) {
                         int position = getColumnIndexByName(columnNames[columnIndex], table);
-                        values[position] = s;
+                        if (position != SKIPPED_COLUMN) {
+                            values[position] = s;
+                        }
                     }
                 }
 
@@ -864,7 +883,9 @@ public class LogMinerDmlParser implements DmlParser {
     private void setColumnValue(String columnName, String columnValue, Table table, Object[] values) {
         if (!OracleDatabaseSchema.ROW_ARCHIVAL_COLUMN_NAME.equals(columnName)) {
             int position = getColumnIndexByName(columnName, table);
-            values[position] = columnValue;
+            if (position != SKIPPED_COLUMN) {
+                values[position] = columnValue;
+            }
         }
     }
 

@@ -8,6 +8,7 @@ package io.debezium.connector.oracle.relational;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.sql.Types;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -169,6 +170,82 @@ public class OracleRelationalMetadataFactoryTest {
         assertThat(column.length()).isEqualTo(2000);
         assertThat(column.typeName()).isEqualTo("VARCHAR2");
         assertThat(column.jdbcType()).isEqualTo(Types.VARCHAR);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#1283")
+    void shouldKeepSegmentColumnIdsWhenCreatingAndEditing() {
+        final OracleTable table = segmentTable(3, 4, Set.of(2));
+        assertThat(table.hasSegmentColumnIds()).isTrue();
+        assertThat(table.hiddenSegmentColumnIds()).containsExactly(2);
+        assertThat(table.columnWithName("ID").unwrap(OracleColumn.class).segmentColumnId()).isEqualTo(3);
+        assertThat(table.edit().create()).isEqualTo(table);
+        assertThat(table.edit().hiddenSegmentColumnIds()).containsExactly(2);
+        assertThat(table.columnWithName("ID").unwrap(OracleColumn.class).edit().segmentColumnId()).isEqualTo(3);
+        assertThat(table.toString()).contains("SEGMENT_COLUMN_ID 3").contains("hidden segment column ids: [2]");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#1283")
+    void shouldOnlyHaveSegmentColumnIdsWhenEveryColumnHasOne() {
+        assertThat(segmentTable(1, Column.UNSET_INT_VALUE, Set.of()).hasSegmentColumnIds()).isFalse();
+        assertThat(segmentTable(Column.UNSET_INT_VALUE, Column.UNSET_INT_VALUE, Set.of()).hasSegmentColumnIds()).isFalse();
+        // A virtual column has no position in the row data, which is known rather than missing
+        assertThat(segmentTable(1, 0, Set.of()).hasSegmentColumnIds()).isTrue();
+        assertThat(((OracleTable) OracleRelationalMetadataFactory.INSTANCE.tableEditor().tableId(TABLE_ID).create()).hasSegmentColumnIds()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#1283")
+    void shouldIncludeSegmentColumnIdsInEquality() {
+        final OracleTable table = segmentTable(1, 2, Set.of(3));
+        assertThat(segmentTable(1, 2, Set.of())).isNotEqualTo(table);
+        assertThat(segmentTable(1, 4, Set.of(3))).isNotEqualTo(table);
+        assertThat(segmentTable(1, 2, Set.of(3))).isEqualTo(table).hasSameHashCodeAs(table);
+
+        final OracleColumn column = table.columnWithName("ID").unwrap(OracleColumn.class);
+        assertThat(column.edit().segmentColumnId(5).create()).isNotEqualTo(column);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#1283")
+    void shouldRoundTripSegmentColumnIdsThroughSchemaHistoryDocument() {
+        final OracleTable table = segmentTable(3, 0, Set.of(1, 2));
+
+        final JsonTableChangeSerializer serializer = OracleRelationalMetadataFactory.INSTANCE.jsonTableChangesSerializer();
+        final Document document = serializer.toDocument(table);
+        assertThat(document.getDocument(OracleJsonTableChangeSerializer.ORACLE_KEY).getArray(OracleJsonTableChangeSerializer.HIDDEN_SEGMENT_COLUMN_IDS_KEY).size())
+                .isEqualTo(2);
+
+        final OracleTable recovered = (OracleTable) serializer.fromDocument(TABLE_ID, document);
+        assertThat(recovered).isEqualTo(table);
+        assertThat(recovered.hiddenSegmentColumnIds()).containsExactly(1, 2);
+        assertThat(recovered.columnWithName("ID").unwrap(OracleColumn.class).segmentColumnId()).isEqualTo(3);
+        assertThat(recovered.columnWithName("DATA").unwrap(OracleColumn.class).segmentColumnId()).isZero();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#1283")
+    void shouldLeaveSegmentColumnIdsUnsetWhenReadingLegacySchemaHistoryDocument() {
+        // A document written by the base serializer has no Oracle entry, like history from older versions
+        final Document legacy = new JsonTableChangeSerializer().toDocument(segmentTable(3, 4, Set.of(2)));
+        final OracleTable recovered = (OracleTable) OracleRelationalMetadataFactory.INSTANCE.jsonTableChangesSerializer().fromDocument(TABLE_ID, legacy);
+
+        assertThat(recovered.hasSegmentColumnIds()).isFalse();
+        assertThat(recovered.hiddenSegmentColumnIds()).isEmpty();
+        assertThat(recovered.columnWithName("ID").unwrap(OracleColumn.class).segmentColumnId()).isEqualTo(Column.UNSET_INT_VALUE);
+    }
+
+    private static OracleTable segmentTable(int idSegmentColumnId, int dataSegmentColumnId, Set<Integer> hiddenSegmentColumnIds) {
+        final OracleColumnEditor id = OracleRelationalMetadataFactory.INSTANCE.columnEditor();
+        id.name("ID").type("NUMBER").jdbcType(Types.NUMERIC).length(9).position(1).optional(false);
+        final OracleColumnEditor data = OracleRelationalMetadataFactory.INSTANCE.columnEditor();
+        data.name("DATA").type("VARCHAR2").jdbcType(Types.VARCHAR).length(50).position(2).optional(false);
+        final OracleTableEditor editor = OracleRelationalMetadataFactory.INSTANCE.tableEditor().hiddenSegmentColumnIds(hiddenSegmentColumnIds);
+        editor.tableId(TABLE_ID)
+                .addColumn(id.segmentColumnId(idSegmentColumnId).create())
+                .addColumn(data.segmentColumnId(dataSegmentColumnId).create());
+        return editor.create();
     }
 
     private static OracleColumn varcharColumn(int octetLength) {

@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Properties;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,9 @@ import io.debezium.connector.oracle.logminer.parser.DmlParserException;
 import io.debezium.connector.oracle.logminer.parser.LogMinerColumnResolverDmlParser;
 import io.debezium.connector.oracle.logminer.parser.LogMinerDmlEntry;
 import io.debezium.connector.oracle.logminer.parser.LogMinerDmlParser;
+import io.debezium.connector.oracle.relational.OracleColumnEditor;
+import io.debezium.connector.oracle.relational.OracleRelationalMetadataFactory;
+import io.debezium.connector.oracle.relational.OracleTableEditor;
 import io.debezium.doc.FixFor;
 import io.debezium.relational.Column;
 import io.debezium.relational.Table;
@@ -596,6 +600,56 @@ public class LogMinerDmlParserTest {
     }
 
     @Test
+    @FixFor({ "debezium/dbz#1283", "debezium/dbz#1348" })
+    public void shouldSkipHiddenColumnValuesOnSchemaVersionMismatch() throws Exception {
+        // N was added with a default to a table with rows, so Oracle keeps that default in the hidden column 3
+        final Table table = segmentTable(Set.of(3), column("ID", 1), column("A", 2), column("N", 4));
+
+        String sql = "insert into \"DEBEZIUM\".\"DBZ1348\"(\"COL 1\",\"COL 2\",\"COL 3\",\"COL 4\") "
+                + "values (HEXTORAW('c102'),HEXTORAW('61'),HEXTORAW('01'),HEXTORAW('6e'));";
+        LogMinerDmlEntry entry = columnResolverDmlParser.parse(sql, table);
+        assertThat(entry.getEventType()).isEqualTo(EventType.INSERT);
+        assertThat(entry.getNewValues()).containsExactly("HEXTORAW('c102')", "HEXTORAW('61')", "HEXTORAW('6e')");
+
+        sql = "update \"DEBEZIUM\".\"DBZ1348\" set \"COL 4\" = HEXTORAW('6f') where \"COL 1\" = HEXTORAW('c102') "
+                + "and \"COL 2\" = HEXTORAW('61') and \"COL 3\" = HEXTORAW('01') and \"COL 4\" = HEXTORAW('6e');";
+        entry = columnResolverDmlParser.parse(sql, table);
+        assertThat(entry.getEventType()).isEqualTo(EventType.UPDATE);
+        assertThat(entry.getOldValues()).containsExactly("HEXTORAW('c102')", "HEXTORAW('61')", "HEXTORAW('6e')");
+        assertThat(entry.getNewValues()).containsExactly("HEXTORAW('c102')", "HEXTORAW('61')", "HEXTORAW('6f')");
+
+        sql = "delete from \"DEBEZIUM\".\"DBZ1348\" where \"COL 1\" = HEXTORAW('c102') and \"COL 2\" = HEXTORAW('61') "
+                + "and \"COL 3\" = HEXTORAW('01') and \"COL 4\" = HEXTORAW('6f');";
+        entry = columnResolverDmlParser.parse(sql, table);
+        assertThat(entry.getEventType()).isEqualTo(EventType.DELETE);
+        assertThat(entry.getOldValues()).containsExactly("HEXTORAW('c102')", "HEXTORAW('61')", "HEXTORAW('6f')");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#1283")
+    public void shouldMapColumnsByRowDataPositionOnSchemaVersionMismatch() throws Exception {
+        // A was made invisible and then visible again, so it comes after B in the table but keeps position 2
+        final Table table = segmentTable(Set.of(), column("ID", 1), column("B", 3), column("A", 2));
+
+        final String sql = "insert into \"DEBEZIUM\".\"DBZ1348\"(\"COL 1\",\"COL 2\",\"COL 3\") "
+                + "values (HEXTORAW('c102'),HEXTORAW('61'),HEXTORAW('62'));";
+        final LogMinerDmlEntry entry = columnResolverDmlParser.parse(sql, table);
+        assertThat(entry.getNewValues()).containsExactly("HEXTORAW('c102')", "HEXTORAW('62')", "HEXTORAW('61')");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#1283")
+    public void shouldFailOnUnknownRowDataPositionOnSchemaVersionMismatch() {
+        final Table table = segmentTable(Set.of(3), column("ID", 1), column("A", 2));
+
+        final String sql = "insert into \"DEBEZIUM\".\"DBZ1348\"(\"COL 1\",\"COL 2\",\"COL 4\") "
+                + "values (HEXTORAW('c102'),HEXTORAW('61'),HEXTORAW('6e'));";
+        assertThatThrownBy(() -> columnResolverDmlParser.parse(sql, table))
+                .isInstanceOf(DmlParserException.class)
+                .hasStackTraceContaining("Column COL 4 of table 'DEBEZIUM.DBZ1348' does not match any column position");
+    }
+
+    @Test
     @FixFor("DBZ-3401")
     public void shouldParseDeleteOnSchemaVersionMismatch() throws Exception {
         final Table table = Table.editor()
@@ -897,5 +951,20 @@ public class LogMinerDmlParserTest {
                 .cause()
                 .hasMessageContaining("Treating '' as an escaped quote: unterminated quoted value after parsing 0 of 2 column values")
                 .hasMessageContaining("Treating '' before a value boundary as the end of the value: parsed more than the expected 2 column values");
+    }
+
+    private static Table segmentTable(Set<Integer> hiddenSegmentColumnIds, OracleColumnEditor... columns) {
+        final OracleTableEditor editor = OracleRelationalMetadataFactory.INSTANCE.tableEditor().hiddenSegmentColumnIds(hiddenSegmentColumnIds);
+        editor.tableId(TableId.parse("DEBEZIUM.DBZ1348"));
+        for (OracleColumnEditor column : columns) {
+            editor.addColumn(column.create());
+        }
+        return editor.create();
+    }
+
+    private static OracleColumnEditor column(String name, int segmentColumnId) {
+        final OracleColumnEditor editor = OracleRelationalMetadataFactory.INSTANCE.columnEditor();
+        editor.name(name);
+        return editor.segmentColumnId(segmentColumnId);
     }
 }

@@ -5,6 +5,8 @@
  */
 package io.debezium.connector.oracle.relational;
 
+import java.util.Set;
+
 import io.debezium.common.annotation.Incubating;
 import io.debezium.relational.TableEditor;
 
@@ -15,6 +17,22 @@ import io.debezium.relational.TableEditor;
  */
 @Incubating
 public interface OracleTableEditor extends TableEditor {
+
+    /**
+     * Get the row data positions taken by columns that are not part of the table's columns.
+     *
+     * @return the positions, never {@code null}
+     */
+    Set<Integer> hiddenSegmentColumnIds();
+
+    /**
+     * Set the row data positions taken by columns that are not part of the table's columns, see
+     * {@link OracleTable#hiddenSegmentColumnIds()}.
+     *
+     * @param hiddenSegmentColumnIds the positions, may be {@code null} or empty when there are none
+     * @return this editor so methods can be chained together; never null
+     */
+    OracleTableEditor hiddenSegmentColumnIds(Set<Integer> hiddenSegmentColumnIds);
 
     @Override
     OracleTable create();

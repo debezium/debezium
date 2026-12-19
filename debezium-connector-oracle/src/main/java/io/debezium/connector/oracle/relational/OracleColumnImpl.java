@@ -17,10 +17,12 @@ import io.debezium.relational.ColumnImpl;
 final class OracleColumnImpl extends ColumnImpl implements OracleColumn {
 
     private final int octetLength;
+    private final int segmentColumnId;
 
     OracleColumnImpl(OracleColumnEditor editor) {
         super(editor);
         this.octetLength = editor.octetLength();
+        this.segmentColumnId = editor.segmentColumnId();
     }
 
     @Override
@@ -29,24 +31,33 @@ final class OracleColumnImpl extends ColumnImpl implements OracleColumn {
     }
 
     @Override
+    public int segmentColumnId() {
+        return segmentColumnId;
+    }
+
+    @Override
     public OracleColumnEditor edit() {
-        return copyTo(new OracleColumnEditorImpl()).octetLength(octetLength);
+        return copyTo(new OracleColumnEditorImpl()).octetLength(octetLength).segmentColumnId(segmentColumnId);
     }
 
     @Override
     public boolean equals(Object obj) {
-        return obj instanceof OracleColumn that && super.equals(that) && octetLength == that.octetLength();
+        return obj instanceof OracleColumn that && super.equals(that) && octetLength == that.octetLength()
+                && segmentColumnId == that.segmentColumnId();
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), octetLength);
+        return Objects.hash(super.hashCode(), octetLength, segmentColumnId);
     }
 
     @Override
     protected void appendExtensions(StringBuilder sb) {
         if (octetLength != UNSET_INT_VALUE) {
             sb.append(" OCTET_LENGTH ").append(octetLength);
+        }
+        if (segmentColumnId != UNSET_INT_VALUE) {
+            sb.append(" SEGMENT_COLUMN_ID ").append(segmentColumnId);
         }
     }
 }

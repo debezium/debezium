@@ -952,6 +952,65 @@ public class OracleConnection extends JdbcConnection {
         });
     }
 
+    /**
+     * Reads the row data position, {@code SEGMENT_COLUMN_ID}, of every column of the tables of a schema, including
+     * hidden columns, see {@link io.debezium.connector.oracle.relational.OracleColumn#segmentColumnId()}.
+     *
+     * @param schemaName the schema, should not be {@code null}
+     * @return the positions by table name and column name, a virtual column having position {@code 0}
+     * @throws SQLException if a database exception occurred
+     */
+    public Map<String, Map<String, Integer>> getSegmentColumnIds(String schemaName) throws SQLException {
+        final Map<String, Map<String, Integer>> results = new HashMap<>();
+        prepareQuery("SELECT TABLE_NAME, COLUMN_NAME, NVL(SEGMENT_COLUMN_ID, 0) FROM ALL_TAB_COLS WHERE OWNER=?",
+                ps -> ps.setString(1, schemaName),
+                rs -> {
+                    while (rs.next()) {
+                        results.computeIfAbsent(rs.getString(1), name -> new HashMap<>()).put(rs.getString(2), rs.getInt(3));
+                    }
+                });
+        return results;
+    }
+
+    /**
+     * Reads the row data position, {@code SEGMENT_COLUMN_ID}, of every column of a table, including hidden columns.
+     *
+     * @param tableId the table, should not be {@code null}
+     * @return the positions by column name, a virtual column having position {@code 0}, empty if the table is not found
+     * @throws SQLException if a database exception occurred
+     */
+    public Map<String, Integer> getSegmentColumnIds(TableId tableId) throws SQLException {
+        final Map<String, Integer> results = new HashMap<>();
+        prepareQuery("SELECT COLUMN_NAME, NVL(SEGMENT_COLUMN_ID, 0) FROM ALL_TAB_COLS WHERE OWNER=? AND TABLE_NAME=?",
+                ps -> {
+                    ps.setString(1, tableId.schema());
+                    ps.setString(2, tableId.table());
+                },
+                rs -> {
+                    while (rs.next()) {
+                        results.put(rs.getString(1), rs.getInt(2));
+                    }
+                });
+        return results;
+    }
+
+    /**
+     * Reads the time of the last DDL change of a table, which tells whether two reads of its definition saw the
+     * same version of it.
+     *
+     * @param tableId the table, should not be {@code null}
+     * @return the time of the last DDL change, {@code null} if the table is not found
+     * @throws SQLException if a database exception occurred
+     */
+    public Timestamp getTableLastDdlTime(TableId tableId) throws SQLException {
+        return prepareQueryAndMap(
+                "SELECT LAST_DDL_TIME FROM ALL_OBJECTS WHERE OBJECT_TYPE='TABLE' AND OWNER=? AND OBJECT_NAME=?",
+                ps -> {
+                    ps.setString(1, tableId.schema());
+                    ps.setString(2, tableId.table());
+                }, rs -> rs.next() ? rs.getTimestamp(1) : null);
+    }
+
     public Long getTableObjectId(TableId tableId) throws SQLException {
         return prepareQueryAndMap(
                 "SELECT OBJECT_ID FROM ALL_OBJECTS WHERE OBJECT_TYPE='TABLE' AND OWNER=? AND OBJECT_NAME=?",
