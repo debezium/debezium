@@ -12,7 +12,9 @@ toc::[]
 {prodname} Management Platform aims to simplify the deployment of {prodname} to various environments in a highly opinionated manner.
 To achieve this goal, the platform uses a data-centric view of {prodname} components.
 
-Implementing the platform represents a natural evolution from {prodname} Server. Past releases provided the {prodname} operator to simplify operation in Kubernetes environments. With the introduction of the platform, {prodname} now provides a high-level abstraction to deploy your data pipelines in different environments while leveraging {prodname} Server.
+The platform builds on {prodname} Server.
+Past releases provided the {prodname} operator to simplify operation in Kubernetes environments.
+With the introduction of the platform, {prodname} now provides a high-level abstraction to deploy your data pipelines in different environments by using {prodname} Server.
 
 == Basic concepts
 
@@ -27,8 +29,9 @@ Each pipeline consists of a source, one or more transforms, and a destination.
 
 After you define a pipeline, it is deployed based on how you configure the platform.
 
-Each pipeline is mapped to a {prodname} Server instance. 
-For the Kubernetes environment (currently, the only supported environment) the server instance corresponds to a `DebeziumServer` custom resource.
+Each pipeline is mapped to a {prodname} Server instance.
+Kubernetes is the only supported environment in this release.
+In Kubernetes, the server instance corresponds to a `DebeziumServer` custom resource.
 
 [.responsive]
 video::VTc7pyaqXjM[youtube, title="Debezium Platform"]
@@ -37,8 +40,8 @@ video::VTc7pyaqXjM[youtube, title="Debezium Platform"]
 
 The platform is composed of the following components:
 
-Conductor:: The back-end component that provides a set of APIs to orchestrate and control {prodname} deployments.
-Stage:: The front-end component that provides a user interface to interact with the Conductor.
+conductor:: The back-end component that provides a set of APIs to orchestrate and control {prodname} deployments.
+stage:: The front-end component that provides a user interface to interact with the conductor.
 
 The conductor component itself is composed of the following subcomponents:
 
@@ -50,6 +53,7 @@ image::debezium-platform-architecture.svg[{prodname} Platform Architecture]
 
 For information about authentication and authorization, see xref:debezium-platform-iam[Identity and access management].
 
+[id="debezium-platform-installation"]
 == Installation
 
 include::{partialsdir}/modules/platform/proc-installing-debezium-platform.adoc[]
@@ -106,7 +110,7 @@ If no value is specified, Helm creates a ConfigMap automatically.
 |""
 
 |conductor.descriptors.official.enabled
-|Enables official {prodname} descriptors, which are downloaded via ORAS at startup.
+|Enables official {prodname} descriptors, which are downloaded by using ORAS at startup.
 |true
 
 |conductor.descriptors.official.registry
@@ -162,6 +166,7 @@ Every client that calls the conductor must request this audience.
 |conductor.security.enabled
 |Enables authentication, authorization, and the internal service credential.
 When `false` or unset, all API endpoints are unauthenticated and unrestricted.
+For more information, see xref:debezium-platform-iam[Identity and access management].
 |null
 
 |conductor.security.bootstrapAdminRole
@@ -177,7 +182,7 @@ If you specify a value, it replaces the shipped bundles.
 |[]
 
 |conductor.security.internalCredential.existingSecret
-|Name of a Secret that contains the `secret` key, and optionally the `previous-secret` key during rotation, used to authenticate snapshot-notification callbacks from {prodname} Server.
+|Name of a secret that contains the `secret` key, and optionally the `previous-secret` key during rotation, used to authenticate snapshot-notification callbacks from {prodname} Server.
 |""
 
 3+h|Server
@@ -206,7 +211,7 @@ If empty, the operator's `ServerImageProvider` determines the image.
 |false
 
 |ingress.tls.secretName
-|Secret name used when TLS is enabled.
+|Name of the secret used when TLS is enabled.
 |""
 
 3+h|Database
@@ -372,8 +377,8 @@ For more information, see xref:debezium-platform-monitoring-custom-panels[Custom
 |""
 
 |monitoring.prometheus.url
-|URL of the Prometheus instance used by the Conductor to query metrics.
-*Required* when `monitoring.otel.enabled` is `true`.
+|URL of the Prometheus instance that the conductor uses to query metrics.
+Required when `monitoring.otel.enabled` is `true`.
 |""
 
 |monitoring.prometheus.serviceMonitor.enabled
@@ -414,12 +419,12 @@ You can create a connection for any source or destination that is available in t
 The connection catalog lists the source databases that {prodname} can read from, and the sink destinations that {prodname} Server can write to.
 
 .Procedure
-	
+
 . From the platform UI, open the **Connection** menu.
 . Click **Add connection** to open the **Connection catalog** page.
 . Click **Source** or **Destination** to filter the list by connection type, and then select the required connection card.
 . In the configuration form, specify the connection name and predefined properties, and specify any custom properties in the **Additional properties** section.
-. Click **Verify** to validate the configuration and ensure that {prodname} can establish a connections with the database source or sink.
+. Click **Verify** to validate the configuration and ensure that {prodname} can establish a connection with the database source or sink.
 . After you verify the connection, click **Create connection** .
 
 [.responsive]
@@ -454,11 +459,11 @@ Changes to a source are reflected in every pipeline that uses it.
 You can use either of the following editors to configure a source:
 
 Form Editor:: Enables you to specify the name, description, and connection of the source, along with a list of properties.
-For a connection, you can select the predefined source connection, or click **Create connection**  to create a new connection. 
-For more information, see xref:debezium-platform-creating-a-connection[Creating a connection]. 
+For a connection, you can select the predefined source connection, or click **Create connection**  to create a new connection.
+For more information, see xref:debezium-platform-creating-a-connection[Creating a connection].
 For a complete list of the properties that are available for a connector, see the connector documentation.
 
-Smart Editor:: Provides a way to define the source configuration in JSON format. 
+Smart Editor:: Provides a way to define the source configuration in JSON format.
 You can also use the editor to reformat source configurations that are designed for {prodname} connectors in Kafka Connect or {prodname} Server environment for use in the platform.
 The editor automatically applies the JSON formatting that the platform requires to the specified source configuration.
 
@@ -481,7 +486,7 @@ You can enter and edit `JSON` directly in the editor, or paste `JSON` from an ex
 The JSON that you use to configure a data source in the {prodname} management platform is nearly identical to the JSON in the `config` section that defines the configuration for a {prodname} connector on Kafka Connect or in the {prodname} Server.
 
 To reuse an existing {prodname} connector configuration, you can upload a file that contains the configuration, or you can copy and paste the configuration into the *Smart Editor*.
-Stage UI intelligently recognizes the format of the configuration that you provide, and prompts you to reformat it for use by the platform.  
+The stage UI intelligently recognizes the format of the configuration that you provide, and prompts you to reformat it for use by the platform.
 
 
 For example, consider the following JSON for specifying the configuration of a {prodname} MySQL connector on Kafka Connect:
@@ -508,15 +513,15 @@ When you add this JSON to the *Smart Editor*, it detects that it is formatted fo
 
 image::Debezium-platform-smart-editor-kafka.png[{prodname} UI smart editor - Kafka connect]
 
-The Smart Editor toolbar then displays an **Auto Format** option, as shown in the preceding figure. 
+The Smart Editor toolbar then displays an **Auto Format** option, as shown in the preceding figure.
 The Autoformat option automatically converts the provided JSON into the required {prodname} Platform JSON format.
 
-The following image shows the JSON that results after you use the Autoformat option to convert the configuration for a MySQL data source. 
-Optionally, you can edit the JSON to update the value of the `name` field or populate the` description` field.
+The following image shows the JSON that results after you use the Autoformat option to convert the configuration for a MySQL data source.
+Optionally, you can edit the JSON to update the value of the `name` field or populate the `description` field.
 
 image::debezium-platform-smart-editor-source.png[{prodname} platform smart editor - source]
 
-Th following example shows the platform configuration JSON after updates to the *name* and *description* fields. 
+The following example shows the platform configuration JSON after updates to the *name* and *description* fields.
 [source,json,options="nowrap"]
 ----
 {
@@ -555,14 +560,14 @@ If the operation returns an error, verify that the source is no longer used in a
 
 ==== Editing a source
 
-To edit a source, from the platform UI, open to the **Source** menu, click the **Action** menu of the source that you want to edit, and then click **Edit**.
+To edit a source, from the platform UI, open the **Source** menu, click the **Action** menu of the source that you want to edit, and then click **Edit**.
 
 [NOTE]
 ====
 Editing a source affects all pipelines that use it.
 Before you submit a change, a message notifies you that pipelines that use the source will restart.
 
-image::edit-confirmation.png[Edit source confirmation modal] 
+image::edit-confirmation.png[Edit source confirmation modal]
 ====
 
 [id="debezium-platform-enable-signalling"]
@@ -572,8 +577,8 @@ image::edit-confirmation.png[Edit source confirmation modal]
 
 * You have sufficient access privileges to create a table on the source database.
 
-The {prodname} signaling mechanism provides a way to modify the behavior of a connector, or to trigger a one-time action. 
-In the {prodname} management platform, signaling actions are performed via the source connector's **SourceSignalChannel**.
+The {prodname} signaling mechanism provides a way to modify the behavior of a connector, or to trigger a one-time action.
+In the {prodname} management platform, signaling actions are performed through the `SourceSignalChannel` of the source connector.
 For more information about signaling, see {link-prefix}:{link-signalling}#debezium-signaling-enabling-source-signaling-channel[Enabling the source signaling channel].
 
 To enable the signaling for a data pipeline, you must set up signaling in the source connector configuration.
@@ -581,7 +586,7 @@ To enable the signaling for a data pipeline, you must set up signaling in the so
 image::Debezium-platform-signalling.png[Edit source confirmation modal]
 
 The signaling data collection, which you create on the source database, is designated exclusively for communicating with {prodname}.
-The signaling data collection must be unique to each connector instance. 
+The signaling data collection must be unique to each connector instance.
 
 image::Debezium-platform-signalling-modal.png[Edit source confirmation modal]
 
@@ -602,14 +607,13 @@ video::7Rqz3r4KiLw[youtube, title="Create, edit and remove a destination"]
 
 ==== Creating a destination
 
-Use the **Destination** section of the UI to configure the sink destinations to which the platform sends data. 
 You can use either of the following editors to configure a destination:
 
 Form Editor:: Enables you to specify the name, description, and connection of the destination, along with a list of properties.
-For a connection, you can select the predefined source connection, or click **Create connection** to create a new connection.
-For more information, see xref:debezium-platform-creating-a-connection[Creating a connection]. 
+For a connection, you can select the predefined destination connection, or click **Create connection** to create a new connection.
+For more information, see xref:debezium-platform-creating-a-connection[Creating a connection].
 For a complete list of the properties that are available for a sink connector, see the connector documentation.
-Smart Editor:: Enables you to define the sink configuration in JSON. 
+Smart Editor:: Enables you to define the sink configuration in JSON.
 Alternately, you can extract a {prodname} Server sink configuration and automatically reformat it for use in the platform.
 
 [NOTE]
@@ -621,12 +625,12 @@ To create a sink destination from an existing {prodname} Server configuration, f
 [id="debezium-platform-configuring-a-destination-with-the-smart-editor"]
 ==== Configuring a destination with the Smart Editor
 
-You can use the **Smart Editor** to specify the JSON that defines the source configuration.
+You can use the **Smart Editor** to specify the JSON that defines the destination configuration.
 You can enter and edit `JSON` directly in the editor, or paste `JSON` from an external source into the editor.
 With a few small differences, the JSON that you use to configure a destination in the **Smart Editor** is nearly identical to the configuration that you use to define a {prodname} Server `sink`.
 
-You can directly use a {prodname} Server configuration by either uploading it, or pasting it into the Smart Editor. 
-The Stage UI intelligently recognizes the configuration type and prompts you to reformat it for use by the platform.
+You can directly use a {prodname} Server configuration by either uploading it, or pasting it into the Smart Editor.
+The stage UI intelligently recognizes the configuration type and prompts you to reformat it for use by the platform.
 The editor automatically extracts the {prodname} server sink configuration and converts it into the JSON format that the platform supports.
 
 For example, consider the following properties from a {prodname} Server configuration:
@@ -659,7 +663,7 @@ When you add the preceding properties file to the Smart Editor, it confirms that
 
 image::debezium-smart-editor-server.png[{prodname} UI smart editor - Server]
 
-The Smart Editor toolbar displays an **Auto Format** option, as shown in the preceding image. 
+The Smart Editor toolbar displays an **Auto Format** option, as shown in the preceding image.
 Select this option to automatically extract the sink configuration and convert the sink properties into the JSON format that the {prodname} Platform supports.
 
 The following image shows the JSON that results after the editor automatically formats the publish-subscribe sink properties that you added.
@@ -718,7 +722,7 @@ video::UCc4A4o6HiU[youtube, title="Create, edit and remove a transform"]
 
 ==== Creating a transformation
 
-Use the **Transforms** section of the platform UI to specify the configure and manage single message transformations.
+Use the **Transforms** section of the platform UI to specify, configure, and manage single message transformations.
 
 You can use either of the following editors to configure transformations:
 
@@ -761,13 +765,13 @@ Apply the same process to convert predicate statements.
 
 NOTE: **Smart Editor** support for directly using the Kafka Connect configuration format is planned for a future release.
 
-After you convert the {prodname} configuration for the `unwrap` transformation, the following JSON results: 
+After you convert the {prodname} configuration for the `unwrap` transformation, the following JSON results:
 
 [source,json,options="nowrap"]
 ----
 {
   "name": "Debezium marker",
-  "description": "Extract Debezium payloa d",
+  "description": "Extract Debezium payload",
   "type": "io.debezium.transforms.ExtractNewRecordState",
   "schema": "string",
   "vaults": [],
@@ -821,12 +825,12 @@ From the *Pipeline designer*, specify the components that you want to add to you
 
 . (Optional) Click the **+ Transform** box to apply one or more transformations.
 
-. Click the **+ Destination** box to add a destination,and then choose a previously created destination, or create a new destination.
+. Click the **+ Destination** box to add a destination, and then choose a previously created destination, or create a new destination.
 
-The sequence in which {prodname} applies transformations to the source is significant and affects the final output. 
-Verify that the sequence that you specify results in the expected output. 
+The sequence in which {prodname} applies transformations to the source is significant and affects the final output.
+Verify that the sequence that you specify results in the expected output.
 
-In the Pipeline designer* you can delete a transform, or alter the sequence of applied transforms. 
+In the *Pipeline designer*, you can delete a transform, or alter the sequence of applied transforms.
 For more information about using the *Pipeline designer*, see xref:debezium-platform-using-the-pipeline-designer-to-remove-and-order-transformations[using the *Pipeline designer* to remove and order transformations].
 
 [NOTE]
@@ -843,7 +847,7 @@ After you finish designing your pipeline, click **Configure Pipeline**, and then
 The *Pipeline designer* provides an option to create data pipeline resources (that is, source, destination, and transforms) by uploading an existing {prodname} Server configuration properties file .
 
 * In the *Pipeline designer*, click *DBZ server config*, upload, or drag and drop a {prodname} server properties file, and then click *Create*.
-The designer creates the Source, Transforms, and Destination for the pipeline, based on the {prodname} server configuration that you provided. 
+The designer creates the Source, Transforms, and Destination for the pipeline, based on the {prodname} server configuration that you provided.
 
 image::debezium-platform-pipeline-server-modal.png[{prodname} platform pipeline server modal]
 
@@ -858,7 +862,7 @@ The deletion removes only the pipeline: the source, destination, and any transfo
 ==== Editing a pipeline
 
 . From the platform UI, open the **Pipeline** menu, click the **Action** menu for the pipeline that you want to edit, and then click **Edit**.
-. In the *Pipeline designer*, modify transformations as needed. 
+. In the *Pipeline designer*, modify transformations as needed.
 For more information about using the pipeline designer, see xref:debezium-platform-using-the-pipeline-designer-to-remove-and-order-transformations[Using the Pipeline designer to remove and order transformations].
 . Click *Save and next* to edit the name, description, and log level properties of the pipeline.
 
@@ -883,7 +887,7 @@ The first transformation in the list processes the message first.
 To assist you in monitoring activity in the pipeline, the platform provides you with quick access to pipeline logs.
 
 .Procedure
-	
+
 . From the platform UI, click **Pipeline**, click the name of the pipeline you want to monitor, and then click **Pipeline logs**.
 
 image::debezium-platform-pipeline-logs.png[{prodname} platform pipeline server modal]
@@ -892,27 +896,27 @@ image::debezium-platform-pipeline-logs.png[{prodname} platform pipeline server m
 
 ==== Pipeline actions
 
-To modify data pipeline components, you can use {prodname} signaling to trigger specific actions. 
+To modify data pipeline components, you can use {prodname} signaling to trigger specific actions.
 
 .Prerequisites
-	
-* Signaling is enabled for the source connector. 
+
+* Signaling is enabled for the source connector.
 For more information see xref:debezium-platform-enable-signalling[Enabling signaling].
-	
+
 .Procedure
 . From the Platform UI, open the pipeline overview page, and click the **Pipeline actions** tab.
 
 image::Debezium-platform-action-list.png[{prodname} platform - Pipeline action list]
 
-. Select an action from the dropdown list. 
+. Select an action from the dropdown list.
 A form appears that shows fields that are relevant to the selected action.
 
 . Edit the fields as needed.
 +
 [NOTE]
 ====
-The *Action Id* field is prefilled with a UUID string. 
-You can update the default value, but always ensure that the value is unique for each action. 
+The *Action Id* field is prefilled with a UUID string.
+You can update the default value, but always ensure that the value is unique for each action.
 ====
 . After you finish editing the form, click **Submit** to trigger an action.
 
@@ -921,20 +925,23 @@ You can update the default value, but always ensure that the value is unique for
 == Identity and access management
 
 You can configure the platform to authenticate requests with an OpenID Connect (OIDC) identity provider and to authorize them with a role-based permission model.
-When IAM is enabled, the conductor validates every bearer token against the issuer's JWKS, and every API endpoint requires the corresponding permission.
+When identity and access management (IAM) is enabled, the conductor validates every bearer token against the issuer's JSON Web Key Set (JWKS), and every API endpoint requires the corresponding permission.
 
 === How IAM works
 
 The platform uses the following OIDC clients:
 
-* The *stage* is a public client that runs the Authorization Code flow with PKCE (`S256`).
+stage:: A public client that uses the Authorization Code flow with Proof Key for Code Exchange (PKCE) `S256`.
 The browser obtains an access token from the identity provider and sends it to the conductor.
-* The *conductor* is an OAuth 2.0 resource server.
+conductor:: An OAuth 2.0 resource server.
 It never starts a login flow.
 It validates the token issuer and audience, and it reads the user's roles from the token claims.
-* The *Debezium CLI* uses a public client, `dbz-cli` by default, that runs the Device Authorization Grant (RFC 8628).
-The CLI opens a browser for the user to approve the device code, and then sends the resulting access token to the conductor.
-* Automation clients, such as CI, use a confidential client with a service account or client credentials.
+{prodname} CLI:: A public client, `dbz-cli` by default, that uses the Device Authorization Grant (https://www.rfc-editor.org/info/rfc8628/[RFC 8628]).
+The CLI displays a verification URL and a user code.
+The user approves the request in a browser, and then the CLI sends the resulting access token to the conductor.
+The CLI's access token is subject to the same role-to-permission mapping as the stage.
+For more information, see {link-prefix}:{link-cli}#debezium-cli-authentication[Platform authentication] in the {prodname} CLI documentation.
+Automation clients:: Clients for automation, such as continuous integration (CI), use a confidential client with a service account or client credentials.
 
 The stage client is public and does not use a client secret.
 The browser protects the authorization code exchange with PKCE `S256`.
@@ -954,15 +961,7 @@ When `conductor.security.enabled` is `false` or unset, the conductor does not re
 
 * An OIDC identity provider.
 The examples in this section use Keycloak, but the conductor works with any OIDC provider that publishes a discovery document and a JWKS endpoint.
-* The platform must be served over HTTPS.
-The stage uses the browser `crypto.subtle` API to generate the PKCE challenge, and browsers expose that API only in a secure context.
-For local development, `http://localhost:<port>` is also a secure context.
-* The stage and the conductor must share an origin.
-The Helm chart's ingress serves the stage at `/` and the conductor at `/api` on the same host.
-The conductor does not provide CORS for browser requests, so do not move the stage and the conductor to different hosts.
-* The conductor must be able to reach the identity provider's issuer URL and trust its TLS certificate.
-If the identity provider uses a private CA, configure a truststore for the conductor.
-Do not disable TLS verification in a production deployment.
+* A deployment that meets the requirements specified in xref:debezium-platform-iam-browser-and-tls-requirements[Browser and TLS requirements].
 
 === Configuring the identity provider
 
@@ -988,39 +987,31 @@ Direct access grants disabled.
 |Confidential
 |No login flow
 |Used as the audience and role target.
-Add an Audience mapper that adds `conductor` to the access token to every client that calls the conductor.
+Add an Audience mapper to every client that calls the conductor.
+The mapper adds `conductor` to the client's access tokens.
 
 |`dbz-cli`
 |Public
-|Device Authorization Grant (RFC 8628)
+|Device Authorization Grant (https://www.rfc-editor.org/info/rfc8628/[RFC 8628])
 |No client secret.
-This is the client ID that the Debezium CLI uses by default.
-Enable the OAuth 2.0 Device Authorization Grant on the client.
+This is the client ID that the {prodname} CLI uses by default.
+Enable the OAuth 2.0 Device Authorization Grant on the client, and verify that your identity provider supports this grant.
 Add an Audience mapper that adds `conductor` to the access token.
 
 |`ci`, or another automation client
 |Confidential
 |Client credentials or service account
 |Add an Audience mapper that adds `conductor` to the access token.
-Do not reuse the `stage` or `debezium-cli` client.
+Do not reuse the `stage` or `dbz-cli` client.
 |===
-
-[NOTE]
-====
-The Debezium CLI uses the OAuth 2.0 Device Authorization Grant (RFC 8628).
-The CLI displays a verification URL and code, the user approves the request in a browser, and the CLI receives an access token for the conductor.
-The CLI client, `dbz-cli` by default, is public and does not use a client secret.
-Keycloak, Auth0, and other OIDC providers support this grant.
-The CLI's access token is subject to the same role-to-permission mapping as the stage.
-For information about using the CLI with the platform, see xref:operations/debezium-cli.adoc#debezium-cli-authentication[Debezium CLI authentication].
-====
 
 Create the roles that you want to map to permissions.
 The default bundles use the realm roles `dmp-admin`, `dmp-editor`, `dmp-operator`, and `dmp-viewer`.
 You can also use groups or another claim, as long as the claim value matches the role name exactly.
 
 Create the users and assign the roles.
-If you use Keycloak's User Profile feature, set `firstName` and `lastName` for every user, otherwise Keycloak rejects the login with `Account is not fully set up`.
+If you use Keycloak's User Profile feature, set `firstName` and `lastName` for every user.
+Otherwise, Keycloak rejects the login with `Account is not fully set up`.
 
 [NOTE]
 ====
@@ -1045,7 +1036,7 @@ kubectl create secret generic conductor-internal-credential \
   --namespace debezium-platform
 ----
 
-. Add the IAM properties to your Helm values:
+. Save the following IAM properties in a Helm values file named `iam-values.yaml`:
 +
 [source,yaml]
 ----
@@ -1071,20 +1062,15 @@ The conductor validates the token's `iss` claim against this issuer.
 <2> Required.
 Every client that calls the conductor must add this audience to its access tokens.
 <3> Empty means that the shipped `dmp-admin`, `dmp-editor`, `dmp-operator`, and `dmp-viewer` bundles apply.
-<4> Optional, but required for authenticated snapshot-notification callbacks.
+<4> Required for authenticated snapshot-notification callbacks.
+If you omit this property, {prodname} Server has no credential to send, and the conductor rejects snapshot notifications with `401`.
+Data replication continues, but snapshot progress is missing in the UI.
 <5> Set the stage issuer to the issuer that the browser uses.
 If this value is empty, the stage stays unauthenticated.
 The stage issuer is independent of `conductor.oidc.authServerUrl`.
 In most deployments, set both to the same issuer.
 <6> Required when `stage.oidc.issuer` is set.
 This is the public PKCE client, not `conductor.oidc.clientId`.
-
-[NOTE]
-====
-Set the stage OIDC values and `conductor.security.enabled` to `true` together.
-If the stage is configured for login but the conductor IAM is disabled, `/api/me` reports `iamEnabled: false` and the stage shows a configuration mismatch screen.
-If the conductor IAM is enabled but the stage issuer is empty, the UI remains unauthenticated and its API calls are rejected with `401`.
-====
 
 . Install or upgrade the platform:
 +
@@ -1096,21 +1082,28 @@ helm upgrade --install debezium-platform debezium/debezium-platform \
   --set domain.name=platform.debezium.io \
   -f iam-values.yaml
 ----
++
+The `database.enabled` property deploys a PostgreSQL database for testing environments.
+In a production environment, omit this property and specify an existing database instead.
+For more information, see xref:debezium-platform-installation[Installation].
++
+[NOTE]
+====
+Set the stage OIDC values and `conductor.security.enabled` to `true` together.
+If the stage is configured for login but the conductor IAM is disabled, `/api/me` reports `iamEnabled: false` and the stage shows a configuration mismatch screen.
+If the conductor IAM is enabled but the stage issuer is empty, the UI remains unauthenticated and its API calls are rejected with `401`.
+====
 
-. Log in to the stage and verify the user's permissions.
-Obtain an access token from your identity provider, set it in the `TOKEN` environment variable, and run:
+. Open the platform URL in a browser, and log in to the stage UI as a user who has a mapped role.
+
+. Verify the permissions of the authenticated user.
+Obtain an access token from your identity provider, set it in the `TOKEN` environment variable, and then run the following command:
 +
 [source,bash]
 ----
 curl -H "Authorization: Bearer ${TOKEN}" \
   https://platform.debezium.io/api/me
 ----
-
-[NOTE]
-====
-`conductor.oidc.enabled` is a deprecated alias for `conductor.security.enabled`.
-Set only `conductor.security.enabled`.
-====
 
 === Roles and permissions
 
@@ -1196,7 +1189,7 @@ The following table lists the shipped role bundles, which apply when `conductor.
 |Role |Permissions |Use case
 
 |`dmp-admin`
-|All 18 permissions, including `alert:write` and `vault:write`.
+|All permissions, including `alert:write` and `vault:write`.
 |Full administration, including vaults and alert channels.
 
 |`dmp-editor`
@@ -1244,8 +1237,8 @@ conductor:
     bootstrapAdminRole: platform-break-glass
 ----
 
-Role names are compared with the claim values byte for byte.
-Do not rely on case-insensitive matching, and do not rename a role only in the identity provider.
+Role names are case-sensitive and must match the claim values exactly.
+Do not rename a role only in the identity provider.
 
 === Verifying access
 
@@ -1288,7 +1281,7 @@ A credential minted for one pipeline is rejected for another pipeline.
 To rotate the credential without breaking callbacks:
 
 . Put the new value in the `secret` key and the old value in the `previous-secret` key.
-. Roll the conductor and the pipeline servers.
+. Restart the conductor and the pipeline servers.
 Both values are accepted during the rotation.
 . After every pipeline carries the new credential, remove the `previous-secret` key.
 
@@ -1310,7 +1303,10 @@ The credential only protects callbacks when the {prodname} Server build supports
 Use a server build that includes this support.
 ====
 
+[id="debezium-platform-iam-browser-and-tls-requirements"]
 === Browser and TLS requirements
+
+Your deployment must meet the following requirements:
 
 * Serve the platform over HTTPS.
 The stage uses `crypto.subtle` for the PKCE `S256` challenge, and browsers expose it only in a secure context.
@@ -1382,8 +1378,11 @@ Do not commit the secret value or print it in logs.
 
 == Pipeline monitoring
 
-The {prodname} Management Platform provides built-in monitoring capabilities that enable you to observe pipeline health and performance directly from the Stage UI.
-By using the integrated monitoring dashboard, you can track key metrics such as event throughput, replication lag, queue utilization, and snapshot progress without requiring external monitoring tools or separate authentication.
+The {prodname} Management Platform provides built-in monitoring capabilities that enable you to observe pipeline health and performance directly from the stage UI.
+By using the integrated monitoring dashboard, you can track key metrics such as event throughput, replication lag, queue utilization, and snapshot progress without requiring external monitoring tools.
+
+When IAM is enabled, viewing the dashboard requires the `monitoring:read` permission.
+For more information, see xref:debezium-platform-iam[Identity and access management].
 
 The monitoring infrastructure is based on industry-standard open-source components: link:https://opentelemetry.io/[OpenTelemetry] for metrics collection and link:https://prometheus.io/[Prometheus] for metrics storage.
 
@@ -1392,11 +1391,11 @@ The monitoring infrastructure is based on industry-standard open-source componen
 
 The monitoring system consists of the following components working together to collect, store, and display pipeline metrics:
 
-{prodname} Server:: Each pipeline runs as a {prodname} Server instance that exports metrics via OpenTelemetry (OTLP protocol).
+{prodname} Server:: Each pipeline runs as a {prodname} Server instance that exports metrics through OpenTelemetry (OTLP protocol).
 OpenTelemetry Collector:: Receives metrics from all {prodname} Server instances and exports them in Prometheus format.
 Prometheus:: Scrapes metrics from the OpenTelemetry Collector and stores them as time-series data.
-Conductor API:: Queries Prometheus to retrieve metrics and serves them to the Stage UI through a REST API. The Conductor substitutes pipeline-specific identifiers into predefined queries and enforces access control.
-Stage UI:: Displays interactive monitoring dashboards with configurable time ranges and auto-refresh.
+conductor API:: Queries Prometheus to retrieve metrics and serves them to the stage UI through a REST API. The conductor substitutes pipeline-specific identifiers into predefined queries and enforces access control.
+stage UI:: Displays interactive monitoring dashboards with configurable time ranges and auto-refresh.
 
 image::debezium-platform-monitoring-architecture.svg[{prodname} platform monitoring architecture]
 
@@ -1463,7 +1462,7 @@ image::debezium-platform-monitoring-streaming-panels.png[{prodname} platform str
 
 |Queue Utilization
 |%
-|Percentage of the internal event queue currently in use. High utilization may indicate that the destination cannot keep up with the source. Displayed as a donut chart.
+|Percentage of the internal event queue currently in use. High utilization might indicate that the destination cannot keep up with the source. Displayed as a donut chart.
 
 |Queue Size Utilization
 |%
@@ -1649,8 +1648,8 @@ If empty, the operator's default image is used.
 |{platform: debezium}
 
 |monitoring.prometheus.url
-|URL of the Prometheus instance used by the Conductor to query metrics.
-*Required* when `monitoring.otel.enabled` is `true`.
+|URL of the Prometheus instance that the conductor uses to query metrics.
+Required when `monitoring.otel.enabled` is `true`.
 |""
 
 |monitoring.prometheus.serviceMonitor.enabled
@@ -1678,7 +1677,7 @@ Panels with matching `id` values override the built-in panels.
 === Custom monitoring panels
 
 You can extend the built-in monitoring dashboard by adding custom panels or overriding existing ones.
-Custom panels are defined in a YAML file and mounted into the Conductor container.
+Custom panels are defined in a YAML file and mounted into the conductor container.
 
 ==== Panel definition format
 
@@ -1721,15 +1720,12 @@ kubectl create configmap custom-panels \
 ----
 
 . Configure the Helm chart to mount the ConfigMap and set the panels path.
+You can mount the ConfigMap in either of the following ways:
 +
-You can mount the ConfigMap in two ways:
-+
---
-*Option 1: Directory mount (recommended)*
-
+Directory mount (recommended)::
 Mount the ConfigMap as a directory.
-Kubernetes automatically propagates ConfigMap updates to the mounted volume, and the Conductor periodically reloads the panels file without requiring a pod restart.
-
+Kubernetes automatically propagates ConfigMap updates to the mounted volume, and the conductor periodically reloads the panels file without requiring a pod restart.
++
 [source,yaml]
 ----
 conductor:
@@ -1746,13 +1742,11 @@ monitoring:
   panels:
     additionalPanelsPath: /opt/config/panels.yml
 ----
-
-*Option 2: `subPath` mount*
-
+`subPath` mount::
 Mount only the specific file by using `subPath`.
 This approach avoids creating extra files in the mount directory, but Kubernetes does not automatically update `subPath` mounts when the ConfigMap changes.
-You must restart the Conductor pod to pick up changes.
-
+You must restart the conductor pod to pick up changes.
++
 [source,yaml]
 ----
 conductor:
@@ -1770,7 +1764,6 @@ monitoring:
   panels:
     additionalPanelsPath: /opt/config/panels.yml
 ----
---
 
 . Upgrade the Helm release to apply the changes:
 +
@@ -1780,7 +1773,7 @@ helm upgrade debezium-platform debezium/debezium-platform \
   -n debezium-platform -f values.yaml
 ----
 
-The Conductor automatically merges custom panels with the built-in defaults.
+The conductor automatically merges custom panels with the built-in defaults.
 Panels with matching `id` values override the corresponding built-in panels.
 
 [id="debezium-platform-monitoring-external-prometheus"]
@@ -1823,7 +1816,7 @@ Replace `<namespace>` with the namespace where the {prodname} Platform is deploy
 The {prodname} Management Platform provides built-in alerting capabilities that evaluate threshold-based rules against existing monitoring panels and notify you when pipeline performance or health degrades.
 Alerting rules evaluate globally across all pipelines, including pipelines created after the rule is defined, without requiring custom PromQL queries.
 
-Alerts are managed natively by the Conductor backend, visualized in the platform UI, and dispatched through configurable external notification channels.
+Alerts are managed natively by the conductor backend, visualized in the platform UI, and dispatched through configurable external notification channels.
 
 [id="debezium-platform-alerting-prerequisites"]
 === Alerting prerequisites
@@ -1844,7 +1837,7 @@ If monitoring is not enabled, the alert evaluation engine has no metrics to quer
 [id="debezium-platform-alerting-architecture"]
 === Alerting architecture and lifecycle
 
-The alerting engine is embedded in the Conductor service and reuses the monitoring infrastructure, querying the same Prometheus instance.
+The alerting engine is embedded in the conductor service and reuses the monitoring infrastructure, querying the same Prometheus instance.
 It consists of the following components:
 
 Alert REST API:: Manages alert rules and notification channels, and serves alert events and status summaries.
