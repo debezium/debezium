@@ -16,6 +16,7 @@ import org.apache.kafka.connect.data.SchemaBuilder;
 
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.CommonConnectorConfig.BinaryHandlingMode;
+import io.debezium.data.Json;
 import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.vector.FloatVector;
 import io.debezium.jdbc.JdbcValueConverters;
@@ -121,6 +122,8 @@ public class SqlServerValueConverters extends JdbcValueConverters {
                 return ZonedTimestamp.builder();
             case microsoft.sql.Types.VECTOR:
                 return FloatVector.builder();
+            case microsoft.sql.Types.JSON:
+                return Json.builder();
             default:
                 return super.schemaBuilder(column);
         }
@@ -142,6 +145,8 @@ public class SqlServerValueConverters extends JdbcValueConverters {
                 return (data) -> convertTimestampWithZone(column, fieldDefn, data);
             case microsoft.sql.Types.VECTOR:
                 return (data) -> convertVector(column, fieldDefn, data);
+            case microsoft.sql.Types.JSON:
+                return (data) -> convertString(column, fieldDefn, data);
 
             // TODO Geometry and geography supported since 6.5.0
             default:
