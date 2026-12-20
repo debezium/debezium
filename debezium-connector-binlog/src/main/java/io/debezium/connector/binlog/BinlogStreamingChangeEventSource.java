@@ -674,8 +674,10 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
         try {
             waitWhenStreamingPaused(context);
 
-            // Forward the event to the handler ...
+            // Forward the event to the handler; the header timestamp applies only to records of this event ...
+            offsetContext.setStatementTimestamp(eventHeader.getTimestamp());
             eventHandlers.getOrDefault(eventType, (e) -> ignoreEvent(offsetContext, e)).accept(event);
+            offsetContext.setStatementTimestamp(0L);
 
             // A server heartbeat has no corresponding event to skip when a transaction is replayed.
             if (!heartbeat) {

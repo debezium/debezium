@@ -10,6 +10,7 @@ import org.apache.kafka.connect.data.Struct;
 
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.connector.AbstractSourceInfoStructMaker;
+import io.debezium.connector.SnapshotRecord;
 
 /**
  * An abstract implementation of the {@code source} struct maker for binlog connectors.
@@ -32,6 +33,7 @@ public abstract class BinlogSourceInfoStructMaker<T extends BinlogSourceInfo> ex
                 .field(BinlogSourceInfo.BINLOG_ROW_IN_EVENT_OFFSET_KEY, Schema.INT32_SCHEMA)
                 .field(BinlogSourceInfo.THREAD_KEY, Schema.OPTIONAL_INT64_SCHEMA)
                 .field(BinlogSourceInfo.QUERY_KEY, Schema.OPTIONAL_STRING_SCHEMA)
+                .field(BinlogSourceInfo.STATEMENT_TIMESTAMP_KEY, Schema.OPTIONAL_INT64_SCHEMA)
                 .build();
     }
 
@@ -59,6 +61,9 @@ public abstract class BinlogSourceInfoStructMaker<T extends BinlogSourceInfo> ex
         }
         if (sourceInfo.getQuery() != null) {
             result.put(BinlogSourceInfo.QUERY_KEY, sourceInfo.getQuery());
+        }
+        if (sourceInfo.snapshot() == SnapshotRecord.FALSE && sourceInfo.getStatementTimestamp() > 0) {
+            result.put(BinlogSourceInfo.STATEMENT_TIMESTAMP_KEY, sourceInfo.getStatementTimestamp());
         }
         return result;
     }

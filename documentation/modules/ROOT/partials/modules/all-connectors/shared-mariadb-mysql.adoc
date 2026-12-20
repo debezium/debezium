@@ -305,7 +305,8 @@ The message contains a logical representation of the table schema.
         "pos": 570,
         "row": 0,
         "thread": null,
-        "query": null
+        "query": null,
+        "statement_ts_ms": 1651535750000
       },
       "databaseName": "inventory",
       "schemaName": null,
@@ -1467,6 +1468,11 @@ The following example shows the value portion of a change event that the connect
             "type": "string",
             "optional": true,
             "field": "query"
+          },
+          {
+            "type": "int64",
+            "optional": true,
+            "field": "statement_ts_ms"
           }
         ],
         "optional": false,
@@ -1525,7 +1531,8 @@ The following example shows the value portion of a change event that the connect
       "pos": 154,
       "row": 0,
       "thread": 7,
-      "query": "INSERT INTO customers (first_name, last_name, email) VALUES ('Anne', 'Kretchmar', 'annek@noanswer.org')"
+      "query": "INSERT INTO customers (first_name, last_name, email) VALUES ('Anne', 'Kretchmar', 'annek@noanswer.org')",
+      "statement_ts_ms": 1465491411000
     }
   }
 }
@@ -1600,6 +1607,7 @@ The source metadata provides the following information:
 `name`::: Connector name.
 `connector`::: The type of connector.
 `ts_ms, ts_us, ts_ns`::: Displays timestamps in milliseconds, microseconds, and nanoseconds that indicate when the change was made in the database.
+`statement_ts_ms`::: Time, in milliseconds, at which the statement that made the change started on the server, from the binlog event header. The value has seconds precision. When GTIDs are enabled on MySQL, `ts_ms` is the commit time of the transaction and is the same for every change in the transaction, while `statement_ts_ms` can differ for each statement. Set only for streaming events; null for snapshot and incremental snapshot events.
 `snapshot`::: Specifies whether the event resulted from a snapshot operation.
 `db`, `table`::: Names of the database and table that contain the new row.
 `server_id`::: {connector-name} server ID (if available).
@@ -1654,7 +1662,8 @@ The value of a change event for an update in the sample `customers` table has th
       "pos": 484,
       "row": 0,
       "thread": 7,
-      "query": "UPDATE customers SET first_name='Anne Marie' WHERE id=1004"
+      "query": "UPDATE customers SET first_name='Anne Marie' WHERE id=1004",
+      "statement_ts_ms": 1465581029000
     },
     "op": "u",
     "ts_ms": 1465581029523,
@@ -1685,6 +1694,7 @@ The `source` fields in an _update_ event value provides the following metadata:
 `name`::: Connector name.
 `connector`::: The type of connector.
 `ts_ms, ts_us, ts_ns`::: Displays timestamps in milliseconds, microseconds, and nanoseconds that indicate when the change was made in the database.
+`statement_ts_ms`::: Time, in milliseconds, at which the statement that made the change started on the server, from the binlog event header. The value has seconds precision. When GTIDs are enabled on MySQL, `ts_ms` is the commit time of the transaction and is the same for every change in the transaction, while `statement_ts_ms` can differ for each statement. Set only for streaming events; null for snapshot and incremental snapshot events.
 `snapshot`::: Specifies whether the event resulted from a snapshot operation.
 `db`, `table`::: Names of the database and table that contain the new row.
 `server_id`::: {connector-name} server ID (if available).
@@ -1773,7 +1783,8 @@ The value in a _delete_ change event has the same `schema` portion as _create_ a
       "pos": 805,
       "row": 0,
       "thread": 7,
-      "query": "DELETE FROM customers WHERE id=1004"
+      "query": "DELETE FROM customers WHERE id=1004",
+      "statement_ts_ms": 1465581902000
     },
     "op": "d",
     "ts_ms": 1465581902461,
@@ -1805,6 +1816,7 @@ The `source` field in a _delete_ event value provides the following metadata:
 `name`::: Connector name.
 `connector`::: The type of connector.
 `ts_ms, ts_us, ts_ns`::: Displays timestamps in milliseconds, microseconds, and nanoseconds that indicate when the change was made in the database.
+`statement_ts_ms`::: Time, in milliseconds, at which the statement that made the change started on the server, from the binlog event header. The value has seconds precision. When GTIDs are enabled on MySQL, `ts_ms` is the commit time of the transaction and is the same for every change in the transaction, while `statement_ts_ms` can differ for each statement. Set only for streaming events; null for snapshot and incremental snapshot events.
 `snapshot`::: Specifies whether the event resulted from a snapshot operation.
 `db`, `table`::: Names of the database and table that contain the new row.
 `server_id`::: {connector-name} server ID (if available).
@@ -1901,6 +1913,7 @@ The `source` field provides the following metadata:
 `name`::: Connector name.
 `connector`::: The type of connector.
 `ts_ms, ts_us, ts_ns`::: Displays timestamps in milliseconds, microseconds, and nanoseconds that indicate when the change was made in the database.
+`statement_ts_ms`::: Time, in milliseconds, at which the statement that made the change started on the server, from the binlog event header. The value has seconds precision. When GTIDs are enabled on MySQL, `ts_ms` is the commit time of the transaction and is the same for every change in the transaction, while `statement_ts_ms` can differ for each statement. Set only for streaming events; null for snapshot and incremental snapshot events.
 `snapshot`::: Specifies whether the event resulted from a snapshot operation.
 `db`, `table`::: Names of the database and table that contain the new row.
 `server_id`::: {connector-name} server ID (if available).
