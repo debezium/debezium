@@ -7,13 +7,16 @@ package io.debezium.processors.reselect;
 
 import java.nio.ByteBuffer;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +38,7 @@ import io.debezium.bean.StandardBeanNames;
 import io.debezium.bean.spi.BeanRegistry;
 import io.debezium.bean.spi.BeanRegistryAware;
 import io.debezium.common.annotation.Incubating;
+import io.debezium.config.CommonConnectorConfig.BinaryHandlingMode;
 import io.debezium.config.Configuration;
 import io.debezium.config.EnumeratedValue;
 import io.debezium.config.Field;
@@ -434,7 +438,7 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
         this.customConverterRegistry = serviceRegistry.tryGetService(CustomConverterRegistry.class);
     }
 
-    private Object resolveKeyFieldValue(Struct key, org.apache.kafka.connect.data.Field field) {
+    private Object resolveKeyFieldValue(Struct key, org.apache.kafka.connect.data.Field field, Column column) {
         if (field.schema() != null && VariableScaleDecimal.LOGICAL_NAME.equals(field.schema().name())) {
             final Struct value = key.getStruct(field.name());
             if (value != null) {
@@ -443,10 +447,53 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
             }
         }
         final Object value = key.get(field);
+        if (value instanceof ByteBuffer buffer) {
+            // Binary keys (for example Oracle RAW, PostgreSQL bytea, SQL Server varbinary) are a ByteBuffer in the event,
+            // but JDBC drivers bind a byte[]; copy the remaining bytes without moving the position of the original buffer
+            final ByteBuffer duplicate = buffer.duplicate();
+            final byte[] bytes = new byte[duplicate.remaining()];
+            duplicate.get(bytes);
+            return bytes;
+        }
+        if (value instanceof String text && isBinaryColumn(column)) {
+            // With binary.handling.mode other than bytes, the key of a binary column is a string in the event
+            return decodeBinaryKey(text, connectorConfig.binaryHandlingMode());
+        }
         if (value != null && field.schema() != null && field.schema().name() != null) {
             return toTemporalQueryValue(field.schema().name(), value);
         }
         return value;
+    }
+
+    private static boolean isBinaryColumn(Column column) {
+        final int jdbcType = column.jdbcType();
+        // BLOB covers MySQL/MariaDB BLOB columns, which can be part of a key with a prefix index
+        return jdbcType == Types.BINARY || jdbcType == Types.VARBINARY || jdbcType == Types.LONGVARBINARY || jdbcType == Types.BLOB;
+    }
+
+    /**
+     * Decodes the string form of a binary key value, as produced by {@code binary.handling.mode},
+     * back to the bytes bound to the re-select query. A value that cannot be decoded is returned unchanged.
+     */
+    private static Object decodeBinaryKey(String value, BinaryHandlingMode mode) {
+        if (mode == null) {
+            return value;
+        }
+        try {
+            switch (mode) {
+                case BASE64:
+                    return Base64.getDecoder().decode(value);
+                case BASE64_URL_SAFE:
+                    return Base64.getUrlDecoder().decode(value);
+                case HEX:
+                    return HexFormat.of().parseHex(value);
+                default:
+                    return value;
+            }
+        }
+        catch (IllegalArgumentException e) {
+            return value;
+        }
     }
 
     /**
@@ -497,7 +544,7 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
                             field.name(), tableId));
                 }
                 keyColumns.add(column.name());
-                keyValues.add(resolveKeyFieldValue(key, field));
+                keyValues.add(resolveKeyFieldValue(key, field, column));
             }
         }
         else {
@@ -510,7 +557,7 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
                             column.name(), tableId, RESELECT_USE_EVENT_KEY));
                 }
                 keyColumns.add(column.name());
-                keyValues.add(resolveKeyFieldValue(after, field));
+                keyValues.add(resolveKeyFieldValue(after, field, column));
             }
         }
         return true;

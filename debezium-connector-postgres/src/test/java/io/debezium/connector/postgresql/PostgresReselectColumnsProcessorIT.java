@@ -9,6 +9,7 @@ import static io.debezium.connector.postgresql.PostgresConnectorConfig.HStoreHan
 import static io.debezium.connector.postgresql.PostgresConnectorConfig.HStoreHandlingMode.MAP;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
 import io.debezium.connector.postgresql.connection.PostgresConnection;
 import io.debezium.data.Envelope;
@@ -528,5 +530,84 @@ public class PostgresReselectColumnsProcessorIT extends AbstractReselectProcesso
         assertThat(after.get("data2")).isEqualTo(2);
 
         assertColumnReselectedForUnavailableValue(logInterceptor, "s1.dbz_temporal_key_toast", "data");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3342")
+    public void testToastColumnReselectedWhenPrimaryKeyIsByteaType() throws Exception {
+        TestHelper.execute("CREATE TABLE s1.dbz_bytea_key_toast (id bytea primary key, data text, data2 int);");
+
+        final LogInterceptor logInterceptor = getReselectLogInterceptor();
+
+        Configuration config = getConfigurationBuilder()
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "s1\\.dbz_bytea_key_toast")
+                .build();
+
+        start(PostgresConnector.class, config);
+        waitForStreamingStarted();
+
+        final String text = RandomStringUtils.randomAlphabetic(10000);
+
+        TestHelper.execute("INSERT INTO s1.dbz_bytea_key_toast (id,data,data2) values ('\\x0102ff'::bytea,'" + text + "',1);",
+                "UPDATE s1.dbz_bytea_key_toast SET data2 = 2 where id = '\\x0102ff'::bytea;");
+
+        final SourceRecords sourceRecords = consumeRecordsByTopic(2);
+        final List<SourceRecord> tableRecords = sourceRecords.recordsForTopic("test_server.s1.dbz_bytea_key_toast");
+
+        // Check insert
+        SourceRecord record = tableRecords.get(0);
+        Struct after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(after.get("id")).isEqualTo(ByteBuffer.wrap(new byte[]{ 1, 2, (byte) 0xff }));
+        assertThat(after.get("data")).isEqualTo(text);
+        assertThat(after.get("data2")).isEqualTo(1);
+
+        // Check update: the unchanged TOAST column must be re-selected, not left as the unavailable value placeholder
+        record = tableRecords.get(1);
+        after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(after.get("id")).isEqualTo(ByteBuffer.wrap(new byte[]{ 1, 2, (byte) 0xff }));
+        assertThat(after.get("data")).isEqualTo(text);
+        assertThat(after.get("data2")).isEqualTo(2);
+
+        assertColumnReselectedForUnavailableValue(logInterceptor, "s1.dbz_bytea_key_toast", "data");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3342")
+    public void testToastColumnReselectedWhenPrimaryKeyIsByteaTypeWithHexHandlingMode() throws Exception {
+        TestHelper.execute("CREATE TABLE s1.dbz_bytea_key_hex_toast (id bytea primary key, data text, data2 int);");
+
+        final LogInterceptor logInterceptor = getReselectLogInterceptor();
+
+        Configuration config = getConfigurationBuilder()
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "s1\\.dbz_bytea_key_hex_toast")
+                .with(PostgresConnectorConfig.BINARY_HANDLING_MODE, CommonConnectorConfig.BinaryHandlingMode.HEX)
+                .build();
+
+        start(PostgresConnector.class, config);
+        waitForStreamingStarted();
+
+        final String text = RandomStringUtils.randomAlphabetic(10000);
+
+        TestHelper.execute("INSERT INTO s1.dbz_bytea_key_hex_toast (id,data,data2) values ('\\x0102ff'::bytea,'" + text + "',1);",
+                "UPDATE s1.dbz_bytea_key_hex_toast SET data2 = 2 where id = '\\x0102ff'::bytea;");
+
+        final SourceRecords sourceRecords = consumeRecordsByTopic(2);
+        final List<SourceRecord> tableRecords = sourceRecords.recordsForTopic("test_server.s1.dbz_bytea_key_hex_toast");
+
+        // Check insert
+        SourceRecord record = tableRecords.get(0);
+        Struct after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(after.get("id")).isEqualTo("0102ff");
+        assertThat(after.get("data")).isEqualTo(text);
+        assertThat(after.get("data2")).isEqualTo(1);
+
+        // Check update: the key is a hex string in the event and must be decoded for the re-select query
+        record = tableRecords.get(1);
+        after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(after.get("id")).isEqualTo("0102ff");
+        assertThat(after.get("data")).isEqualTo(text);
+        assertThat(after.get("data2")).isEqualTo(2);
+
+        assertColumnReselectedForUnavailableValue(logInterceptor, "s1.dbz_bytea_key_hex_toast", "data");
     }
 }
