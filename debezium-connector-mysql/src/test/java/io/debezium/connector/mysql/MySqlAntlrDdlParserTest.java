@@ -523,4 +523,32 @@ public class MySqlAntlrDdlParserTest
         ddlListener.assertNext().alterTableNamed("orders").ddlMatches("ALTER TABLE `orders` ADD COLUMN c INT");
         ddlListener.assertNext().createTableNamed("future_comment").ddlMatches("CREATE TABLE future_comment (id INT)");
     }
+
+    @Test
+    @FixFor("debezium/dbz#1014")
+    public void shouldParsePerconaCompressedColumns() {
+        parser.parse("CREATE TABLE t_compressed (id INT PRIMARY KEY, c_text TEXT COLUMN_FORMAT COMPRESSED, "
+                + "c_json JSON COLUMN_FORMAT COMPRESSED WITH COMPRESSION_DICTIONARY dict_1)", tables);
+        // SHOW CREATE TABLE prints the attribute in a version comment
+        parser.parse("CREATE TABLE `t_compressed_2` (`id` int NOT NULL, "
+                + "`c_varchar` varchar(2000) CHARACTER SET utf8mb3 COLLATE utf8mb3_bin /*!50633 COLUMN_FORMAT COMPRESSED */ DEFAULT NULL, "
+                + "PRIMARY KEY (`id`)) ENGINE=InnoDB", tables);
+        parser.parse("ALTER TABLE t_compressed ADD COLUMN c_blob BLOB COLUMN_FORMAT COMPRESSED WITH COMPRESSION_DICTIONARY dict_1", tables);
+        parser.parse("ALTER TABLE t_compressed CHANGE c_text c_text_2 MEDIUMTEXT COLUMN_FORMAT COMPRESSED WITH COMPRESSION_DICTIONARY `dict_1`", tables);
+        parser.parse("CREATE COMPRESSION_DICTIONARY IF NOT EXISTS dict_1 ('one' 'two')", tables);
+        parser.parse("DROP COMPRESSION_DICTIONARY IF EXISTS dict_1", tables);
+        assertThat(parser.getParsingExceptionsFromWalker()).isEmpty();
+        assertThat(tables.size()).isEqualTo(2);
+
+        Table table = tables.forTable(null, null, "t_compressed");
+        assertThat(table.retrieveColumnNames()).containsExactly("id", "c_text_2", "c_json", "c_blob");
+        assertThat(table.columnWithName("c_text_2").typeName()).isEqualTo("MEDIUMTEXT");
+        assertThat(table.columnWithName("c_json").typeName()).isEqualTo("JSON");
+
+        Column column = tables.forTable(null, null, "t_compressed_2").columnWithName("c_varchar");
+        assertThat(column.typeName()).isEqualTo("VARCHAR");
+        assertThat(column.length()).isEqualTo(2000);
+        assertThat(column.charsetName()).isEqualTo("utf8mb3");
+        assertThat(column.isOptional()).isTrue();
+    }
 }
