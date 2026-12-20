@@ -790,7 +790,8 @@ public class VerifyRecord {
             msg = "comparing key schema to that serialized/deserialized with JSON converter";
             assertThat(keyWithSchema.schema()).isEqualTo(record.keySchema());
             msg = "comparing key to that serialized/deserialized with JSON converter";
-            assertThat(keyWithSchema.value()).isEqualTo(record.key());
+            // same comparison as for the value: Struct.equals() treats a ByteBuffer and the byte[] from the JSON round trip as different
+            assertEquals(keyWithSchema.value(), record.key());
             msg = "comparing key to its schema";
             schemaMatchesStruct(keyWithSchema);
 
