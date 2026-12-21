@@ -110,6 +110,11 @@ public class OracleValueConverters extends JdbcValueConverters {
     private static final Pattern TO_TIMESTAMP_TZ = Pattern.compile("TO_TIMESTAMP_TZ\\('(.*)'\\)", Pattern.CASE_INSENSITIVE);
     private static final BigDecimal MICROSECONDS_PER_SECOND = new BigDecimal(1_000_000);
 
+    // LogMiner writes the special values of BINARY_FLOAT and BINARY_DOUBLE columns as these texts
+    private static final String LOGMINER_NAN = "Nan";
+    private static final String LOGMINER_POSITIVE_INFINITY = "Inf";
+    private static final String LOGMINER_NEGATIVE_INFINITY = "-Inf";
+
     private final OracleJsonFactory jsonFactory = new OracleJsonFactory();
 
     private final OracleConnection connection;
@@ -512,7 +517,18 @@ public class OracleValueConverters extends JdbcValueConverters {
             return ((Double) data).floatValue();
         }
         else if (data instanceof String) {
-            return Float.parseFloat(toStringFromNumericHexToRawIfApplicable(column, (String) data));
+            final String text = toStringFromNumericHexToRawIfApplicable(column, (String) data);
+            // LogMiner writes the special BINARY_FLOAT values as the texts Nan, Inf and -Inf, which Float.parseFloat rejects
+            if (LOGMINER_NAN.equals(text)) {
+                return Float.NaN;
+            }
+            else if (LOGMINER_POSITIVE_INFINITY.equals(text)) {
+                return Float.POSITIVE_INFINITY;
+            }
+            else if (LOGMINER_NEGATIVE_INFINITY.equals(text)) {
+                return Float.NEGATIVE_INFINITY;
+            }
+            return Float.parseFloat(text);
         }
 
         return super.convertFloat(column, fieldDefn, data);
@@ -529,7 +545,18 @@ public class OracleValueConverters extends JdbcValueConverters {
             }
         }
         else if (data instanceof String) {
-            return Double.parseDouble(toStringFromNumericHexToRawIfApplicable(column, (String) data));
+            final String text = toStringFromNumericHexToRawIfApplicable(column, (String) data);
+            // LogMiner writes the special BINARY_DOUBLE values as the texts Nan, Inf and -Inf, which Double.parseDouble rejects
+            if (LOGMINER_NAN.equals(text)) {
+                return Double.NaN;
+            }
+            else if (LOGMINER_POSITIVE_INFINITY.equals(text)) {
+                return Double.POSITIVE_INFINITY;
+            }
+            else if (LOGMINER_NEGATIVE_INFINITY.equals(text)) {
+                return Double.NEGATIVE_INFINITY;
+            }
+            return Double.parseDouble(text);
         }
 
         return super.convertDouble(column, fieldDefn, data);

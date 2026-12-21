@@ -84,6 +84,30 @@ public class LogMinerDmlParserTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3346")
+    public void shouldParseSpecialBinaryFloatTextsOfLogMiner() throws Exception {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.FLOAT_SPECIAL"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("BF").create())
+                .addColumn(Column.editor().name("BD").create())
+                .create();
+
+        // LogMiner writes NaN and infinity of BINARY_FLOAT and BINARY_DOUBLE as quoted texts
+        final String sql = "insert into \"DEBEZIUM\".\"FLOAT_SPECIAL\"(\"ID\",\"BF\",\"BD\") values ('101','Nan','Inf');";
+        for (LogMinerDmlParser parser : new LogMinerDmlParser[]{ fastDmlParser, columnResolverDmlParser }) {
+            final LogMinerDmlEntry entry = parser.parse(sql, table);
+            assertThat(entry.getNewValues()).containsExactly("101", "Nan", "Inf");
+        }
+
+        final String update = "update \"DEBEZIUM\".\"FLOAT_SPECIAL\" set \"BF\" = '-Inf', \"BD\" = 'Nan' " +
+                "where \"ID\" = '101' and \"BF\" = 'Nan' and \"BD\" = 'Inf';";
+        final LogMinerDmlEntry entry = fastDmlParser.parse(update, table);
+        assertThat(entry.getOldValues()).containsExactly("101", "Nan", "Inf");
+        assertThat(entry.getNewValues()).containsExactly("101", "-Inf", "Nan");
+    }
+
+    @Test
     @FixFor("DBZ-3078")
     public void testParsingUpdate() throws Exception {
         final Table table = Table.editor()
