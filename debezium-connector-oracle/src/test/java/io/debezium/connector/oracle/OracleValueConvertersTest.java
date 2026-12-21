@@ -90,6 +90,37 @@ public class OracleValueConvertersTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3346")
+    public void shouldConvertLogMinerSpecialBinaryFloatTexts() {
+        // LogMiner SQL_REDO writes these values as quoted texts, the parser passes them on as plain strings
+        final Column column = Column.editor().name("BF").type("BINARY_FLOAT").jdbcType(OracleTypes.BINARY_FLOAT).create();
+        final Field field = new Field("BF", 0, SchemaBuilder.float32().optional().build());
+
+        assertThat((Float) convertersUtf8.convertFloat(column, field, "Nan")).isNaN();
+        assertThat(convertersUtf8.convertFloat(column, field, "Inf")).isEqualTo(Float.POSITIVE_INFINITY);
+        assertThat(convertersUtf8.convertFloat(column, field, "-Inf")).isEqualTo(Float.NEGATIVE_INFINITY);
+        // finite values keep the TO_CHAR text form of LogMiner
+        assertThat(convertersUtf8.convertFloat(column, field, "3.14159012E+000")).isEqualTo(3.14159012E+000f);
+        assertThat(convertersUtf8.convertFloat(column, field, "3.40282347E+038")).isEqualTo(Float.MAX_VALUE);
+        assertThat(convertersUtf8.convertFloat(column, field, "1.40129846E-045")).isEqualTo(Float.MIN_VALUE);
+        assertThat(convertersUtf8.convertFloat(column, field, "0")).isEqualTo(0.0f);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3346")
+    public void shouldConvertLogMinerSpecialBinaryDoubleTexts() {
+        final Column column = Column.editor().name("BD").type("BINARY_DOUBLE").jdbcType(OracleTypes.BINARY_DOUBLE).create();
+        final Field field = new Field("BD", 0, SchemaBuilder.float64().optional().build());
+
+        assertThat((Double) convertersUtf8.convertDouble(column, field, "Nan")).isNaN();
+        assertThat(convertersUtf8.convertDouble(column, field, "Inf")).isEqualTo(Double.POSITIVE_INFINITY);
+        assertThat(convertersUtf8.convertDouble(column, field, "-Inf")).isEqualTo(Double.NEGATIVE_INFINITY);
+        assertThat(convertersUtf8.convertDouble(column, field, "1.7976931348623157E+308")).isEqualTo(Double.MAX_VALUE);
+        assertThat(convertersUtf8.convertDouble(column, field, "4.9406564584124654E-324")).isEqualTo(Double.MIN_VALUE);
+        assertThat(convertersUtf8.convertDouble(column, field, "0")).isEqualTo(0.0d);
+    }
+
+    @Test
     public void shouldDecodeHexToRawWithLatin1CharacterSet() {
         // "KESKUKSEN LISÄTARVIKE" in Latin-1 bytes
         // K=4b E=45 S=53 K=4b U=55 K=4b S=53 E=45 N=4e ' '=20 L=4c I=49 S=53 Ä=c4 T=54 A=41 R=52 V=56 I=49 K=4b E=45
