@@ -379,4 +379,39 @@ public class SelectLobParserTest {
         assertThat(entry.getNewValues()[1]).isEqualTo("a'b'");
         assertThat(entry.getOldValues()[3]).isEqualTo("0");
     }
+
+    @Test
+    @FixFor("debezium/dbz#3348")
+    public void shouldKeepQuotedNullTextInLobSelectWhereClause() throws Exception {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.CLOB_NULL_TEXT"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("VAL_DATA").create())
+                .addColumn(Column.editor().name("VAL_DATA2").create())
+                .addColumn(Column.editor().name("VAL_DATA3").create())
+                .addColumn(Column.editor().name("VAL_CLOB").create())
+                .create();
+
+        // The values of the first two columns are the texts NULL and null, the third one is a SQL null
+        String redoSql = "DECLARE \n" +
+                " loc_c CLOB; \n" +
+                " buf_c VARCHAR2(6174); \n" +
+                " loc_b BLOB; \n" +
+                " buf_b RAW(6174); \n" +
+                " loc_nc NCLOB; \n" +
+                " buf_nc NVARCHAR2(6174); \n" +
+                "BEGIN\n" +
+                " select \"VAL_CLOB\" into loc_c from \"DEBEZIUM\".\"CLOB_NULL_TEXT\" where \"ID\" = '3' and \"VAL_DATA\" = 'NULL'" +
+                " and \"VAL_DATA2\" = 'null' and \"VAL_DATA3\" IS NULL for update;";
+
+        LogMinerDmlEntry entry = parser.parse(redoSql, table);
+
+        assertThat(entry.getOldValues()[1]).isEqualTo("NULL");
+        assertThat(entry.getOldValues()[2]).isEqualTo("null");
+        assertThat(entry.getOldValues()[3]).isNull();
+        assertThat(entry.getNewValues()[1]).isEqualTo("NULL");
+        assertThat(entry.getNewValues()[2]).isEqualTo("null");
+        assertThat(entry.getNewValues()[3]).isNull();
+        assertThat(entry.getOldValues()[4]).isNull();
+    }
 }

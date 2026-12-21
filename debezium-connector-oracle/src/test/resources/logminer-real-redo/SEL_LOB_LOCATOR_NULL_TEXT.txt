@@ -1,0 +1,68 @@
+# Oracle 26ai LogMiner V$LOGMNR_CONTENTS (SEL_LOB_LOCATOR rows of DEBEZIUM.LOB_NULL_TEXT(ID, V VARCHAR2, CH CHAR(10), N, D, TS, C CLOB, B BLOB, O VARCHAR2)); stored text: V = NULL and CH = NULL (id 6), V = null (id 7), O = NULL (id 10)
+# fields: SCN | RS_ID | SSN | CSF | OPERATION ; then raw SQL_REDO between <<< and >>>
+@@ 3238690 | 0x00003e.0001e383.0180 | 0 | 0 | SEL_LOB_LOCATOR
+<<<DECLARE 
+ loc_c CLOB; 
+ buf_c VARCHAR2(6210); 
+ loc_b BLOB; 
+ buf_b RAW(6210); 
+ loc_nc NCLOB; 
+ buf_nc NVARCHAR2(6210); 
+BEGIN
+ select "B" into loc_b from "DEBEZIUM"."LOB_NULL_TEXT" where "ID" = '6' and "V" = 'NULL' and "CH" = 'NULL      ' and "N" = '6.25' and "D" = TO_DATE('07-DEC-26', 'DD-MON-RR') and "TS" = TO_TIMESTAMP('07-DEC-26 10.11.12.123456 AM') and "O" = 'o6' for update;
+>>>
+@@ 3238690 | 0x00003e.0001e383.0180 | 0 | 0 | SEL_LOB_LOCATOR
+<<<DECLARE 
+ loc_c CLOB; 
+ buf_c VARCHAR2(6210); 
+ loc_b BLOB; 
+ buf_b RAW(6210); 
+ loc_nc NCLOB; 
+ buf_nc NVARCHAR2(6210); 
+BEGIN
+ select "C" into loc_c from "DEBEZIUM"."LOB_NULL_TEXT" where "ID" = '6' and "V" = 'NULL' and "CH" = 'NULL      ' and "N" = '6.25' and "D" = TO_DATE('07-DEC-26', 'DD-MON-RR') and "TS" = TO_TIMESTAMP('07-DEC-26 10.11.12.123456 AM') and "O" = 'o6' for update;
+>>>
+@@ 3238693 | 0x00003e.0001e3bd.0180 | 0 | 0 | SEL_LOB_LOCATOR
+<<<DECLARE 
+ loc_c CLOB; 
+ buf_c VARCHAR2(6210); 
+ loc_b BLOB; 
+ buf_b RAW(6210); 
+ loc_nc NCLOB; 
+ buf_nc NVARCHAR2(6210); 
+BEGIN
+ select "B" into loc_b from "DEBEZIUM"."LOB_NULL_TEXT" where "ID" = '7' and "V" = 'null' and "CH" = 'c''7       ' and "N" = '7.25' and "D" = TO_DATE('08-DEC-26', 'DD-MON-RR') and "TS" = TO_TIMESTAMP('08-DEC-26 10.11.12.123456 AM') and "O" = 'o7' for update;
+>>>
+@@ 3238693 | 0x00003e.0001e3bd.0180 | 0 | 0 | SEL_LOB_LOCATOR
+<<<DECLARE 
+ loc_c CLOB; 
+ buf_c VARCHAR2(6210); 
+ loc_b BLOB; 
+ buf_b RAW(6210); 
+ loc_nc NCLOB; 
+ buf_nc NVARCHAR2(6210); 
+BEGIN
+ select "C" into loc_c from "DEBEZIUM"."LOB_NULL_TEXT" where "ID" = '7' and "V" = 'null' and "CH" = 'c''7       ' and "N" = '7.25' and "D" = TO_DATE('08-DEC-26', 'DD-MON-RR') and "TS" = TO_TIMESTAMP('08-DEC-26 10.11.12.123456 AM') and "O" = 'o7' for update;
+>>>
+@@ 3238702 | 0x00003e.0001e46b.0180 | 0 | 0 | SEL_LOB_LOCATOR
+<<<DECLARE 
+ loc_c CLOB; 
+ buf_c VARCHAR2(6210); 
+ loc_b BLOB; 
+ buf_b RAW(6210); 
+ loc_nc NCLOB; 
+ buf_nc NVARCHAR2(6210); 
+BEGIN
+ select "B" into loc_b from "DEBEZIUM"."LOB_NULL_TEXT" where "ID" = '10' and "V" = 'v10' and "CH" = 'c''10      ' and "N" = '10.25' and "D" = TO_DATE('11-DEC-26', 'DD-MON-RR') and "TS" = TO_TIMESTAMP('11-DEC-26 10.11.12.123456 AM') and "O" = 'NULL' for update;
+>>>
+@@ 3238702 | 0x00003e.0001e46b.0180 | 0 | 0 | SEL_LOB_LOCATOR
+<<<DECLARE 
+ loc_c CLOB; 
+ buf_c VARCHAR2(6210); 
+ loc_b BLOB; 
+ buf_b RAW(6210); 
+ loc_nc NCLOB; 
+ buf_nc NVARCHAR2(6210); 
+BEGIN
+ select "C" into loc_c from "DEBEZIUM"."LOB_NULL_TEXT" where "ID" = '10' and "V" = 'v10' and "CH" = 'c''10      ' and "N" = '10.25' and "D" = TO_DATE('11-DEC-26', 'DD-MON-RR') and "TS" = TO_TIMESTAMP('11-DEC-26 10.11.12.123456 AM') and "O" = 'NULL' for update;
+>>>

@@ -201,6 +201,24 @@ public class XmlBeginParserTest {
         assertXmlTextValue("2\"'\" sd f\"\"\" '''' ''", "2\"''\" sd f\"\"\" '''''''' ''''");
     }
 
+    @Test
+    @FixFor("debezium/dbz#3348")
+    public void shouldKeepQuotedNullTextInXmlTextWhereValue() {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.XML_TEST"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("VAL").create())
+                .addColumn(Column.editor().name("VAL2").create())
+                .addColumn(Column.editor().name("DATA").create())
+                .create();
+        final LogMinerEventRow event = textSqlEvent("update \"DEBEZIUM\".\"XML_TEST\" a set a.\"DATA\" = XMLType(:1)  where a.\"ID\" = '1' and a.\"VAL2\" IS NULL"
+                + " and a.\"VAL\" = 'NULL';");
+        final XmlBeginParser.XmlBegin result = parser.parse(event, table);
+        assertThat(result.parsedEvent().getOldValues()[1]).isEqualTo("NULL");
+        assertThat(result.parsedEvent().getOldValues()[2]).isNull();
+        assertThat(result.parsedEvent().getNewValues()[1]).isEqualTo("NULL");
+    }
+
     private LogMinerEventRow binarySqlEvent(String sql) {
         return createSqlEvent(sql, "XML sql_redo not re-executable");
     }

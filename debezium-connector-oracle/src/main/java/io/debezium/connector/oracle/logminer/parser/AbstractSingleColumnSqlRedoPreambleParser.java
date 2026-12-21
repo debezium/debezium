@@ -230,7 +230,8 @@ public abstract class AbstractSingleColumnSqlRedoPreambleParser implements Singl
                 value = unescape(sql.substring(start), quotedValue);
                 index = sql.length();
             }
-            if (!value.equalsIgnoreCase("null")) {
+            // Only the unquoted token null is a SQL null; a quoted literal with the text NULL is a value
+            if (quotedValue || !value.equalsIgnoreCase("null")) {
                 columnValues[columnIndex] = value;
             }
         }
