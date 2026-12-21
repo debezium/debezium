@@ -3216,6 +3216,61 @@ public class OracleClobDataTypeIT extends AbstractAsyncEngineConnectorTest {
         assertThat(records).extracting(r -> ((Struct) r.value()).getStruct("source").getInt64("txSeq")).isSorted();
     }
 
+    @Test
+    @FixFor("debezium/dbz#3347")
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.ANY_LOGMINER, reason = "Only LogMiner reads the where-clause of SEL_LOB_LOCATOR")
+    public void shouldKeepApostrophesOfOtherColumnsWhenOnlyInlineClobChanges() throws Exception {
+        // Up to about 2000 characters LogMiner writes the CLOB change as a plain UPDATE
+        assertApostrophesOfOtherColumnsKeptWhenOnlyClobChanges(1000);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3347")
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.ANY_LOGMINER, reason = "Only LogMiner reads the where-clause of SEL_LOB_LOCATOR")
+    public void shouldKeepApostrophesOfOtherColumnsWhenOnlyLargeClobChanges() throws Exception {
+        // Above about 2000 characters (4000 bytes) LogMiner writes SEL_LOB_LOCATOR and LOB_WRITE, and the values of the
+        // other columns are only available in the where-clause of the SEL_LOB_LOCATOR
+        assertApostrophesOfOtherColumnsKeptWhenOnlyClobChanges(3000);
+    }
+
+    private void assertApostrophesOfOtherColumnsKeptWhenOnlyClobChanges(int clobLength) throws Exception {
+        connection.execute("CREATE TABLE CLOB_TEST (id numeric(9,0) primary key, name varchar2(100), data clob)");
+        TestHelper.streamTable(connection, "CLOB_TEST");
+
+        Configuration config = TestHelper.defaultConfig()
+                .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.CLOB_TEST")
+                .with(OracleConnectorConfig.LOB_ENABLED, true)
+                .build();
+        start(OracleConnector.class, config);
+        assertConnectorIsRunning();
+        waitForStreamingRunning(TestHelper.CONNECTOR_NAME, TestHelper.SERVER_NAME);
+
+        // single, doubled and tripled apostrophes, also at the end
+        final String name = "O'Brien's ''quoted'' '''value'''";
+        final String initialData = "a'b''c'" + RandomStringUtils.randomAlphanumeric(clobLength - 7);
+        connection.prepareUpdate("INSERT INTO CLOB_TEST (id,name,data) VALUES (1,?,?)", ps -> {
+            ps.setString(1, name);
+            ps.setString(2, initialData);
+        });
+        connection.commit();
+
+        final String data = "x'y''z'" + RandomStringUtils.randomAlphanumeric(clobLength - 7);
+        connection.prepareUpdate("UPDATE CLOB_TEST SET data = ? WHERE id = 1", ps -> ps.setString(1, data));
+        connection.commit();
+
+        final List<SourceRecord> records = consumeRecordsByTopic(2).recordsForTopic(topicName("CLOB_TEST"));
+        assertThat(records).hasSize(2);
+
+        VerifyRecord.isValidInsert(records.get(0), "ID", 1);
+        assertThat(getAfterField(records.get(0), "NAME")).isEqualTo(name);
+        assertThat(getAfterField(records.get(0), "DATA")).isEqualTo(initialData);
+
+        VerifyRecord.isValidUpdate(records.get(1), "ID", 1);
+        assertThat(getBeforeField(records.get(1), "NAME")).isEqualTo(name);
+        assertThat(getAfterField(records.get(1), "NAME")).isEqualTo(name);
+        assertThat(getAfterField(records.get(1), "DATA")).isEqualTo(data);
+    }
+
     private String createRandomStringWithAlphaNumeric(int length) {
         return RandomStringUtils.randomAlphabetic(length);
     }
