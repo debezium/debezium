@@ -154,6 +154,15 @@ public abstract class AbstractSingleColumnSqlRedoPreambleParser implements Singl
     }
 
     /**
+     * Whether a quote character inside a quoted where-clause value is written as two adjacent quote characters.
+     * That is the case for the statements of SEL_LOB_LOCATOR and {@code XML DOC BEGIN}. A subclass whose statement
+     * was already unescaped as a whole (32K_BEGIN) returns {@code false}.
+     */
+    protected boolean isQuotedValueEscaped() {
+        return true;
+    }
+
+    /**
      * Parses a column value from the given SQL.
      *
      * @param sql the SQL to be parsed
@@ -163,6 +172,7 @@ public abstract class AbstractSingleColumnSqlRedoPreambleParser implements Singl
      */
     protected int parseColumnValue(String sql, int index, int columnIndex) {
         boolean inSingleQuotes = false;
+        boolean quotedValue = false;
         int start = -1, last = -1, nested = 0;
         for (int i = index; i < sql.length(); ++i) {
             char c = sql.charAt(i);
@@ -199,6 +209,7 @@ public abstract class AbstractSingleColumnSqlRedoPreambleParser implements Singl
                 inSingleQuotes = true;
                 if (nested == 0) {
                     start = i + 1;
+                    quotedValue = true;
                 }
             }
             else if (c == ' ' && !inSingleQuotes && nested == 0) {
@@ -212,11 +223,11 @@ public abstract class AbstractSingleColumnSqlRedoPreambleParser implements Singl
             final String value;
             if (last != -1) {
                 // Index was already set above
-                value = sql.substring(start, last);
+                value = unescape(sql.substring(start, last), quotedValue);
             }
             else {
                 // Index hasn't been set since we reached end of the SQL
-                value = sql.substring(start);
+                value = unescape(sql.substring(start), quotedValue);
                 index = sql.length();
             }
             if (!value.equalsIgnoreCase("null")) {
@@ -225,6 +236,14 @@ public abstract class AbstractSingleColumnSqlRedoPreambleParser implements Singl
         }
 
         return index;
+    }
+
+    /**
+     * A plain quoted literal contains escaped quotes (two adjacent quote characters) that are unescaped, exactly like
+     * {@link LogMinerDmlParser} does for the same kind of value; other expressions, e.g. {@code TO_DATE(...)}, are kept as they are.
+     */
+    private String unescape(String value, boolean quotedValue) {
+        return quotedValue && isQuotedValueEscaped() ? value.replace("''", "'") : value;
     }
 
     /**
