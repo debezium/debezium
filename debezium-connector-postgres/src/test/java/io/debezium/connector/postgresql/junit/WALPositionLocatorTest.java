@@ -106,6 +106,47 @@ public class WALPositionLocatorTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3314")
+    void whenStoredCommitThenHeartbeatShouldResumeFromHeartbeat() {
+        Lsn lastCommitStoredLsn = Lsn.valueOf(100L);
+        Lsn lastEventStoredLsn = Lsn.valueOf(100L);
+        WalPositionLocator locator = new WalPositionLocator(lastCommitStoredLsn, lastEventStoredLsn, ReplicationMessage.Operation.COMMIT);
+        Lsn nextHeartbeatLsn = Lsn.valueOf(110L);
+        ReplicationMessage heartbeatMessage = createNonTransactionalLogicalMessage(1L);
+
+        Optional<Lsn> resultLsn = locator.resumeFromLsn(nextHeartbeatLsn, heartbeatMessage);
+
+        assertThat(resultLsn).isNotEmpty();
+        assertThat(resultLsn.get()).isEqualTo(nextHeartbeatLsn);
+
+        locator.enableFiltering();
+        assertThat(locator.skipMessage(nextHeartbeatLsn)).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3314")
+    void whenStoredCommitThenTransactionalMessageShouldKeepSearchingWal() {
+        Lsn lastCommitStoredLsn = Lsn.valueOf(100L);
+        Lsn lastEventStoredLsn = Lsn.valueOf(100L);
+        WalPositionLocator locator = new WalPositionLocator(lastCommitStoredLsn, lastEventStoredLsn, ReplicationMessage.Operation.COMMIT);
+        // The stored transaction is sent again, with a transactional message inside it
+        Lsn beginLsn = Lsn.valueOf(90L);
+        Lsn messageLsn = Lsn.valueOf(95L);
+        ReplicationMessage beginMessage = createBeginMessage(1L);
+        ReplicationMessage logicalMessage = createLogicalMessage(1L);
+        ReplicationMessage commitMessage = createCommitMessage(1L);
+
+        Optional<Lsn> beginResultLsn = locator.resumeFromLsn(beginLsn, beginMessage);
+        Optional<Lsn> messageResultLsn = locator.resumeFromLsn(messageLsn, logicalMessage);
+        Optional<Lsn> commitResultLsn = locator.resumeFromLsn(lastCommitStoredLsn, commitMessage);
+
+        // The transactional message must not end the search
+        assertThat(beginResultLsn).isEmpty();
+        assertThat(messageResultLsn).isEmpty();
+        assertThat(commitResultLsn).isEmpty();
+    }
+
+    @Test
     void whenLastCommitStoredIsLessThanCurrentCommitAndFirstMessageIsNotBeginShouldBeginProcessingMessageFromTheFirstLsn() {
         Lsn lastCommitStoredLsn = Lsn.valueOf(100L);
         Lsn lastEventStoredLsn = Lsn.valueOf(100L);
@@ -708,6 +749,11 @@ public class WALPositionLocatorTest {
 
     private ReplicationMessage createLogicalMessage(long txId) {
         return new LogicalDecodingMessage(ReplicationMessage.Operation.MESSAGE, Instant.now(), txId, true, "foo",
+                "msg".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private ReplicationMessage createNonTransactionalLogicalMessage(long txId) {
+        return new LogicalDecodingMessage(ReplicationMessage.Operation.MESSAGE, Instant.now(), txId, false, "foo",
                 "msg".getBytes(StandardCharsets.UTF_8));
     }
 

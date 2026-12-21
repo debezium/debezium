@@ -201,6 +201,18 @@ public class WalPositionLocator {
             return Optional.of(startStreamingLsn);
         }
 
+        // The stored COMMIT means that its whole transaction was already processed.
+        // A non-transactional MESSAGE is not followed by a COMMIT,
+        // so waiting for a newer commit could cause the search to continue indefinitely.
+        // We can safely resume from the first LSN received after restart.
+        if (lastProcessedMessageType == Operation.COMMIT && lastCommitStoredLsn.equals(lastEventStoredLsn) && message.getOperation() == Operation.MESSAGE
+                && (message instanceof LogicalDecodingMessage && !((LogicalDecodingMessage) message).isTransactional())) {
+            LOGGER.info("Last processed event was COMMIT operation at LSN '{}' and a non-transactional MESSAGE was received, will restart from first LSN '{}'",
+                    lastEventStoredLsn, firstLsnReceived);
+            startStreamingLsn = firstLsnReceived;
+            return Optional.of(startStreamingLsn);
+        }
+
         switch (message.getOperation()) {
             case BEGIN:
                 txStartLsn = currentLsn;
