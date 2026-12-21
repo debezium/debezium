@@ -22,11 +22,14 @@ import io.debezium.connector.sqlserver.util.TestHelper;
 import io.debezium.data.Envelope;
 import io.debezium.doc.FixFor;
 import io.debezium.embedded.async.AbstractAsyncEngineConnectorTest;
+import io.debezium.junit.EqualityCheck;
+import io.debezium.junit.SkipWhenDatabaseVersion;
 import io.debezium.util.Testing;
 
 /**
  * Integration tests for the native JSON data type introduced in SQL Server 2025.
  */
+@SkipWhenDatabaseVersion(check = EqualityCheck.LESS_THAN, major = 17, reason = "Native JSON is not supported before SQL Server 2025 (v17)")
 public class JsonDatatypeIT extends AbstractAsyncEngineConnectorTest {
 
     private static final String TABLE = "json_table";
