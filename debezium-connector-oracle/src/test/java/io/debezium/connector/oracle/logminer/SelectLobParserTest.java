@@ -268,11 +268,11 @@ public class SelectLobParserTest {
         assertThat(entry.getEventType()).isEqualTo(EventType.SELECT_LOB_LOCATOR);
         assertThat(entry.getOldValues()).hasSize(3);
         assertThat(entry.getOldValues()[0]).isEqualTo("1");
-        assertThat(entry.getOldValues()[1]).isEqualTo("2\"''\" sd f\"\"\" '''''''' ''''");
+        assertThat(entry.getOldValues()[1]).isEqualTo("2\"'\" sd f\"\"\" '''' ''");
         assertThat(entry.getOldValues()[2]).isNull();
         assertThat(entry.getNewValues()).hasSize(3);
         assertThat(entry.getNewValues()[0]).isEqualTo("1");
-        assertThat(entry.getNewValues()[1]).isEqualTo("2\"''\" sd f\"\"\" '''''''' ''''");
+        assertThat(entry.getNewValues()[1]).isEqualTo("2\"'\" sd f\"\"\" '''' ''");
         assertThat(entry.getNewValues()[2]).isNull();
     }
 
@@ -302,5 +302,32 @@ public class SelectLobParserTest {
         assertThat(parser.getTableName()).isNull();
         assertThat(entry.getObjectOwner()).isNull();
         assertThat(entry.getObjectName()).isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3347")
+    public void shouldUnescapeAdjacentQuotesInLobSelectWhereClause() throws Exception {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.CLOB_QUOTES"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("VAL_DATA").create())
+                .addColumn(Column.editor().name("VAL_CLOB").create())
+                .create();
+
+        // LogMiner escapes every apostrophe of the VARCHAR2 value in the where-clause
+        String redoSql = "DECLARE \n" +
+                " loc_c CLOB; \n" +
+                " buf_c VARCHAR2(6174); \n" +
+                " loc_b BLOB; \n" +
+                " buf_b RAW(6174); \n" +
+                " loc_nc NCLOB; \n" +
+                " buf_nc NVARCHAR2(6174); \n" +
+                "BEGIN\n" +
+                " select \"VAL_CLOB\" into loc_c from \"DEBEZIUM\".\"CLOB_QUOTES\" where \"ID\" = '2' and \"VAL_DATA\" = 'a''b'''' c''' for update;";
+
+        LogMinerDmlEntry entry = parser.parse(redoSql, table);
+
+        assertThat(entry.getOldValues()[1]).isEqualTo("a'b'' c'");
+        assertThat(entry.getNewValues()[1]).isEqualTo("a'b'' c'");
     }
 }
