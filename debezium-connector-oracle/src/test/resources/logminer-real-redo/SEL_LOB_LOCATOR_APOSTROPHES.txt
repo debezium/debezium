@@ -1,0 +1,35 @@
+# Oracle 26ai LogMiner V$LOGMNR_CONTENTS (SEL_LOB_LOCATOR rows of DEBEZIUM.LOB_QUOTES(ID, V VARCHAR2, C CLOB, O NUMBER)); stored V: a'b (id 21, 12), a'b' (id 24); the statement is the first of its group (a change of C without an UPDATE of the row)
+# fields: SCN | RS_ID | SSN | CSF | OPERATION ; then raw SQL_REDO between <<< and >>>
+@@ 3230776 | 0x00003e.00017a8f.0180 | 0 | 0 | SEL_LOB_LOCATOR
+<<<DECLARE 
+ loc_c CLOB; 
+ buf_c VARCHAR2(6162); 
+ loc_b BLOB; 
+ buf_b RAW(6162); 
+ loc_nc NCLOB; 
+ buf_nc NVARCHAR2(6162); 
+BEGIN
+ select "C" into loc_c from "DEBEZIUM"."LOB_QUOTES" where "ID" = '21' and "V" = 'a''b' and "O" = '0' for update;
+>>>
+@@ 3231289 | 0x00003e.00018640.0030 | 0 | 0 | SEL_LOB_LOCATOR
+<<<DECLARE 
+ loc_c CLOB; 
+ buf_c VARCHAR2(6162); 
+ loc_b BLOB; 
+ buf_b RAW(6162); 
+ loc_nc NCLOB; 
+ buf_nc NVARCHAR2(6162); 
+BEGIN
+ select "C" into loc_c from "DEBEZIUM"."LOB_QUOTES" where "ID" = '12' and "V" = 'a''b' and "O" = '0' for update;
+>>>
+@@ 3231318 | 0x00003e.000186c9.0030 | 0 | 0 | SEL_LOB_LOCATOR
+<<<DECLARE 
+ loc_c CLOB; 
+ buf_c VARCHAR2(6168); 
+ loc_b BLOB; 
+ buf_b RAW(6168); 
+ loc_nc NCLOB; 
+ buf_nc NVARCHAR2(6168); 
+BEGIN
+ select "C" into loc_c from "DEBEZIUM"."LOB_QUOTES" where "ID" = '24' and "V" = 'a''b''' and "O" = '0' for update;
+>>>

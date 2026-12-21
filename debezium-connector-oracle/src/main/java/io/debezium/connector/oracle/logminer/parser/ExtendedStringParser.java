@@ -72,6 +72,12 @@ public class ExtendedStringParser extends AbstractSingleColumnSqlRedoPreamblePar
     }
 
     @Override
+    protected boolean isQuotedValueEscaped() {
+        // 32K_BEGIN doubles the quotes once and the whole statement is already unescaped above
+        return false;
+    }
+
+    @Override
     protected LogMinerDmlEntry createDmlEntryForColumnValues(Object[] columnValues) {
         return LogMinerDmlEntryImpl.forExtendedString(columnValues);
     }
