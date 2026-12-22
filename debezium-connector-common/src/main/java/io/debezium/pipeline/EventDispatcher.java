@@ -809,6 +809,10 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
         return incrementalSnapshotChangeEventSource;
     }
 
+    public void shutdownQueue() {
+        queue.shutdown();
+    }
+
     @Override
     public void close() {
         if (heartbeatsEnabled()) {

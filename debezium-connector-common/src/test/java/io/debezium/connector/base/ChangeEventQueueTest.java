@@ -5,9 +5,13 @@
  */
 package io.debezium.connector.base;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.time.Duration;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
@@ -16,6 +20,7 @@ import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -294,6 +299,77 @@ public class ChangeEventQueueTest {
                 thread.interrupt();
             }
         }
+    }
+
+    @Test
+    void shouldReleaseBlockedProducerOnShutdown() throws InterruptedException {
+        ChangeEventQueue<DataChangeEvent> queue = createFullQueue();
+        FutureTask<Void> enqueue = enqueueTask(queue);
+        Thread producer = new Thread(enqueue);
+        producer.start();
+
+        // wait until the producer is blocked on the full queue
+        await().until(() -> producer.getState() == Thread.State.TIMED_WAITING);
+
+        queue.shutdown();
+
+        assertRejected(enqueue);
+    }
+
+    @Test
+    void shouldRejectEveryRecordWhenFullAfterShutdown() throws InterruptedException {
+        ChangeEventQueue<DataChangeEvent> queue = createFullQueue();
+
+        queue.shutdown();
+
+        for (int i = 0; i < 3; i++) {
+            FutureTask<Void> enqueue = enqueueTask(queue);
+            new Thread(enqueue).start();
+            assertRejected(enqueue);
+        }
+        assertThat(queue.poll()).as("records queued before the shutdown are kept").hasSize(2);
+    }
+
+    @Test
+    void shouldAcceptRecordsWhenNotFullAfterShutdown() throws InterruptedException {
+        ChangeEventQueue<DataChangeEvent> queue = createQueue();
+
+        queue.shutdown();
+        queue.enqueue(EVENT);
+        queue.enqueue(EVENT);
+
+        assertThat(queue.poll()).hasSize(2);
+    }
+
+    /** Creates a queue for two records. The long poll interval ensures that only a signal can wake a blocked producer. */
+    private static ChangeEventQueue<DataChangeEvent> createQueue() {
+        return new ChangeEventQueue.Builder<DataChangeEvent>()
+                .maxBatchSize(2)
+                .maxQueueSize(2)
+                .pollInterval(Duration.ofSeconds(30))
+                .loggingContextSupplier(() -> LoggingContext.forConnector("a", "b", "c"))
+                .build();
+    }
+
+    private static ChangeEventQueue<DataChangeEvent> createFullQueue() throws InterruptedException {
+        ChangeEventQueue<DataChangeEvent> queue = createQueue();
+        queue.enqueue(EVENT);
+        queue.enqueue(EVENT);
+        return queue;
+    }
+
+    private static FutureTask<Void> enqueueTask(ChangeEventQueue<DataChangeEvent> queue) {
+        return new FutureTask<>(() -> {
+            queue.enqueue(EVENT);
+            return null;
+        });
+    }
+
+    /** Fails if the producer is still blocked after 5 seconds, or if its record was accepted. */
+    private static void assertRejected(FutureTask<Void> enqueue) {
+        assertThatThrownBy(() -> enqueue.get(5, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(InterruptedException.class)
+                .hasMessageContaining("ChangeEventQueue is shutting down");
     }
 
     private static Thread getWriter(ChangeEventQueue<DataChangeEvent> queue, int noOfEvents) {
