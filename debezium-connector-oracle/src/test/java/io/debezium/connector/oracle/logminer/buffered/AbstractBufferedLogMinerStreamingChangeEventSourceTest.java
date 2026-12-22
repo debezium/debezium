@@ -1990,6 +1990,47 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
 
     @Test
     @FixFor("debezium/dbz#3364")
+    void shouldAskTheRecycleBinOnceForNameThatIsNotInItUntilTheRetryTime() throws Exception {
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            for (int i = 0; i < 3; i++) {
+                source.processEvent(getDroppedTableInsertLogMinerEventRow(2 + i, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+            }
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+
+            source.now += 61_000L;
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(5, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+            assertThat(source.recycleBinQueries).isEqualTo(2);
+
+            // nothing is skipped meanwhile
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(4);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldAskTheFailingRecycleBinOnceAndWarnOnceUntilTheRetryTime() throws Exception {
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBinFailure = new SQLException("ORA-00942: table or view does not exist");
+
+            for (int i = 0; i < 3; i++) {
+                source.processEvent(getDroppedTableInsertLogMinerEventRow(2 + i, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+            }
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Cannot find the original table")).hasSize(1);
+
+            source.now += 61_000L;
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(5, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+            assertThat(source.recycleBinQueries).isEqualTo(2);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Cannot find the original table")).hasSize(2);
+
+            // the decision does not change, nothing is skipped
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(4);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
     void shouldNotSkipChangeOfPurgedTable() throws Exception {
         try (var source = getChangeEventSource(getExcludeListConfig().build())) {
             // the name of a purged table says nothing about the table, so nothing is skipped
@@ -2884,6 +2925,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         final Map<String, TableId> recycleBin = new HashMap<>();
         int recycleBinQueries;
         SQLException recycleBinFailure;
+        long now = 1_000_000L;
 
         public BufferedStreamingChangeEventSource(
                                                   OracleConnectorConfig connectorConfig,
@@ -2901,6 +2943,11 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         protected ChangeEventSourceContext getContext() {
             // Necessary for mock purposes only
             return context;
+        }
+
+        @Override
+        protected Clock getClock() {
+            return () -> now;
         }
 
         @Override
