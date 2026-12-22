@@ -397,7 +397,7 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
             }
             final String fullyQualifiedName = jdbcConnection.getQualifiedTableName(tableId) + ":" + columnName;
             if (selector.test(fullyQualifiedName)) {
-                rowCache.put(columnName, field.schema(), after.get(field));
+                rowCache.put(columnName, field.schema(), after.getWithoutDefault(field.name()));
             }
         }
     }
@@ -507,7 +507,7 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
                 // Column is not part of the event, e.g. excluded
                 continue;
             }
-            final Object value = after.get(field);
+            final Object value = after.getWithoutDefault(field.name());
             if (reselectUnavailableValues && isUnavailableValueHolder(field, value)) {
                 final String fullyQualifiedName = jdbcConnection.getQualifiedTableName(tableId) + ":" + column.name();
                 if (selector.test(fullyQualifiedName)) {
