@@ -154,7 +154,12 @@ public class BinlogMetadataTableBuilder {
                 case VECTOR -> vectorType(column, vectorDimensions, vectorColumnIndex++);
                 case VARCHAR, VAR_STRING -> charType(column, binary ? "VARBINARY" : "VARCHAR",
                         binary ? Types.VARBINARY : Types.VARCHAR, byteToCharLength(columnMetadata[i], collation), binary ? null : collation);
-                case TINY_BLOB, BLOB, MEDIUM_BLOB, LONG_BLOB -> blobType(column, columnType, columnMetadata[i], binary, collation);
+                // MariaDB COMPRESSED VARCHAR: the field length includes the one-byte compression header
+                // (Field_varstring_compressed::char_length() in MariaDB sql/field.h), so drop it first.
+                case VARCHAR_COMPRESSED -> charType(column, binary ? "VARBINARY" : "VARCHAR",
+                        binary ? Types.VARBINARY : Types.VARCHAR, byteToCharLength(Math.max(0, columnMetadata[i] - 1), collation),
+                        binary ? null : collation);
+                case TINY_BLOB, BLOB, MEDIUM_BLOB, LONG_BLOB, BLOB_COMPRESSED -> blobType(column, columnType, columnMetadata[i], binary, collation);
                 case STRING -> stringType(column, columnMetadata[i], binary, collation);
                 case ENUM -> enumOrSet(column, "ENUM", enumValues, enumColumnIndex++, collation);
                 case SET -> enumOrSet(column, "SET", setValues, setColumnIndex++, collation);
@@ -346,14 +351,16 @@ public class BinlogMetadataTableBuilder {
      * {@code is_character_type()} in MySQL {@code sql/log_event.cc}: STRING, VAR_STRING, VARCHAR and the
      * BLOB family only. ENUM and SET columns are excluded even though they are transported as STRING,
      * because the server tests the field's real type; they are numbered separately and take their
-     * charset from the ENUM_AND_SET_* fields instead.
+     * charset from the ENUM_AND_SET_* fields instead. MariaDB's COMPRESSED columns (BLOB_COMPRESSED and
+     * VARCHAR_COMPRESSED) carry a charset too and are numbered with the other character columns
+     * ({@code is_character_field()} in MariaDB {@code sql/log_event_server.cc}).
      */
     private static boolean isCharacterType(ColumnType columnType) {
         if (columnType == null) {
             return false;
         }
         return switch (columnType) {
-            case VARCHAR, VAR_STRING, STRING, TINY_BLOB, BLOB, MEDIUM_BLOB, LONG_BLOB ->
+            case VARCHAR, VAR_STRING, STRING, TINY_BLOB, BLOB, MEDIUM_BLOB, LONG_BLOB, BLOB_COMPRESSED, VARCHAR_COMPRESSED ->
                 true;
             default -> false;
         };

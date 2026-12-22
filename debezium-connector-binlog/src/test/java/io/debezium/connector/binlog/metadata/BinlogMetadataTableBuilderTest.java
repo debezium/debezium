@@ -209,6 +209,86 @@ class BinlogMetadataTableBuilderTest {
         assertThat(table.columnWithName("textValue").charsetName()).isEqualTo("utf8mb4");
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "1,TINYBLOB,TINYTEXT",
+            "2,BLOB,TEXT",
+            "3,MEDIUMBLOB,MEDIUMTEXT",
+            "4,LONGBLOB,LONGTEXT"
+    })
+    void shouldMapMariaDbCompressedBlobColumns(int lengthBytes, String binaryType, String textType) {
+        final TableMapEventMetadata metadata = new TableMapEventMetadata();
+        metadata.setColumnNames(List.of("binaryValue", "textValue"));
+        metadata.setColumnCharsets(List.of(63, 8));
+
+        final TableMapEventData data = new TableMapEventData();
+        // MariaDB emits BLOB_COMPRESSED (140) for every size of a COMPRESSED BLOB/TEXT column.
+        data.setColumnTypes(new byte[]{ (byte) 140, (byte) 140 });
+        data.setColumnMetadata(new int[]{ lengthBytes, lengthBytes });
+        data.setColumnNullability(new BitSet());
+        data.setEventMetadata(metadata);
+
+        final Table table = builder.build(TableId.parse("test.compressedBlobs"), data);
+        assertColumn(table, "binaryValue", binaryType, Types.BLOB, false);
+        assertColumn(table, "textValue", textType, Types.VARCHAR, false);
+        assertThat(table.columnWithName("textValue").charsetName()).isEqualTo("latin1");
+    }
+
+    @Test
+    void shouldMapMariaDbCompressedVarcharColumns() {
+        // CREATE TABLE t (a VARCHAR(100) COMPRESSED CHARACTER SET utf8mb4, b VARBINARY(20) COMPRESSED,
+        // c VARCHAR(50) COMPRESSED CHARACTER SET latin1, d VARCHAR(300) COMPRESSED CHARACTER SET latin1)
+        final TableMapEventMetadata metadata = new TableMapEventMetadata();
+        metadata.setColumnNames(List.of("a", "b", "c", "d"));
+        metadata.setColumnCharsets(List.of(255, 63, 8, 8));
+
+        final TableMapEventData data = new TableMapEventData();
+        data.setColumnTypes(new byte[]{ (byte) 141, (byte) 141, (byte) 141, (byte) 141 });
+        // The metadata is the field length in bytes plus the one-byte compression header.
+        data.setColumnMetadata(new int[]{ 401, 21, 51, 301 });
+        data.setColumnNullability(new BitSet());
+        data.setEventMetadata(metadata);
+
+        final Table table = builder.build(TableId.parse("test.compressedVarchars"), data);
+        assertColumn(table, "a", "VARCHAR", Types.VARCHAR, false);
+        assertThat(table.columnWithName("a").length()).isEqualTo(100);
+        assertThat(table.columnWithName("a").charsetName()).isEqualTo("utf8mb4");
+        assertColumn(table, "b", "VARBINARY", Types.VARBINARY, false);
+        assertThat(table.columnWithName("b").length()).isEqualTo(20);
+        assertThat(table.columnWithName("b").charsetName()).isNull();
+        assertColumn(table, "c", "VARCHAR", Types.VARCHAR, false);
+        assertThat(table.columnWithName("c").length()).isEqualTo(50);
+        assertThat(table.columnWithName("c").charsetName()).isEqualTo("latin1");
+        assertThat(table.columnWithName("d").length()).isEqualTo(300);
+    }
+
+    @Test
+    void shouldNumberCompressedColumnsWithCharacterColumnsForCharset() {
+        // Compressed columns take part in the COLUMN_CHARSET/DEFAULT_CHARSET numbering, so a string
+        // column after them must still pick up its own charset.
+        final TableMapEventMetadata metadata = new TableMapEventMetadata();
+        metadata.setColumnNames(List.of("id", "packedText", "packedName", "plainName"));
+        final DefaultCharset defaultCharset = new DefaultCharset();
+        defaultCharset.setDefaultCharsetCollation(255);
+        // Character-column index 2 (plainName) overrides to latin1; packed columns use the default.
+        defaultCharset.setCharsetCollations(Map.of(2, 8));
+        metadata.setDefaultCharset(defaultCharset);
+
+        final TableMapEventData data = new TableMapEventData();
+        data.setColumnTypes(new byte[]{ 3, (byte) 140, (byte) 141, 15 });
+        data.setColumnMetadata(new int[]{ 0, 2, 81, 40 });
+        data.setColumnNullability(new BitSet());
+        data.setEventMetadata(metadata);
+
+        final Table table = builder.build(TableId.parse("test.compressedMix"), data);
+        assertColumn(table, "packedText", "TEXT", Types.VARCHAR, false);
+        assertThat(table.columnWithName("packedText").charsetName()).isEqualTo("utf8mb4");
+        assertThat(table.columnWithName("packedName").charsetName()).isEqualTo("utf8mb4");
+        assertThat(table.columnWithName("packedName").length()).isEqualTo(20);
+        assertThat(table.columnWithName("plainName").charsetName()).isEqualTo("latin1");
+        assertThat(table.columnWithName("plainName").length()).isEqualTo(40);
+    }
+
     @Test
     void shouldDecodeBitLengthFromPackedMetadata() {
         // BIT metadata is (bytes << 8) | remaining_bits: BIT(2)=2, BIT(8)=0x0100, BIT(64)=0x0800.
