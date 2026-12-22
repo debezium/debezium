@@ -6,7 +6,9 @@
 package io.debezium.connector.oracle.logminer.buffered;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -1648,6 +1650,256 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
                 TestHelper.dropTable(connection, tableName);
             }
         }
+    }
+
+    // Changes undone by a rollback to a savepoint or by a failed statement, on rows that span more than one block.
+    // The row pieces of such a row are changed separately; LogMiner reports the undo of a change to a piece other than
+    // the first one as an UNSUPPORTED row with the rollback flag.
+
+    private static final String WIDE_ROW_TABLE_SPEC = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000))";
+
+    private static String wideRows(String tableName, String ids) {
+        // The three values of 3000 characters do not fit in a block of 8 KB
+        return "INSERT INTO " + tableName + " SELECT column_value, RPAD('a', 3000, 'a'), RPAD('b', 3000, 'b'), RPAD('c', 3000, 'c') "
+                + "FROM TABLE(sys.odcinumberlist(" + ids + "))";
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitUpdateUndoneByRollbackToSavepointOnSecondRowPiece() throws Exception {
+        final String table = "DBZ_RB_PIECE";
+        assertThat(executeAndDescribe(table, WIDE_ROW_TABLE_SPEC, new String[]{ wideRows(table, "1, 22") }, 2, () -> {
+            connection.executeWithoutCommitting(
+                    "UPDATE " + table + " SET A = 'before' WHERE ID = 1",
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET B = 'X', C = 'Y' WHERE ID = 22",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+        })).containsExactly("1 A=before B=* C=*", "1 A=after B=* C=*");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitUpdateWhenOnlyChangeIsUndoneByRollbackToSavepoint() throws Exception {
+        final String table = "DBZ_RB_ONLY";
+        assertThat(executeAndDescribe(table, WIDE_ROW_TABLE_SPEC, new String[]{ wideRows(table, "1, 22") }, 1, () -> {
+            connection.executeWithoutCommitting(
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET B = 'X', C = 'Y' WHERE ID = 22",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+        })).containsExactly("1 A=after B=* C=*");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitSeveralUpdatesOfTwoRowsUndoneByRollbackToSavepoint() throws Exception {
+        final String table = "DBZ_RB_SEVERAL";
+        assertThat(executeAndDescribe(table, WIDE_ROW_TABLE_SPEC, new String[]{ wideRows(table, "1, 21, 22") }, 2, () -> {
+            connection.executeWithoutCommitting(
+                    "UPDATE " + table + " SET A = 'before' WHERE ID = 1",
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET B = 'X1' WHERE ID = 21",
+                    "UPDATE " + table + " SET B = 'X2' WHERE ID = 22",
+                    "UPDATE " + table + " SET C = 'Y1' WHERE ID = 21",
+                    "UPDATE " + table + " SET C = 'Y2' WHERE ID = 22",
+                    "UPDATE " + table + " SET B = 'Z1', C = 'Z1' WHERE ID = 21",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+        })).containsExactly("1 A=before B=* C=*", "1 A=after B=* C=*");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitUpdatesOfRowsInMoreThanTwoBlocksUndoneByRollbackToSavepoint() throws Exception {
+        final String table = "DBZ_RB_WIDE";
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, C1 VARCHAR2(4000), C2 VARCHAR2(4000), C3 VARCHAR2(4000), C4 VARCHAR2(4000), "
+                + "C5 VARCHAR2(4000), C6 VARCHAR2(4000), C7 VARCHAR2(4000), C8 VARCHAR2(4000))";
+        final String insert = "INSERT INTO " + table + " VALUES (%d, RPAD('1', 3900, '1'), RPAD('2', 3900, '2'), RPAD('3', 3900, '3'), RPAD('4', 3900, '4'), "
+                + "RPAD('5', 3900, '5'), RPAD('6', 3900, '6'), RPAD('7', 3900, '7'), RPAD('8', 3900, '8'))";
+        assertThat(executeAndDescribe(table, spec, new String[]{ String.format(insert, 20), String.format(insert, 21) }, 1, () -> {
+            connection.executeWithoutCommitting(
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET C8 = 'last' WHERE ID = 20",
+                    "UPDATE " + table + " SET C5 = 'middle', C6 = 'middle' WHERE ID = 21",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET C1 = 'after' WHERE ID = 20");
+        })).containsExactly("20 C1=after C2=* C3=* C4=* C5=* C6=* C7=* C8=*");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitUpdatesOfPartitionedTableUndoneByRollbackToSavepoint() throws Exception {
+        final String table = "DBZ_RB_PART";
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY USING INDEX GLOBAL, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000)) "
+                + "PARTITION BY RANGE (ID) (PARTITION P1 VALUES LESS THAN (100), PARTITION P2 VALUES LESS THAN (MAXVALUE))";
+        assertThat(executeAndDescribe(table, spec, new String[]{ wideRows(table, "1, 20, 120") }, 1, () -> {
+            connection.executeWithoutCommitting(
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET B = 'X', C = 'Y' WHERE ID = 20",
+                    "UPDATE " + table + " SET B = 'X', C = 'Y' WHERE ID = 120",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+        })).containsExactly("1 A=after B=* C=*");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitUpdatesOfIndexOrganizedTableUndoneByRollbackToSavepoint() throws Exception {
+        final String table = "DBZ_RB_IOT";
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000)) ORGANIZATION INDEX INCLUDING A OVERFLOW";
+        assertThat(executeAndDescribe(table, spec, new String[]{ wideRows(table, "1, 20") }, 2, () -> {
+            connection.executeWithoutCommitting(
+                    "UPDATE " + table + " SET A = 'before' WHERE ID = 1",
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET B = 'X', C = 'Y' WHERE ID = 20",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+        })).containsExactly("1 A=before B=* C=*", "1 A=after B=* C=*");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitRowsOfStatementRolledBackByCheckConstraintViolation() throws Exception {
+        final String table = "DBZ_RB_CHECK";
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000), CONSTRAINT DBZ_RB_CHECK_C CHECK (C <> 'BAD'))";
+        assertThat(executeAndDescribe(table, spec, new String[]{ wideRows(table, "1, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110") }, 2, () -> {
+            connection.executeWithoutCommitting("UPDATE " + table + " SET A = 'before' WHERE ID = 1");
+            // The statement changes 10 rows and fails on the last one, so Oracle undoes the whole statement
+            executeFailing("UPDATE " + table + " SET C = CASE WHEN ID = 110 THEN 'BAD' ELSE 'U' END WHERE ID BETWEEN 101 AND 110");
+            connection.executeWithoutCommitting("UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+        })).containsExactly("1 A=before B=* C=*", "1 A=after B=* C=*");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitRowsOfStatementRolledBackByCaughtPlsqlException() throws Exception {
+        final String table = "DBZ_RB_PLSQL";
+        assertThat(executeAndDescribe(table, WIDE_ROW_TABLE_SPEC, new String[]{ wideRows(table, "1, 21, 22, 23, 24") }, 2, () -> {
+            // The inner block fails and its changes are undone, the exception is caught and the transaction goes on
+            connection.executeWithoutCommitting(
+                    "BEGIN UPDATE " + table + " SET B = 'kept' WHERE ID = 21; "
+                            + "BEGIN UPDATE " + table + " SET C = CASE WHEN ID = 24 THEN TO_CHAR(1 / 0) ELSE 'Z' END WHERE ID IN (22, 23, 24); "
+                            + "EXCEPTION WHEN ZERO_DIVIDE THEN NULL; END; END;",
+                    "UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+        })).containsExactly("21 A=* B=kept C=*", "1 A=after B=* C=*");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitRowsOfForallWithSaveExceptionsThatFailedForSomeRows() throws Exception {
+        final String table = "DBZ_RB_FORALL";
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000), CONSTRAINT DBZ_RB_FORALL_C CHECK (C <> 'BAD'))";
+        final List<String> events = executeAndDescribe(table, spec, new String[]{ wideRows(table, "1, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109") }, 9, () -> {
+            connection.executeWithoutCommitting("UPDATE " + table + " SET A = 'before' WHERE ID = 1");
+            // Ids 102, 105 and 108 violate the constraint; Oracle undoes the update of each of them only
+            connection.executeWithoutCommitting(
+                    "DECLARE TYPE t IS TABLE OF NUMBER; ids t := t(); BEGIN FOR i IN 1..10 LOOP ids.EXTEND; ids(i) := 99 + i; END LOOP; "
+                            + "FORALL i IN 1..10 SAVE EXCEPTIONS UPDATE " + table + " SET C = CASE WHEN MOD(ID, 3) = 0 THEN 'BAD' ELSE 'F' END WHERE ID = ids(i); "
+                            + "EXCEPTION WHEN OTHERS THEN NULL; END;");
+            connection.executeWithoutCommitting("UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+        });
+        assertThat(events).hasSize(9);
+        assertThat(events).doesNotContain("102 A=* B=* C=BAD", "105 A=* B=* C=BAD", "108 A=* B=* C=BAD");
+        assertThat(events.subList(1, 8)).containsExactlyInAnyOrder("100 A=* B=* C=F", "101 A=* B=* C=F", "103 A=* B=* C=F", "104 A=* B=* C=F",
+                "106 A=* B=* C=F", "107 A=* B=* C=F", "109 A=* B=* C=F");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldKeepHandlingUndoOfFirstRowPieceSingleBlockRowAndFullRollback() throws Exception {
+        // Controls: a change of the first row piece, a row in one block and a full rollback are not affected
+        final String table = "DBZ_RB_CONTROL";
+        final String small = "DBZ_RB_SMALL";
+        TestHelper.dropTable(connection, small);
+        try {
+            connection.execute("CREATE TABLE " + small + " (ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(50), B VARCHAR2(50))");
+            connection.execute("INSERT INTO " + small + " VALUES (1, 'a', 'b')");
+            TestHelper.streamTable(connection, small);
+            assertThat(executeAndDescribe(table, WIDE_ROW_TABLE_SPEC, new String[]{ wideRows(table, "1, 22") }, 3, () -> {
+                connection.executeWithoutCommitting(
+                        "UPDATE " + table + " SET A = 'before' WHERE ID = 1",
+                        "SAVEPOINT s1",
+                        "UPDATE " + table + " SET A = 'X', B = 'Y' WHERE ID = 22",
+                        "UPDATE " + small + " SET B = 'X' WHERE ID = 1",
+                        "ROLLBACK TO SAVEPOINT s1",
+                        "UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+                connection.commit();
+                connection.executeWithoutCommitting("UPDATE " + table + " SET B = 'full' WHERE ID = 22");
+                connection.connection().rollback();
+                connection.executeWithoutCommitting("UPDATE " + table + " SET A = 'end' WHERE ID = 1");
+            })).containsExactly("1 A=before B=* C=*", "1 A=after B=* C=*", "1 A=end B=* C=*");
+        }
+        finally {
+            TestHelper.dropTable(connection, small);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldEmitUpdatesAfterFailedStatementThatIsFirstInTransaction() throws Exception {
+        // Control: LogMiner returns nothing for a failed statement that starts the transaction
+        final String table = "DBZ_RB_FIRST";
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000), CONSTRAINT DBZ_RB_FIRST_C CHECK (C <> 'BAD'))";
+        assertThat(executeAndDescribe(table, spec, new String[]{ wideRows(table, "1, 100, 101, 102") }, 1, () -> {
+            executeFailing("UPDATE " + table + " SET C = CASE WHEN ID = 102 THEN 'BAD' ELSE 'U' END WHERE ID BETWEEN 100 AND 102");
+            connection.executeWithoutCommitting("UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+        })).containsExactly("1 A=after B=* C=*");
+    }
+
+    @FunctionalInterface
+    private interface TransactionBody {
+        void run() throws Exception;
+    }
+
+    private void executeFailing(String statement) {
+        assertThatThrownBy(() -> connection.executeWithoutCommitting(statement)).isInstanceOf(SQLException.class);
+    }
+
+    /**
+     * Creates the table with its initial rows, runs the body in a transaction that is committed after it, and returns
+     * a description of the table's events after the initial snapshot of no data, such as {@code 1 A=after B=* C=*}.
+     * The values longer than ten characters are shown as {@code *}.
+     */
+    private List<String> executeAndDescribe(String tableName, String tableSpec, String[] setup, int expectedRecords, TransactionBody body) throws Exception {
+        TestHelper.dropTable(connection, tableName);
+        try {
+            connection.execute("CREATE TABLE " + tableName + tableSpec);
+            connection.execute(setup);
+            TestHelper.streamTable(connection, tableName);
+
+            Configuration config = getBufferImplementationConfig()
+                    .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.DBZ_RB_.*")
+                    .with(OracleConnectorConfig.LOB_ENABLED, "false")
+                    .with(OracleConnectorConfig.SNAPSHOT_MODE, OracleConnectorConfig.SnapshotMode.NO_DATA)
+                    .build();
+
+            start(OracleConnector.class, config);
+            assertConnectorIsRunning();
+            waitForStreamingRunning(TestHelper.CONNECTOR_NAME, TestHelper.SERVER_NAME);
+
+            body.run();
+            connection.commit();
+
+            final List<SourceRecord> records = consumeRecordsByTopic(expectedRecords).recordsForTopic("server1.DEBEZIUM." + tableName.toUpperCase());
+            assertNoRecordsToConsume();
+
+            return records.stream().map(record -> describe(((Struct) record.value()).getStruct(Envelope.FieldName.AFTER))).toList();
+        }
+        finally {
+            TestHelper.dropTable(connection, tableName);
+        }
+    }
+
+    private static String describe(Struct after) {
+        final StringBuilder description = new StringBuilder(String.valueOf(after.get("ID")));
+        for (org.apache.kafka.connect.data.Field field : after.schema().fields()) {
+            if (!field.name().equals("ID")) {
+                final String value = String.valueOf(after.get(field));
+                description.append(' ').append(field.name()).append('=').append(value.length() > 10 ? "*" : value);
+            }
+        }
+        return description.toString();
     }
 
     private List<SourceRecord> execute(String tableName, String tableSpec, boolean includeInternalEvents, int numRecords, String[] statements)

@@ -413,6 +413,25 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         }
     }
 
+    /**
+     * Stores an {@code UNSUPPORTED} row that has the undo flag. LogMiner returns such a row instead of an {@code UPDATE}
+     * undo row when a rollback to a savepoint reverts a change to a row piece that is not the head piece of a chained
+     * row; {@link PartialRollbackFilter} resolves the change it undoes when the transaction commits.
+     */
+    @Override
+    protected void handleUnsupportedEvent(LogMinerEventRow event) {
+        super.handleUnsupportedEvent(event);
+        if (event.isRollbackFlag() && event.getTableId() != null && event.getRowId() != null
+                && getTransactionCache().containsTransaction(event.getTransactionId())) {
+            try {
+                enqueueEvent(event, new LogMinerRedoEvent(event));
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     @Override
     protected void handleRowEvent(LogMinerEventRow event) throws InterruptedException {
         switch (event.getEventType()) {

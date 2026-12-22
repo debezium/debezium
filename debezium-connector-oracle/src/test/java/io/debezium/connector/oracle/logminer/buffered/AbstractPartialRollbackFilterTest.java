@@ -2434,6 +2434,153 @@ public abstract class AbstractPartialRollbackFilterTest {
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
     }
 
+    // UNSUPPORTED rows with the undo flag, see debezium/dbz#3359
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testRollbackUnsupportedRowUndoesUpdateOfSameRow() throws Exception {
+        // CREATE TABLE DBZ_RB_VC (ID NUMBER(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000));
+        // The row is longer than a block. LogMiner returns UNSUPPORTED with the undo flag when the undone UPDATE
+        // changes only columns of the second row piece.
+        // UPDATE DBZ_RB_VC SET A = 'keep' WHERE ID = 1;
+        // SAVEPOINT s1;
+        // UPDATE DBZ_RB_VC SET B = 'X', C = 'Y' WHERE ID = 22;
+        // ROLLBACK TO SAVEPOINT s1;
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", RS_1),
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_2),
+                event(EventType.UNSUPPORTED, 1, "AABVajAAGAAB7IDAAB", RS_3), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", RS_1), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testRollbackUnsupportedRowOnlyUndoneChange() throws Exception {
+        // SAVEPOINT s1;
+        // UPDATE DBZ_RB_VC SET B = 'X', C = 'Y' WHERE ID = 22;
+        // ROLLBACK TO SAVEPOINT s1;
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_1),
+                event(EventType.UNSUPPORTED, 1, "AABVajAAGAAB7IDAAB", RS_2), };
+        assertThat(cache(events)).isEmpty();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testRollbackUnsupportedRowMatchedByRsIdNotByPosition() throws Exception {
+        // LogMiner may return the UNSUPPORTED row after later changes of the transaction, so it is matched by its rs id.
+        // UPDATE DBZ_RB_VC SET B = 'before' WHERE ID = 22;
+        // UPDATE DBZ_RB_VC SET B = 'undone' WHERE ID = 22; -- undone by the UNSUPPORTED row with rs id 3
+        // UPDATE DBZ_RB_VC SET B = 'after' WHERE ID = 22; -- later than the undo row
+        // UPDATE DBZ_RB_VC SET A = 'other' WHERE ID = 5; -- unrelated, returned before the UNSUPPORTED row
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_1),
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_2),
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_4),
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAC", RS_5),
+                event(EventType.UNSUPPORTED, 1, "AABVajAAGAAB7IDAAB", RS_3), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_1),
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_4),
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAC", RS_5), };
+        assertThat(cache(events)).isEqualTo(expected);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testRollbackUnsupportedRowsUndoNewestUpdatesOfSameRowFirst() throws Exception {
+        // UPDATE DBZ_RB_VC SET A = 'keep' WHERE ID = 22;
+        // SAVEPOINT s1;
+        // UPDATE DBZ_RB_VC SET B = 'undone-1' WHERE ID = 22;
+        // UPDATE DBZ_RB_VC SET C = 'undone-2' WHERE ID = 22;
+        // ROLLBACK TO SAVEPOINT s1;
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_1),
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_2),
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_3),
+                event(EventType.UNSUPPORTED, 1, "AABVajAAGAAB7IDAAB", RS_4),
+                event(EventType.UNSUPPORTED, 1, "AABVajAAGAAB7IDAAB", RS_5), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_1), };
+        assertThat(cache(events)).isEqualTo(expected);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testRollbackUnsupportedRowOnIndexOrganizedTable() throws Exception {
+        // CREATE TABLE DBZ_RB_IOT (ID NUMBER(9,0) PRIMARY KEY, A VARCHAR2(100), B VARCHAR2(4000), C VARCHAR2(4000))
+        // ORGANIZATION INDEX INCLUDING A OVERFLOW;
+        // The row id of the UNSUPPORTED row carries the data object of the overflow segment, not the one of the table.
+        // UPDATE DBZ_RB_IOT SET A = 'keep' WHERE ID = 1;
+        // SAVEPOINT s1;
+        // UPDATE DBZ_RB_IOT SET B = 'X', C = 'Y' WHERE ID = 1;
+        // ROLLBACK TO SAVEPOINT s1;
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVamAAAAAAAAAAAA", RS_1, OTHER_TABLE),
+                event(EventType.UPDATE, 0, "AABVamAAAAAAAAAAAA", RS_2, OTHER_TABLE),
+                event(EventType.UNSUPPORTED, 1, "AABVanAAAAAAAAAAAA", RS_3, OTHER_TABLE), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVamAAAAAAAAAAAA", RS_1, OTHER_TABLE), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testRollbackUnsupportedRowWithoutChangeKeepsEvents() throws Exception {
+        // The UNSUPPORTED row has no UPDATE of its row below its rs id, so nothing is left out.
+        LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", RS_1),
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_3),
+                event(EventType.UNSUPPORTED, 1, "AABVajAAGAAB7IDAAB", RS_2), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", RS_1),
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_3), };
+        assertThat(cache(events)).isEqualTo(expected);
+        assertThat(logInterceptor.containsWarnMessage("no change found for the unsupported undo row")).isTrue();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedRowWithoutUndoFlagIsIgnored() throws Exception {
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_1),
+                event(EventType.UNSUPPORTED, 0, "AABVajAAGAAB7IDAAB", RS_2), };
+        assertThat(cache(events)).isEqualTo(events);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testRollbackUnsupportedRowUndoesLobEventsOfSameStatement() throws Exception {
+        // CREATE TABLE DBZ_RB_LOB (ID NUMBER(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000), L CLOB);
+        // UPDATE DBZ_RB_LOB SET A = 'keep' WHERE ID = 1;
+        // SAVEPOINT s1;
+        // UPDATE DBZ_RB_LOB SET C = 'Y', L = RPAD('x', 8000, 'x') WHERE ID = 22;
+        // ROLLBACK TO SAVEPOINT s1;
+        LogMinerEvent[] events = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", RS_1),
+                event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", RS_2),
+                event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", RS_2),
+                event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", RS_3),
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", RS_2),
+                event(EventType.UNSUPPORTED, 1, "AABVajAAGAAB7IDAAB", RS_4), };
+        LogMinerEvent[] expected = new LogMinerEvent[]{
+                event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", RS_1), };
+        assertThat(cache(events)).isEqualTo(expected);
+    }
+
+    private static final String RS_1 = " 0x000100.00000010.0010 ";
+    private static final String RS_2 = " 0x000100.00000020.0010 ";
+    private static final String RS_3 = " 0x000100.00000030.0010 ";
+    private static final String RS_4 = " 0x000100.00000040.0010 ";
+    private static final String RS_5 = " 0x000100.00000050.0010 ";
+
     private LogMinerEvent event(EventType eventType, int rollback, String rowId, String rsId) {
         return event(eventType, rollback, rowId, rsId, TABLE);
     }

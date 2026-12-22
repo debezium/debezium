@@ -135,10 +135,11 @@ public final class PartialRollbackFilter implements IntPredicate {
                 position -> cache.getTransactionEvent(transaction, position));
         filter.skipAbandonedAttempts();
         filter.skipInternalEventsNotRead(lobEnabled);
+        filter.skipChangesUndoneByUnsupportedRows();
 
         for (int id = 0; id < format.count(); id++) {
             // An INTERNAL row with the undo flag is bookkeeping, not an undo of a stored change
-            if (format.isRollback(id) && !isInternal(format.eventType(id))) {
+            if (format.isRollback(id) && !isInternal(format.eventType(id)) && format.eventType(id) != EventType.UNSUPPORTED) {
                 filter.skipRolledBackRange(id);
             }
             else if (filter.isIndexOrganizedUndo(id)) {
@@ -150,6 +151,58 @@ public final class PartialRollbackFilter implements IntPredicate {
         filter.runs.release();
         filter.multiRowInsertRows.release();
         return filter;
+    }
+
+    /**
+     * Resolves the {@code UNSUPPORTED} rows with the undo flag. Such a row has the row id of the change it undoes, and
+     * LogMiner may return it after later rows of the transaction, so the change is found by redo position rather than by
+     * the order in the buffer: the live {@code UPDATE} of the same row with the highest rs id below the one of the undo row.
+     * The undo row of an index-organized table carries only the data object of the overflow segment, so there every live
+     * change of the same table is a candidate. The LOB events of the same statement, stored directly before that
+     * {@code UPDATE} without a row id, are left out too.
+     */
+    private void skipChangesUndoneByUnsupportedRows() {
+        for (int id = 0; id < tx.count(); id++) {
+            if (tx.eventType(id) != EventType.UNSUPPORTED || !tx.isRollback(id)) {
+                continue;
+            }
+            skipped.set(id);
+            final String undoRsId = tx.hasRsId(id) ? tx.rsId(id).trim() : null;
+            int found = NONE;
+            final boolean indexOrganized = tx.hasEmptyRowLocation(id) && tx.tableId(id) != null;
+            for (int entry = tx.count() - 1; entry >= 0; entry--) {
+                if (skipped.get(entry) || tx.isRollback(entry) || tx.eventType(entry) != EventType.UPDATE || !tx.hasRsId(entry)) {
+                    continue;
+                }
+                // The undo row of an index-organized table carries the data object of its overflow segment, not of the table,
+                // so the change is matched by the table
+                final boolean sameRow = indexOrganized ? isIndexOrganizedChange(entry) && tx.sameTable(entry, id)
+                        : !tx.hasEmptyRowLocation(entry) && tx.sameRowId(entry, id);
+                if (!sameRow) {
+                    continue;
+                }
+                final String rsId = tx.rsId(entry).trim();
+                if (undoRsId != null && rsId.compareTo(undoRsId) >= 0) {
+                    continue;
+                }
+                if (found == NONE || rsId.compareTo(tx.rsId(found).trim()) > 0) {
+                    found = entry;
+                }
+            }
+            if (found == NONE) {
+                LOGGER.warn("Transaction '{}': no change found for the unsupported undo row of table '{}' with row id '{}' at SCN '{}'. "
+                        + "Manual investigation is required.", transactionId, tx.tableId(id), tx.rowIdAsString(id), tx.scn(id));
+                continue;
+            }
+            skipped.set(found);
+            for (int entry = found - 1; entry >= 0 && !tx.isRollback(entry) && tx.hasEmptyRowId(entry) && tx.sameTable(entry, found); entry--) {
+                final EventType type = tx.eventType(entry);
+                if (type != EventType.SELECT_LOB_LOCATOR && type != EventType.LOB_WRITE && type != EventType.LOB_ERASE && type != EventType.UPDATE) {
+                    break;
+                }
+                skipped.set(entry);
+            }
+        }
     }
 
     @Override
