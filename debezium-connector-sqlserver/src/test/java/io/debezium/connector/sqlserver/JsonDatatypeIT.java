@@ -24,6 +24,7 @@ import io.debezium.doc.FixFor;
 import io.debezium.embedded.async.AbstractAsyncEngineConnectorTest;
 import io.debezium.junit.EqualityCheck;
 import io.debezium.junit.SkipWhenDatabaseVersion;
+import io.debezium.relational.RelationalDatabaseConnectorConfig;
 import io.debezium.util.Testing;
 
 /**
@@ -103,6 +104,30 @@ public class JsonDatatypeIT extends AbstractAsyncEngineConnectorTest {
         final var streamingAfter = after(consumeJsonTable(1).get(0));
         assertThat(streamingAfter.schema().field("doc").schema().name()).isEqualTo("io.debezium.data.Json");
         assertThat(streamingAfter.getString("doc")).isEqualTo("{\"stage\":\"stream\"}");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3320")
+    void shouldEmitPlaceholderInBeforeForJsonColumnUntouchedByUpdate() throws Exception {
+        connection.execute(
+                "CREATE TABLE json_table (id INT PRIMARY KEY, status VARCHAR(20), doc JSON NULL, required_doc JSON NOT NULL)",
+                "INSERT INTO json_table (id, status, doc, required_doc) VALUES (1, 'new', '{\"a\":1}', '{\"b\":1}')");
+        TestHelper.enableTableCdc(connection, TABLE);
+
+        start(SqlServerConnector.class, config());
+        assertConnectorIsRunning();
+        consumeJsonTable(1);
+        TestHelper.waitForStreamingStarted();
+
+        connection.execute("UPDATE json_table SET status = 'paid' WHERE id = 1");
+        final var update = consumeJsonTable(1).get(0);
+
+        // SQL Server records a null before image for a JSON column the update did not touch, even if it is NOT NULL
+        final var before = ((Struct) update.value()).getStruct(Envelope.FieldName.BEFORE);
+        assertThat(before.getString("doc")).isEqualTo(RelationalDatabaseConnectorConfig.DEFAULT_UNAVAILABLE_VALUE_PLACEHOLDER);
+        assertThat(before.getString("required_doc")).isEqualTo(RelationalDatabaseConnectorConfig.DEFAULT_UNAVAILABLE_VALUE_PLACEHOLDER);
+        assertThat(after(update).getString("doc")).isEqualTo("{\"a\":1}");
+        assertThat(after(update).getString("required_doc")).isEqualTo("{\"b\":1}");
     }
 
     private Configuration config() {

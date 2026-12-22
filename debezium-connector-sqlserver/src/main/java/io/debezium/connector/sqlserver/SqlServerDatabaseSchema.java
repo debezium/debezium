@@ -112,7 +112,7 @@ public class SqlServerDatabaseSchema extends HistorizedRelationalDatabaseSchema 
 
     /**
      * Returns whether the provided column is a max-type column ({@code varchar(max)},
-     * {@code nvarchar(max)}, or {@code varbinary(max)}) whose NULL value in the CDC
+     * {@code nvarchar(max)}, {@code varbinary(max)}, or {@code json}) whose NULL value in the CDC
      * capture table should be replaced by the {@code unavailable.value.placeholder}
      * when the column was not changed during an UPDATE.
      *
@@ -128,6 +128,7 @@ public class SqlServerDatabaseSchema extends HistorizedRelationalDatabaseSchema 
             case Types.LONGVARCHAR:
             case Types.LONGNVARCHAR:
             case Types.LONGVARBINARY:
+            case microsoft.sql.Types.JSON:
                 return true;
             case Types.VARCHAR:
             case Types.VARBINARY:
@@ -144,7 +145,7 @@ public class SqlServerDatabaseSchema extends HistorizedRelationalDatabaseSchema 
 
     /**
      * Returns whether the provided JDBC type represents a max-type column
-     * ({@code varchar(max)}, {@code nvarchar(max)}, or {@code varbinary(max)}).
+     * ({@code varchar(max)}, {@code nvarchar(max)}, {@code varbinary(max)}, or {@code json}).
      *
      * @param jdbcType the JDBC type code
      * @return {@code true} if the JDBC type is a max-type
