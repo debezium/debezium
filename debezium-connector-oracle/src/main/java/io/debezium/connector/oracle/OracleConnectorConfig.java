@@ -676,6 +676,21 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withDefault(false)
             .withValidation(OracleConnectorConfig::validateLogMiningIncludeRedoSql);
 
+    public static final Field LOG_MINING_DROPPED_TABLE_RECOVERY = Field.create("log.mining.dropped.table.recovery")
+            .withDisplayName("Recover changes of tables dropped before their redo is mined")
+            .withType(Type.BOOLEAN)
+            .withWidth(Width.SHORT)
+            .withImportance(Importance.LOW)
+            .withDescription("When enabled, changes of a table that was dropped (to the recycle bin, or purged) before the connector mined "
+                    + "its redo are resolved instead of lost or failing the connector. LogMiner reports such changes with the object-id based "
+                    + "name 'OBJ# <id>' or the recycle bin name 'BIN$...', and a dictionary mismatch status. The connector fetches those rows and "
+                    + "resolves the table by the object id that it registered from the snapshot or from the CREATE TABLE statement it read from the "
+                    + "redo. A table that is not captured is skipped with a warning. A change that cannot be attributed to a table, and the "
+                    + "content of a LOB column that LogMiner cannot read, are handled according to 'event.processing.failure.handling.mode' "
+                    + "(the connector stops by default), they are never skipped silently. Applies to the 'online_catalog' and "
+                    + "'redo_log_catalog' strategies, the other strategies always fetch such rows. Defaults to false.")
+            .withDefault(false);
+
     public static final Field LOG_MINING_INCLUDE_INTERNAL_EVENTS = Field.createInternal("log.mining.include.internal.events")
             .withDisplayName("Specifies whether the connector mines INTERNAL events")
             .withType(Type.BOOLEAN)
@@ -942,7 +957,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                     LOG_MINING_LOG_QUERY_MAX_RETRIES, LOG_MINING_LOG_BACKOFF_INITIAL_DELAY_MS,
                     LOG_MINING_LOG_BACKOFF_MAX_DELAY_MS, LOG_MINING_SESSION_MAX_MS, LOG_MINING_WINDOW_MAX_MS, LOG_MINING_TRANSACTION_SNAPSHOT_BOUNDARY_MODE,
                     LOG_MINING_READ_ONLY, LOG_MINING_FLUSH_TABLE_NAME, LOG_MINING_QUERY_FILTER_MODE, LOG_MINING_RESTART_CONNECTION, LOG_MINING_MAX_SCN_DEVIATION_MS,
-                    LOG_MINING_SCHEMA_CHANGES_USERNAME_EXCLUDE_LIST, LOG_MINING_INCLUDE_REDO_SQL, LOG_MINING_INCLUDE_INTERNAL_EVENTS,
+                    LOG_MINING_SCHEMA_CHANGES_USERNAME_EXCLUDE_LIST, LOG_MINING_INCLUDE_REDO_SQL, LOG_MINING_DROPPED_TABLE_RECOVERY, LOG_MINING_INCLUDE_INTERNAL_EVENTS,
                     LOG_MINING_INCLUDE_INTERNAL_EVENTS_REMOVED, OLR_SOURCE, OLR_HOST, OLR_PORT,
                     LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG, LOG_MINING_BUFFER_EHCACHE_TRANSACTIONS_CONFIG, LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG,
                     LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG, LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG,
@@ -1023,6 +1038,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     private final String logMiningInifispanGlobalConfiguration;
     private final Set<String> logMiningSchemaChangesUsernameExcludes;
     private final Boolean logMiningIncludeRedoSql;
+    private final boolean logMiningDroppedTableRecovery;
     private final boolean logMiningIncludeInternalEvents;
     private final Configuration logMiningEhCacheConfiguration;
     private final boolean logMiningUseSqlRelaxedQuoteDetection;
@@ -1112,6 +1128,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
         this.logMiningInifispanGlobalConfiguration = config.getString(LOG_MINING_BUFFER_INFINISPAN_CACHE_GLOBAL);
         this.logMiningSchemaChangesUsernameExcludes = Strings.setOf(config.getString(LOG_MINING_SCHEMA_CHANGES_USERNAME_EXCLUDE_LIST), String::new);
         this.logMiningIncludeRedoSql = config.getBoolean(LOG_MINING_INCLUDE_REDO_SQL);
+        this.logMiningDroppedTableRecovery = config.getBoolean(LOG_MINING_DROPPED_TABLE_RECOVERY);
         this.logMiningIncludeInternalEvents = config.getBoolean(LOG_MINING_INCLUDE_INTERNAL_EVENTS);
         this.logMiningUseSqlRelaxedQuoteDetection = config.getBoolean(LOG_MINING_SQL_RELAXED_QUOTE_DETECTION);
         this.logMiningClientIdIncludes = Strings.setOfTrimmed(config.getString(LOG_MINING_CLIENTID_INCLUDE_LIST), String::new);
@@ -2235,6 +2252,13 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
      */
     public Set<String> getLogMiningSchemaChangesUsernameExcludes() {
         return logMiningSchemaChangesUsernameExcludes;
+    }
+
+    /**
+     * @return whether changes of tables dropped before their redo is mined are recovered by object id
+     */
+    public boolean isLogMiningDroppedTableRecovery() {
+        return logMiningDroppedTableRecovery;
     }
 
     /**

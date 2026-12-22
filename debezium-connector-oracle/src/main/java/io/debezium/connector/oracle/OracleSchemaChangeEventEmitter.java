@@ -218,7 +218,10 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
 
     void applyTableObjectAttributes(TableId tableId) {
         if (connectorConfig.getAdapter() instanceof AbstractLogMinerStreamingAdapter) {
-            if (OracleConnectorConfig.LogMiningStrategy.HYBRID.equals(connectorConfig.getLogMiningStrategy())) {
+            // The object ids resolve the changes of a table that was dropped, which the hybrid strategy does by
+            // default, and any strategy does with the dropped table recovery.
+            if (OracleConnectorConfig.LogMiningStrategy.HYBRID.equals(connectorConfig.getLogMiningStrategy())
+                    || connectorConfig.isLogMiningDroppedTableRecovery()) {
                 // todo: centralize this with other attribute set locations
                 final Table table = schema.tableFor(tableId);
                 if (table != null) {

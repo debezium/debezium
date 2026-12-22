@@ -35,6 +35,7 @@ public abstract class AbstractLogMinerQueryBuilder implements LogMinerQueryBuild
     private static final String UNKNOWN_USERNAME = "UNKNOWN";
     private static final String UNKNOWN_SCHEMA_NAME = "UNKNOWN";
     private static final String UNKNOWN_TABLE_NAME_PREFIX = "OBJ#";
+    private static final String RECYCLE_BIN_TABLE_NAME_PREFIX = "BIN$";
 
     public static final Integer IN_CLAUSE_MAX_ELEMENTS = 1000;
 
@@ -225,8 +226,13 @@ public abstract class AbstractLogMinerQueryBuilder implements LogMinerQueryBuild
             // Makes sure we get rows that have no TABLE_NAME or that have had an issue resolving the
             // table's object identifier due to a recent schema change causing a dictionary mismatch.
             predicate.append("(TABLE_NAME IS NULL OR ");
-            if (connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible()) {
+            // With the dropped table recovery, changes of a table dropped before its redo was mined (purged:
+            // OBJ#<id>, recycle bin: BIN$...) must reach the connector, which resolves them by object id.
+            if (connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible() || connectorConfig.isLogMiningDroppedTableRecovery()) {
                 predicate.append("TABLE_NAME LIKE '").append(UNKNOWN_TABLE_NAME_PREFIX).append("%' OR ");
+            }
+            if (connectorConfig.isLogMiningDroppedTableRecovery()) {
+                predicate.append("TABLE_NAME LIKE '").append(RECYCLE_BIN_TABLE_NAME_PREFIX).append("%' OR ");
             }
 
             if (includeTableList.isEmpty()) {
@@ -262,8 +268,13 @@ public abstract class AbstractLogMinerQueryBuilder implements LogMinerQueryBuild
             // Makes sure we get rows that have no TABLE_NAME or that have had an issue resolving the
             // table's object identifier due to a recent schema change causing a dictionary mismatch.
             predicate.append("(TABLE_NAME IS NULL OR ");
-            if (connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible()) {
+            // With the dropped table recovery, changes of a table dropped before its redo was mined (purged:
+            // OBJ#<id>, recycle bin: BIN$...) must reach the connector, which resolves them by object id.
+            if (connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible() || connectorConfig.isLogMiningDroppedTableRecovery()) {
                 predicate.append("TABLE_NAME LIKE '").append(UNKNOWN_TABLE_NAME_PREFIX).append("%' OR ");
+            }
+            if (connectorConfig.isLogMiningDroppedTableRecovery()) {
+                predicate.append("TABLE_NAME LIKE '").append(RECYCLE_BIN_TABLE_NAME_PREFIX).append("%' OR ");
             }
 
             if (includeTableList.isEmpty()) {

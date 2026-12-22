@@ -195,6 +195,51 @@ public class LogMinerQueryBuilderTest {
     }
 
     @Test
+    public void testDroppedTableRecoveryMinesObjectIdAndRecycleBinNames() {
+        final String tables = "DEBEZIUM\\.T1,DEBEZIUM\\.T2";
+        final String objClause = "TABLE_NAME LIKE 'OBJ#%'";
+        final String binClause = "TABLE_NAME LIKE 'BIN$%'";
+
+        for (LogMiningQueryFilterMode mode : List.of(LogMiningQueryFilterMode.IN, LogMiningQueryFilterMode.REGEX)) {
+            for (LogMiningStrategy strategy : List.of(LogMiningStrategy.ONLINE_CATALOG, LogMiningStrategy.CATALOG_IN_REDO,
+                    LogMiningStrategy.DICTIONARY_FROM_FILE, LogMiningStrategy.HYBRID)) {
+                // The option is off by default: the query is unchanged, the recycle bin is never mined.
+                final OracleConnectorConfig off = getBuilderForStrategy(mode, strategy)
+                        .with(STORE_ONLY_CAPTURED_TABLES_DDL, "true")
+                        .with(TABLE_INCLUDE_LIST, tables)
+                        .build();
+                assertThat(off.isLogMiningDroppedTableRecovery()).isFalse();
+                final String offQuery = new BufferedLogMinerQueryBuilder(off).getQuery();
+                assertThat(offQuery).doesNotContain(binClause);
+                if (strategy.isDictionaryMismatchPossible()) {
+                    assertThat(offQuery).contains(objClause);
+                }
+                else {
+                    assertThat(offQuery).doesNotContain(objClause);
+                }
+                assertQuery(off);
+
+                // Enabled: rows of dropped tables reach the connector with every strategy.
+                final OracleConnectorConfig on = getBuilderForStrategy(mode, strategy)
+                        .with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, "true")
+                        .with(STORE_ONLY_CAPTURED_TABLES_DDL, "true")
+                        .with(TABLE_INCLUDE_LIST, tables)
+                        .build();
+                assertThat(on.isLogMiningDroppedTableRecovery()).isTrue();
+                final String onQuery = new BufferedLogMinerQueryBuilder(on).getQuery();
+                assertThat(onQuery).contains(objClause).contains(binClause);
+                assertThat(onQuery).contains("(TABLE_NAME IS NULL OR " + objClause + " OR " + binClause + " OR ");
+                assertQuery(on);
+
+                // The CREATE and DROP of every table are read too, to learn the object ids of the tables not captured.
+                final String ddl = "OPERATION_CODE = 5 AND INFO NOT LIKE 'INTERNAL DDL%'";
+                assertThat(offQuery.split(java.util.regex.Pattern.quote(ddl), -1)).hasSize(2);
+                assertThat(onQuery.split(java.util.regex.Pattern.quote(ddl), -1)).hasSize(3);
+            }
+        }
+    }
+
+    @Test
     @FixFor("debezium/dbz#2991")
     public void testInModeSchemaAndTableInClausesAreCorrelatedSubqueries() {
         final OracleConnectorConfig config = getBuilderForMode(LogMiningQueryFilterMode.IN)
@@ -375,6 +420,11 @@ public class LogMinerQueryBuilderTest {
         query += getPdbPredicate(config);
         query += " AND ";
 
+        // The dropped table recovery reads the DDL of every table, to learn the object ids of tables not captured
+        final boolean readAllDdl = config.isLogMiningDroppedTableRecovery() && config.storeOnlyCapturedTables();
+        if (readAllDdl) {
+            query += "(";
+        }
         if (!config.storeOnlyCapturedTables()) {
             query += "((";
         }
@@ -396,6 +446,9 @@ public class LogMinerQueryBuilderTest {
 
         if (!config.storeOnlyCapturedTables()) {
             query += ")" + operationDdlPredicate + ")";
+        }
+        if (readAllDdl) {
+            query += operationDdlPredicate + getSchemaNamesPredicate(config) + ")";
         }
 
         return query;
@@ -513,8 +566,11 @@ public class LogMinerQueryBuilderTest {
             final String signalDataClause = getSignalDataCollectionTableClause(config);
 
             String result = " AND (TABLE_NAME IS NULL OR ";
-            if (config.getLogMiningStrategy().isDictionaryMismatchPossible()) {
+            if (config.getLogMiningStrategy().isDictionaryMismatchPossible() || config.isLogMiningDroppedTableRecovery()) {
                 result += "TABLE_NAME LIKE 'OBJ#%' OR ";
+            }
+            if (config.isLogMiningDroppedTableRecovery()) {
+                result += "TABLE_NAME LIKE 'BIN$%' OR ";
             }
 
             if (Strings.isNullOrEmpty(includeList)) {
@@ -535,8 +591,11 @@ public class LogMinerQueryBuilderTest {
             final String signalDataClause = getSignalDataCollectionTableClause(config);
 
             String result = " AND (TABLE_NAME IS NULL OR ";
-            if (config.getLogMiningStrategy().isDictionaryMismatchPossible()) {
+            if (config.getLogMiningStrategy().isDictionaryMismatchPossible() || config.isLogMiningDroppedTableRecovery()) {
                 result += "TABLE_NAME LIKE 'OBJ#%' OR ";
+            }
+            if (config.isLogMiningDroppedTableRecovery()) {
+                result += "TABLE_NAME LIKE 'BIN$%' OR ";
             }
 
             if (Strings.isNullOrEmpty(includeList)) {

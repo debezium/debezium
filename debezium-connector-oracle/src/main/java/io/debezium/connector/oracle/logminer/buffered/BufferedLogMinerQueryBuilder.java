@@ -43,6 +43,12 @@ public class BufferedLogMinerQueryBuilder extends AbstractLogMinerQueryBuilder {
         }
 
         query.append(" AND ");
+        // With the dropped table recovery, the CREATE and DROP of every table is read to learn the object ids of the
+        // tables that are not captured, see AbstractLogMinerStreamingChangeEventSource#isObjectIdOfExcludedTable.
+        final boolean readAllDdl = connectorConfig.isLogMiningDroppedTableRecovery() && connectorConfig.storeOnlyCapturedTables();
+        if (readAllDdl) {
+            query.append("(");
+        }
         if (!connectorConfig.storeOnlyCapturedTables()) {
             query.append("((");
         }
@@ -77,6 +83,14 @@ public class BufferedLogMinerQueryBuilder extends AbstractLogMinerQueryBuilder {
 
         if (!connectorConfig.storeOnlyCapturedTables()) {
             query.append(")").append(getDdlPredicate()).append(")");
+        }
+
+        if (readAllDdl) {
+            query.append(getDdlPredicate());
+            if (!schemasPredicate.isEmpty()) {
+                query.append(" AND ").append(schemasPredicate);
+            }
+            query.append(")");
         }
 
         return query.toString();
