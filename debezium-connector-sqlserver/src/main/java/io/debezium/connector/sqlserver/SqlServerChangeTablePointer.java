@@ -156,7 +156,7 @@ public class SqlServerChangeTablePointer extends ChangeTableResultSet<SqlServerC
      * accordingly.
      *
      * <p>For UPDATE operations, max-type columns ({@code varchar(max)}, {@code nvarchar(max)},
-     * {@code varbinary(max)}) that were not modified are stored as NULL in the before image
+     * {@code varbinary(max)}, {@code json}) that were not modified are stored as NULL in the before image
      * ({@code __$operation = 3}) of the CDC capture table. This method uses the
      * {@code __$update_mask} bitmask to detect such columns and replaces their NULL values with
      * {@link SqlServerValueConverters#UNAVAILABLE_VALUE} so that they are emitted using the
