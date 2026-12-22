@@ -414,14 +414,15 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     }
 
     /**
-     * Stores an {@code UNSUPPORTED} row that has the undo flag. LogMiner returns such a row instead of an {@code UPDATE}
-     * undo row when a rollback to a savepoint reverts a change to a row piece that is not the head piece of a chained
-     * row; {@link PartialRollbackFilter} resolves the change it undoes when the transaction commits.
+     * Stores an {@code UNSUPPORTED} row of a table whose columns all have a data type that {@link UnsupportedRowTables} lists.
+     * LogMiner returns such a row with the undo flag instead of an {@code UPDATE} undo row when a rollback to a savepoint
+     * reverts a change to a row piece that is not the head piece of a chained row; {@link PartialRollbackFilter} resolves
+     * the change it undoes when the transaction commits. Rows of other tables only log the warning.
      */
     @Override
     protected void handleUnsupportedEvent(LogMinerEventRow event) {
         super.handleUnsupportedEvent(event);
-        if (event.isRollbackFlag() && event.getTableId() != null && event.getRowId() != null
+        if (event.getTableId() != null && event.getRowId() != null && UnsupportedRowTables.isStored(getSchema().tableFor(event.getTableId()))
                 && getTransactionCache().containsTransaction(event.getTransactionId())) {
             try {
                 enqueueEvent(event, new LogMinerRedoEvent(event));
@@ -677,7 +678,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                             if (!getContext().isRunning()) {
                                 return false;
                             }
-                            if (PartialRollbackFilter.isInternal(event.getEventType()) || event.isRollbackFlag()) {
+                            if (PartialRollbackFilter.isInternal(event.getEventType()) || event.getEventType() == EventType.UNSUPPORTED || event.isRollbackFlag()) {
                                 // The filter only runs for a transaction with an undo, so these can reach here
                                 return true;
                             }
