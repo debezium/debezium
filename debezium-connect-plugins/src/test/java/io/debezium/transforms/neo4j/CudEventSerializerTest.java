@@ -12,6 +12,9 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.kafka.connect.data.Schema;
+import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -21,6 +24,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.debezium.data.VariableScaleDecimal;
+import io.debezium.doc.FixFor;
 import io.debezium.transforms.neo4j.CudEvent.Operation;
 
 class CudEventSerializerTest {
@@ -226,6 +230,24 @@ class CudEventSerializerTest {
             final var struct = VariableScaleDecimal.fromLogical(VariableScaleDecimal.schema(), new BigDecimal("123.456"));
 
             assertThat(serializer.toValue(struct)).isEqualTo("123.456");
+        }
+
+        @Test
+        @FixFor("debezium/dbz#3340")
+        @DisplayName("Leaves a null nested field with a default out of the Struct JSON")
+        void nullStructFieldWithDefaultOmitted() throws Exception {
+            final var schema = SchemaBuilder.struct()
+                    .field("street", Schema.STRING_SCHEMA)
+                    .field("city", SchemaBuilder.string().optional().defaultValue("unknown").build())
+                    .build();
+            final var struct = new Struct(schema);
+            struct.put("street", "Main St");
+            struct.put("city", null);
+
+            final var json = parseJson((String) serializer.toValue(struct));
+
+            assertThat(json).containsEntry("street", "Main St");
+            assertThat(json).doesNotContainKey("city");
         }
     }
 
