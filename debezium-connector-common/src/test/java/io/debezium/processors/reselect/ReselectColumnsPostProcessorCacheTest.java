@@ -34,6 +34,7 @@ import io.debezium.bean.spi.BeanRegistry;
 import io.debezium.config.Configuration;
 import io.debezium.connector.AbstractSourceInfo;
 import io.debezium.data.Envelope;
+import io.debezium.doc.FixFor;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.jdbc.JdbcConnection.ResultSetConsumer;
 import io.debezium.processors.reselect.cache.ReselectColumnCache;
@@ -123,7 +124,7 @@ public class ReselectColumnsPostProcessorCacheTest {
                 .thenReturn(relationalSchema);
         when(serviceRegistry.tryGetService(CustomConverterRegistry.class)).thenReturn(customConverterRegistry);
 
-        valueSchema = buildValueSchema();
+        valueSchema = buildValueSchema(Schema.OPTIONAL_STRING_SCHEMA);
     }
 
     @Test
@@ -213,6 +214,43 @@ public class ReselectColumnsPostProcessorCacheTest {
         processor.apply(buildKey(), second);
 
         assertThat(second.getStruct(Envelope.FieldName.AFTER).get("data")).isNull();
+        verify(jdbcConnection, never()).reselectColumns(eq(table), eq(List.of("data")), anyList(), anyList(), any(Struct.class), any(ResultSetConsumer.class));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3366")
+    public void nullColumnWithDefaultIsReselected() throws Exception {
+        valueSchema = buildValueSchema(SchemaBuilder.string().optional().defaultValue("dflt").build());
+        final ReselectColumnsPostProcessor processor = newProcessor(true, 1000, 60_000, true);
+
+        final Struct event = new Struct(valueSchema)
+                .put(Envelope.FieldName.AFTER, afterStruct(1, null, "real-name"))
+                .put(Envelope.FieldName.SOURCE, sourceStruct())
+                .put(Envelope.FieldName.OPERATION, Envelope.Operation.UPDATE.code());
+        processor.apply(buildKey(), event);
+
+        assertThat(event.getStruct(Envelope.FieldName.AFTER).get("data")).isEqualTo("db-data");
+        verify(jdbcConnection).reselectColumns(eq(table), eq(List.of("data")), anyList(), anyList(), any(Struct.class), any(ResultSetConsumer.class));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3366")
+    public void modifiedNullColumnWithDefaultIsCachedAsNull() throws Exception {
+        valueSchema = buildValueSchema(SchemaBuilder.string().optional().defaultValue("dflt").build());
+        final ReselectColumnsPostProcessor processor = newProcessor(true, 1000, 60_000);
+
+        // Event 1: 'data' arrives with a real null value -> cached as null, not as the schema default.
+        final Struct modify = new Struct(valueSchema)
+                .put(Envelope.FieldName.AFTER, afterStruct(1, null, "real-name"))
+                .put(Envelope.FieldName.SOURCE, sourceStruct())
+                .put(Envelope.FieldName.OPERATION, Envelope.Operation.UPDATE.code());
+        processor.apply(buildKey(), modify);
+
+        // Event 2: 'data' placeholder -> the cached null is served without a query.
+        final Struct second = placeholderEvent(true, false);
+        processor.apply(buildKey(), second);
+
+        assertThat(second.getStruct(Envelope.FieldName.AFTER).getWithoutDefault("data")).isNull();
         verify(jdbcConnection, never()).reselectColumns(eq(table), eq(List.of("data")), anyList(), anyList(), any(Struct.class), any(ResultSetConsumer.class));
     }
 
@@ -335,9 +373,13 @@ public class ReselectColumnsPostProcessorCacheTest {
     }
 
     private ReselectColumnsPostProcessor newProcessor(boolean cacheEnabled, int maxSize, long ttlMs) {
+        return newProcessor(cacheEnabled, maxSize, ttlMs, false);
+    }
+
+    private ReselectColumnsPostProcessor newProcessor(boolean cacheEnabled, int maxSize, long ttlMs, boolean reselectNullValues) {
         final ReselectColumnsPostProcessor processor = new ReselectColumnsPostProcessor();
         final Map<String, Object> props = new HashMap<>();
-        props.put("reselect.null.values", "false");
+        props.put("reselect.null.values", String.valueOf(reselectNullValues));
         props.put("reselect.unavailable.values", "true");
         props.put("reselect.cache.enabled", String.valueOf(cacheEnabled));
         props.put("reselect.cache.max.size", String.valueOf(maxSize));
@@ -348,10 +390,10 @@ public class ReselectColumnsPostProcessorCacheTest {
         return processor;
     }
 
-    private Schema buildValueSchema() {
+    private Schema buildValueSchema(Schema dataSchema) {
         final Schema afterSchema = SchemaBuilder.struct().name("after")
                 .field("id", Schema.INT32_SCHEMA)
-                .field("data", Schema.OPTIONAL_STRING_SCHEMA)
+                .field("data", dataSchema)
                 .field("name", Schema.OPTIONAL_STRING_SCHEMA)
                 .build();
         final Schema sourceSchema = SchemaBuilder.struct().name("source")
