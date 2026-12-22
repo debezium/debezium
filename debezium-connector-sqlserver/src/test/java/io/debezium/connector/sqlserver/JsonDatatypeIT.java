@@ -53,7 +53,7 @@ public class JsonDatatypeIT extends AbstractAsyncEngineConnectorTest {
     }
 
     @Test
-    @FixFor("dbz#3320")
+    @FixFor("debezium/dbz#3320")
     void shouldEmitJsonColumnInSnapshotAndStreaming() throws Exception {
         connection.execute(
                 "CREATE TABLE json_table (id INT PRIMARY KEY, doc JSON NULL)",
@@ -76,7 +76,7 @@ public class JsonDatatypeIT extends AbstractAsyncEngineConnectorTest {
     }
 
     @Test
-    @FixFor("dbz#3320")
+    @FixFor("debezium/dbz#3320")
     void shouldEmitJsonColumnAfterRestartFromHistoryRecordedBeforeJsonSupport() throws Exception {
         connection.execute(
                 "CREATE TABLE json_table (id INT PRIMARY KEY, doc JSON NULL)",
