@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import org.apache.kafka.connect.errors.RetriableException;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -102,6 +103,20 @@ public class SqlServerConnectorTask extends BaseSourceTask<SqlServerPartition, S
         dataConnection = connectionFactory.mainConnection();
         metadataConnection = new SqlServerConnection(connectorConfig, valueConverters,
                 connectorConfig.getSkippedOperations(), connectorConfig.useSingleDatabase());
+
+        // The mode of a table's columns depends on the collation of its database. This must be known before the schema is
+        // built and its history is recovered, as both create tables through the factory.
+        try {
+            final Set<String> caseSensitiveDatabases = metadataConnection.readCaseSensitiveDatabaseNames(connectorConfig.getDatabaseNames());
+            caseSensitiveDatabases.forEach(databaseName -> LOGGER.info(
+                    "Database '{}' has a case-sensitive collation; columns whose names differ only by case are captured as separate columns",
+                    databaseName));
+            connectorConfig.getRelationalMetadataFactory().setCaseSensitiveDatabasesAtStart(caseSensitiveDatabases);
+        }
+        catch (SQLException e) {
+            // Retriable like the SQL errors the connector meets while running, for example when a database is briefly offline
+            throw new RetriableException("Failed to read the collation of the captured databases", e);
+        }
 
         // Service providers
         registerServiceProviders(connectorConfig.getServiceRegistry());

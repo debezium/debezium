@@ -33,14 +33,42 @@ import io.debezium.schema.SchemaNameAdjuster;
 public interface RelationalMetadataFactory {
 
     /**
-     * @return a fresh column editor; never {@code null}
+     * @return a fresh column editor; never {@code null}. When the table of the column is known, use
+     *         {@link #columnEditor(TableId)} instead.
      */
     ColumnEditor columnEditor();
 
     /**
-     * @return a fresh table editor; never {@code null}
+     * @return a fresh table editor; never {@code null}. When the table is known, use {@link #tableEditor(TableId)}
+     *         instead.
      */
     TableEditor tableEditor();
+
+    /**
+     * Creates the editor for a known table. Prefer this over {@code tableEditor().tableId(tableId)}: a factory can
+     * choose the editor by table, for example by its database, as the SQL Server connector does for databases with a
+     * case-sensitive collation, and the mode of an editor can't change after it is created.
+     *
+     * @param tableId the table; never {@code null}
+     * @return a fresh table editor for the given table, with its table id set; never {@code null}
+     */
+    default TableEditor tableEditor(TableId tableId) {
+        return tableEditor().tableId(tableId);
+    }
+
+    /**
+     * Creates the editor for a column of a known table. Prefer this over {@link #columnEditor()}: when the table's column
+     * names are case-sensitive (see {@link Table#isColumnNameCaseSensitive()}), the column must be marked when it is
+     * created, because {@link ColumnEditor#create()} can intern it, and an unmarked column {@code id} could then be
+     * replaced by an equal column {@code Id} before any table sees it. A factory that chooses the mode by table
+     * overrides this method together with {@link #tableEditor(TableId)}, so that both return editors of the same mode.
+     *
+     * @param tableId the table the column belongs to; never {@code null}
+     * @return a fresh column editor for a column of the given table; never {@code null}
+     */
+    default ColumnEditor columnEditor(TableId tableId) {
+        return columnEditor();
+    }
 
     /**
      * The serializer that schema history storage uses to write table definitions as JSON and to rebuild

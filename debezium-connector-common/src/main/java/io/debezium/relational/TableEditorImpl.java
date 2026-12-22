@@ -35,7 +35,22 @@ public class TableEditorImpl implements TableEditor {
     private String comment;
     private LinkedHashMap<String, Attribute> attributes = new LinkedHashMap<>();
 
+    private final boolean columnNameCaseSensitive;
+
     protected TableEditorImpl() {
+        this(false);
+    }
+
+    /**
+     * @param columnNameCaseSensitive {@code true} if column names that differ only by case are distinct columns
+     */
+    protected TableEditorImpl(boolean columnNameCaseSensitive) {
+        this.columnNameCaseSensitive = columnNameCaseSensitive;
+    }
+
+    @Override
+    public boolean isColumnNameCaseSensitive() {
+        return columnNameCaseSensitive;
     }
 
     /**
@@ -76,8 +91,16 @@ public class TableEditorImpl implements TableEditor {
         return columnWithName(name) != null;
     }
 
-    private static String key(String name) {
+    private static String attributeKey(String name) {
         return name.toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * The map key of a column: its name lower-cased with {@link Locale#ROOT} in the default mode, as before, and the name
+     * itself in the case-sensitive mode. Lookups and map access both go through this method.
+     */
+    private String key(String name) {
+        return columnNameCaseSensitive ? name : name.toLowerCase(Locale.ROOT);
     }
 
     @Override
@@ -103,9 +126,11 @@ public class TableEditorImpl implements TableEditor {
 
     protected void add(Column defn) {
         if (defn != null) {
-            Column existing = columnWithName(defn.name());
+            // a column with the same key is replaced: any case in the default mode, exactly this name in the case-sensitive mode
+            final Column existing = columnWithName(defn.name());
             int position = existing != null ? existing.position() : sortedColumns.size() + 1;
-            sortedColumns.put(key(defn.name()), defn.edit().position(position).create());
+            // the column carries the mode of the table, whatever it carried before
+            sortedColumns.put(key(defn.name()), defn.edit().position(position).nameCaseSensitive(columnNameCaseSensitive).create());
         }
         assert positionsAreValid();
     }
@@ -199,8 +224,9 @@ public class TableEditorImpl implements TableEditor {
 
     @Override
     public TableEditorImpl removeColumn(String columnName) {
-        Column existing = sortedColumns.remove(key(columnName));
+        final Column existing = columnWithName(columnName);
         if (existing != null) {
+            sortedColumns.remove(key(existing.name()));
             updatePositions();
             columnName = existing.name();
         }
@@ -232,12 +258,12 @@ public class TableEditorImpl implements TableEditor {
         }
         if (afterColumn != null && afterColumn.position() == sortedColumns.size()) {
             // Just append ...
-            sortedColumns.remove(key(columnName));
+            sortedColumns.remove(key(columnToMove.name()));
             sortedColumns.put(key(columnToMove.name()), columnToMove);
         }
         else {
             LinkedHashMap<String, Column> newColumns = new LinkedHashMap<>();
-            sortedColumns.remove(key(columnName));
+            sortedColumns.remove(key(columnToMove.name()));
             if (afterColumn == null) {
                 // Then the column to move comes first ...
                 newColumns.put(key(columnToMove.name()), columnToMove);
@@ -269,13 +295,14 @@ public class TableEditorImpl implements TableEditor {
             newPkNames.replaceAll(name -> existing.name().equals(name) ? newName : name);
         }
         // Add the new column, move it before the existing column, and remove the old column ...
-        if (!existingName.equalsIgnoreCase(newName)) {
+        // unless the map key stays the same, in which case the column is replaced in place
+        if (!key(existing.name()).equals(key(newName))) {
             addColumn(newColumn);
             reorderColumn(newColumn.name(), existing.name());
             removeColumn(existing.name());
         }
         else {
-            sortedColumns.replace(key(existingName), existing, newColumn);
+            sortedColumns.replace(key(existing.name()), existing, newColumn);
         }
         if (newPkNames != null) {
             setPrimaryKeyNames(newPkNames);
@@ -290,13 +317,13 @@ public class TableEditorImpl implements TableEditor {
 
     @Override
     public Attribute attributeWithName(String attributeName) {
-        return attributes.get(key(attributeName));
+        return attributes.get(attributeKey(attributeName));
     }
 
     @Override
     public TableEditorImpl addAttribute(Attribute attribute) {
         if (attribute != null) {
-            attributes.put(key(attribute.name()), attribute);
+            attributes.put(attributeKey(attribute.name()), attribute);
         }
         return this;
     }
@@ -312,7 +339,7 @@ public class TableEditorImpl implements TableEditor {
     @Override
     public TableEditorImpl removeAttribute(String attributeName) {
         if (attributeName != null) {
-            attributes.remove(key(attributeName));
+            attributes.remove(attributeKey(attributeName));
         }
         return this;
     }

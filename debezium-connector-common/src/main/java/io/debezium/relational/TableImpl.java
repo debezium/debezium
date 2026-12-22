@@ -39,13 +39,15 @@ public class TableImpl implements Table {
     private final List<Column> columnDefs;
     private final List<String> pkColumnNames;
     private final Map<String, Column> columnsByName;
+    private final boolean columnNameCaseSensitive;
     private final String defaultCharsetName;
     private final String comment;
     private final List<Attribute> attributes;
 
     @PackagePrivate
     TableImpl(Table table) {
-        this(table.id(), table.columns(), table.primaryKeyColumnNames(), table.defaultCharsetName(), table.comment(), table.attributes());
+        this(table.id(), table.columns(), table.primaryKeyColumnNames(), table.defaultCharsetName(), table.comment(), table.attributes(),
+                table.isColumnNameCaseSensitive());
     }
 
     /**
@@ -56,15 +58,28 @@ public class TableImpl implements Table {
      */
     protected TableImpl(TableEditor editor) {
         this(editor.tableId(), columnsWithTableCharset(editor), editor.primaryKeyColumnNames(), editor.defaultCharsetName(),
-                editor.comment(), editor.attributes());
+                editor.comment(), editor.attributes(), editor.isColumnNameCaseSensitive());
     }
 
     protected TableImpl(TableId id, List<Column> sortedColumns, List<String> pkColumnNames, String defaultCharsetName, String comment,
                         List<Attribute> attributes) {
+        this(id, sortedColumns, pkColumnNames, defaultCharsetName, comment, attributes, false);
+    }
+
+    /**
+     * @param columnNameCaseSensitive {@code true} if column names are case-sensitive, so columns whose names differ only
+     *            by case are distinct columns, and {@link #edit()} must return an editor with the same behavior; the given
+     *            columns must already carry the same flag (see {@link Column#isNameCaseSensitive()}), as columns added
+     *            through {@link TableEditorImpl} do
+     */
+    protected TableImpl(TableId id, List<Column> sortedColumns, List<String> pkColumnNames, String defaultCharsetName, String comment,
+                        List<Attribute> attributes, boolean columnNameCaseSensitive) {
+        this.columnNameCaseSensitive = columnNameCaseSensitive;
         this.id = Interner.intern(id);
         this.columnDefs = Interner.intern(Collections.unmodifiableList(sortedColumns));
         this.pkColumnNames = pkColumnNames == null ? Collections.emptyList() : Interner.intern(Collections.unmodifiableList(pkColumnNames));
-        Map<String, Column> defsByName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        // Case-insensitive lookups by default, as before; lookups with case when column names are case-sensitive
+        Map<String, Column> defsByName = columnNameCaseSensitive ? new TreeMap<>() : new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         for (Column def : this.columnDefs) {
             final Column shadowed = defsByName.put(Interner.intern(def.name()), def);
             if (shadowed != null) {
@@ -138,6 +153,11 @@ public class TableImpl implements Table {
     }
 
     @Override
+    public boolean isColumnNameCaseSensitive() {
+        return columnNameCaseSensitive;
+    }
+
+    @Override
     public int hashCode() {
         return id.hashCode();
     }
@@ -150,8 +170,12 @@ public class TableImpl implements Table {
         // Only the same class is equal, so equality stays symmetric with subclasses and a TableImpl
         // and a subclass instance never stand in for each other
         if (obj != null && obj.getClass() == getClass()) {
-            final Table that = (Table) obj;
-            return this.id().equals(that.id())
+            final TableImpl that = (TableImpl) obj;
+            // Columns compare their names with case in the case-sensitive mode, through their own flag. The mode of the
+            // table is compared too, because it decides lookups and edit(), so tables in different modes (for example
+            // two without columns) never stand in for each other in the Interner.
+            return this.columnNameCaseSensitive == that.columnNameCaseSensitive
+                    && this.id().equals(that.id())
                     && this.columns().equals(that.columns())
                     && this.primaryKeyColumnNames().equals(that.primaryKeyColumnNames())
                     && Strings.equalsIgnoreCase(this.defaultCharsetName(), that.defaultCharsetName());
@@ -199,7 +223,7 @@ public class TableImpl implements Table {
 
     @Override
     public TableEditor edit() {
-        return copyTo(new TableEditorImpl());
+        return copyTo(new TableEditorImpl(columnNameCaseSensitive));
     }
 
     /**

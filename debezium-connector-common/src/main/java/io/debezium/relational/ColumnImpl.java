@@ -26,6 +26,10 @@ import io.debezium.util.Strings;
  * {@link #hashCode()} to combine the base hash code with the same fields. It should also override
  * {@link #edit()} and {@link #appendExtensions(StringBuilder)}.
  * The extra fields add metadata and never change identity, which stays with the column name.
+ * <p>
+ * The identity is the name compared ignoring case, as always, unless the column is case-sensitive (see
+ * {@link #isNameCaseSensitive()}): then the name is compared with case and the column never equals one that is not
+ * case-sensitive. A table sets the flag on the columns it holds, according to its own mode.
  *
  * @author Randall Hauch
  */
@@ -46,6 +50,7 @@ public class ColumnImpl implements Column, Comparable<Column> {
     private final boolean hasDefaultValue;
     private final List<String> enumValues;
     private final String comment;
+    private final boolean nameCaseSensitive;
 
     /**
      * Creates a column from the current state of the given editor. Subclasses call this constructor
@@ -77,6 +82,7 @@ public class ColumnImpl implements Column, Comparable<Column> {
         final List<String> enumValues = editor.enumValues();
         this.enumValues = enumValues == null ? new ArrayList<>() : Interner.intern(Collections.unmodifiableList(enumValues));
         this.comment = Interner.intern(editor.comment());
+        this.nameCaseSensitive = editor.isNameCaseSensitive();
         assert this.length >= -1;
     }
 
@@ -161,6 +167,11 @@ public class ColumnImpl implements Column, Comparable<Column> {
     }
 
     @Override
+    public boolean isNameCaseSensitive() {
+        return nameCaseSensitive;
+    }
+
+    @Override
     public int hashCode() {
         return name.toLowerCase(Locale.ROOT).hashCode();
     }
@@ -173,8 +184,12 @@ public class ColumnImpl implements Column, Comparable<Column> {
         // Only the same class is equal, so equality stays symmetric with subclasses and an interned
         // ColumnImpl and a subclass instance never stand in for each other
         if (obj != null && obj.getClass() == getClass()) {
-            final Column that = (Column) obj;
-            return this.name().equalsIgnoreCase(that.name()) &&
+            final ColumnImpl that = (ColumnImpl) obj;
+            final boolean sameName = !nameCaseSensitive
+                    ? this.name().equalsIgnoreCase(that.name()) // default mode, as before
+                    : this.name().equals(that.name());
+            return this.nameCaseSensitive == that.nameCaseSensitive &&
+                    sameName &&
                     Strings.equalsIgnoreCase(this.typeExpression(), that.typeExpression()) &&
                     this.typeName().equalsIgnoreCase(that.typeName()) &&
                     this.jdbcType() == that.jdbcType() &&
@@ -262,7 +277,8 @@ public class ColumnImpl implements Column, Comparable<Column> {
                 .autoIncremented(autoIncremented)
                 .generated(generated)
                 .enumValues(enumValues)
-                .comment(comment);
+                .comment(comment)
+                .nameCaseSensitive(nameCaseSensitive);
         if (hasDefaultValue) {
             editor.defaultValueExpression(defaultValueExpression);
         }

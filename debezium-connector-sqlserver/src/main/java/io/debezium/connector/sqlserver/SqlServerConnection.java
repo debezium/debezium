@@ -54,6 +54,7 @@ import io.debezium.pipeline.spi.OffsetContext;
 import io.debezium.pipeline.spi.Partition;
 import io.debezium.relational.Column;
 import io.debezium.relational.ColumnEditor;
+import io.debezium.relational.RelationalMetadataFactory;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 import io.debezium.snapshot.SnapshotterService;
@@ -71,6 +72,9 @@ public class SqlServerConnection extends JdbcConnection {
     public static final String INSTANCE_NAME = "instance";
 
     private static final String GET_DATABASE_NAME = "SELECT name FROM sys.databases WHERE name = ?";
+
+    // Identifiers follow the catalog collation, so the comparison runs in the context of the database. 1 means case-sensitive.
+    private static final String IS_CASE_SENSITIVE = "EXEC #db.sys.sp_executesql N'SELECT CASE WHEN N''a'' = N''A'' COLLATE CATALOG_DEFAULT THEN 0 ELSE 1 END'";
 
     private static final Logger LOGGER = LoggerFactory.getLogger(SqlServerConnection.class);
 
@@ -733,11 +737,39 @@ public class SqlServerConnection extends JdbcConnection {
                 .filter(column -> changeTable.getCapturedColumns().contains(column))
                 .collect(Collectors.toList());
         Collections.sort(columns);
-        return Table.editor()
-                .tableId(changeTable.getSourceTableId())
+        return metadataFactory().tableEditor(changeTable.getSourceTableId())
                 .addColumns(columns)
                 .setPrimaryKeyNames(pkColumnNames)
                 .create();
+    }
+
+    @Override
+    protected RelationalMetadataFactory metadataFactory() {
+        return config.getRelationalMetadataFactory();
+    }
+
+    /**
+     * Reads which of the given databases compare identifiers, and so column names, with case. Identifiers follow the
+     * catalog collation, which differs from the database collation in contained databases, so the comparison runs in
+     * the context of each database.
+     *
+     * @param databaseNames the databases to check; never null
+     * @return the names, as given, of the databases that are case-sensitive; never null
+     */
+    public Set<String> readCaseSensitiveDatabaseNames(Collection<String> databaseNames) throws SQLException {
+        final Set<String> caseSensitive = new HashSet<>();
+        for (String databaseName : databaseNames) {
+            final Boolean isCaseSensitive = queryAndMap(replaceDatabaseNamePlaceholder(IS_CASE_SENSITIVE, databaseName),
+                    singleResultMapper(rs -> {
+                        final int value = rs.getInt(1);
+                        // A NULL result is treated as case-insensitive, as before the detection existed
+                        return !rs.wasNull() && value == 1;
+                    }, "Case sensitivity query must return exactly one value"));
+            if (Boolean.TRUE.equals(isCaseSensitive)) {
+                caseSensitive.add(databaseName);
+            }
+        }
+        return caseSensitive;
     }
 
     public String getNameOfChangeTable(String captureName) {
