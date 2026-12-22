@@ -1847,6 +1847,127 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
         })).containsExactly("1 A=after B=* C=*");
     }
 
+    // The same undo with lob.enabled=true. The tables below have LOB columns, so the connector reads the events through
+    // the LOB handling of the buffered adapter; in-row LOB values that are not changed are shown as the unavailable value.
+
+    private static final String LOB_ROW_TABLE_SPEC = "(ID NUMERIC(9,0) PRIMARY KEY, C1 CLOB, V VARCHAR2(30), C2 CLOB, N1 NCLOB, B1 BLOB, B2 BLOB)";
+
+    private static String lobRows(String tableName, String ids, boolean wide) {
+        // The wide rows (1500 + 1983 characters and 965 + 1983 bytes of in-row LOBs) do not fit in a block of 8 KB
+        final int n = wide ? 1500 : 10;
+        final int c = wide ? 1983 : 10;
+        final int b1 = wide ? 965 : 10;
+        final int b2 = wide ? 1983 : 10;
+        return "INSERT INTO " + tableName + " SELECT column_value, TO_CLOB(RPAD('x', " + n + ", 'x')), 'v', TO_CLOB(RPAD('x', " + c + ", 'x')), "
+                + "TO_NCLOB(RPAD('n', " + n + ", 'n')), TO_BLOB(UTL_RAW.COPIES(HEXTORAW('07'), " + b1 + ")), TO_BLOB(UTL_RAW.COPIES(HEXTORAW('07'), " + b2 + ")) "
+                + "FROM TABLE(sys.odcinumberlist(" + ids + "))";
+    }
+
+    private static String blob(int value, int length) {
+        return "TO_BLOB(UTL_RAW.COPIES(HEXTORAW('" + String.format("%02X", value) + "'), " + length + "))";
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitUpdateUndoneByRollbackToSavepointOnSecondRowPieceWithLobEnabled() throws Exception {
+        final String table = "DBZ_RB_LPIECE";
+        assertThat(executeAndDescribe(table, WIDE_ROW_TABLE_SPEC, true, new String[]{ wideRows(table, "1, 21") }, 1, () -> {
+            connection.executeWithoutCommitting(
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET B = 'X', C = 'Y' WHERE ID = 21",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET A = 'after' WHERE ID = 21");
+        })).containsExactly("21 A=after B=* C=*");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitUpdateOfSmallLobUndoneByRollbackToSavepointOnSecondRowPiece() throws Exception {
+        final String table = "DBZ_RB_LSMALL";
+        assertThat(executeAndDescribe(table, LOB_ROW_TABLE_SPEC, true, new String[]{ lobRows(table, "61, 62", true) }, 1, () -> {
+            connection.executeWithoutCommitting(
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET B2 = " + blob(9, 100) + " WHERE ID = 61",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET V = 'po' WHERE ID = 61");
+        })).containsExactly("61 C1=* V=po C2=* N1=* B1=bytes[28] B2=bytes[28]");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldEmitLobChangeThatStaysAndNotTheOneUndoneByRollbackToSavepoint() throws Exception {
+        final String table = "DBZ_RB_LKEEP";
+        assertThat(executeAndDescribe(table, LOB_ROW_TABLE_SPEC, true, new String[]{ lobRows(table, "64", true) }, 1, () -> {
+            connection.executeWithoutCommitting(
+                    "UPDATE " + table + " SET B2 = " + blob(9, 100) + " WHERE ID = 64",
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET B1 = " + blob(5, 100) + ", B2 = " + blob(5, 200) + " WHERE ID = 64",
+                    "ROLLBACK TO SAVEPOINT s1");
+        })).containsExactly("64 C1=* V=v C2=* N1=* B1=bytes[28] B2=bytes[100]");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitUpdateOfLobOutOfRowUndoneByRollbackToSavepointOnSecondRowPiece() throws Exception {
+        final String table = "DBZ_RB_LOUT";
+        final String large = "TO_CLOB(RPAD('U', 4000, 'U'))" + " || TO_CLOB(RPAD('U', 4000, 'U'))".repeat(15);
+        assertThat(executeAndDescribe(table, LOB_ROW_TABLE_SPEC, true, new String[]{ lobRows(table, "62, 63", true) }, 1, () -> {
+            connection.executeWithoutCommitting(
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET C2 = " + large + ", B2 = " + blob(9, 100) + " WHERE ID = 62",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET V = 'po' WHERE ID = 62");
+        })).containsExactly("62 C1=* V=po C2=* N1=* B1=bytes[28] B2=bytes[28]");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitSeveralUpdatesOfTwoRowsUndoneByRollbackToSavepointWithLobEnabled() throws Exception {
+        final String table = "DBZ_RB_LSEVERAL";
+        assertThat(executeAndDescribe(table, WIDE_ROW_TABLE_SPEC, true, new String[]{ wideRows(table, "1, 22, 23") }, 3, () -> {
+            connection.executeWithoutCommitting(
+                    "UPDATE " + table + " SET C = 'K0' WHERE ID = 23",
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET C = 'Y1' WHERE ID = 23",
+                    "UPDATE " + table + " SET C = 'Y2' WHERE ID = 23",
+                    "UPDATE " + table + " SET B = 'X3' WHERE ID = 22",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET A = 'po3' WHERE ID = 1",
+                    "UPDATE " + table + " SET C = 'K1' WHERE ID = 22");
+        })).containsExactly("23 A=* B=* C=K0", "1 A=po3 B=* C=*", "22 A=* B=* C=K1");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldNotEmitLobChangesOfStatementRolledBackByFailedStatementWithLobEnabled() throws Exception {
+        final String table = "DBZ_RB_LFAIL";
+        assertThat(executeAndDescribe(table, LOB_ROW_TABLE_SPEC, true, new String[]{ lobRows(table, "1, 100, 101, 102, 103, 104, 105", true) }, 2, () -> {
+            connection.executeWithoutCommitting("UPDATE " + table + " SET V = 'before' WHERE ID = 1");
+            // The statement changes the LOB of 5 rows and fails on the last one (division by zero), so Oracle undoes the whole statement
+            executeFailing("UPDATE " + table + " SET B2 = " + blob(9, 100) + " WHERE ID BETWEEN 101 AND 105 AND 1 / CASE WHEN ID = 105 THEN 0 ELSE 1 END = 1");
+            connection.executeWithoutCommitting("UPDATE " + table + " SET V = 'after' WHERE ID = 1");
+        })).containsExactly("1 C1=* V=before C2=* N1=* B1=bytes[28] B2=bytes[28]", "1 C1=* V=after C2=* N1=* B1=bytes[28] B2=bytes[28]");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldKeepHandlingUndoOfLobChangesOfSingleBlockRowAndFullRollbackWithLobEnabled() throws Exception {
+        // Controls: a row in one block and a full rollback of a row in two blocks are not affected
+        final String table = "DBZ_RB_LCONTROL";
+        final String large = "TO_CLOB(RPAD('U', 4000, 'U'))" + " || TO_CLOB(RPAD('U', 4000, 'U'))".repeat(15);
+        assertThat(executeAndDescribe(table, LOB_ROW_TABLE_SPEC, true, new String[]{ lobRows(table, "1", false), lobRows(table, "62", true) }, 2, () -> {
+            connection.executeWithoutCommitting(
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET B2 = " + blob(9, 100) + ", C2 = " + large + " WHERE ID = 1",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET V = 'po' WHERE ID = 1");
+            connection.commit();
+            connection.executeWithoutCommitting("UPDATE " + table + " SET B2 = " + blob(9, 100) + " WHERE ID = 62");
+            connection.connection().rollback();
+            connection.executeWithoutCommitting("UPDATE " + table + " SET V = 'end' WHERE ID = 1");
+        })).containsExactly("1 C1=* V=po C2=* N1=* B1=bytes[28] B2=bytes[28]", "1 C1=* V=end C2=* N1=* B1=bytes[28] B2=bytes[28]");
+    }
+
     @FunctionalInterface
     private interface TransactionBody {
         void run() throws Exception;
@@ -1862,6 +1983,11 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
      * The values longer than ten characters are shown as {@code *}.
      */
     private List<String> executeAndDescribe(String tableName, String tableSpec, String[] setup, int expectedRecords, TransactionBody body) throws Exception {
+        return executeAndDescribe(tableName, tableSpec, false, setup, expectedRecords, body);
+    }
+
+    private List<String> executeAndDescribe(String tableName, String tableSpec, boolean lobEnabled, String[] setup, int expectedRecords, TransactionBody body)
+            throws Exception {
         TestHelper.dropTable(connection, tableName);
         try {
             connection.execute("CREATE TABLE " + tableName + tableSpec);
@@ -1870,7 +1996,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
             Configuration config = getBufferImplementationConfig()
                     .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.DBZ_RB_.*")
-                    .with(OracleConnectorConfig.LOB_ENABLED, "false")
+                    .with(OracleConnectorConfig.LOB_ENABLED, String.valueOf(lobEnabled))
                     .with(OracleConnectorConfig.SNAPSHOT_MODE, OracleConnectorConfig.SnapshotMode.NO_DATA)
                     .build();
 
@@ -1895,7 +2021,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
         final StringBuilder description = new StringBuilder(String.valueOf(after.get("ID")));
         for (org.apache.kafka.connect.data.Field field : after.schema().fields()) {
             if (!field.name().equals("ID")) {
-                final String value = String.valueOf(after.get(field));
+                final Object raw = after.get(field);
+                final String value = raw instanceof java.nio.ByteBuffer ? "bytes[" + ((java.nio.ByteBuffer) raw).remaining() + "]" : String.valueOf(raw);
                 description.append(' ').append(field.name()).append('=').append(value.length() > 10 ? "*" : value);
             }
         }
