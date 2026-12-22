@@ -320,6 +320,31 @@ public class MariaDbOnlyAntlrDdlParserTest {
         assertThat(parser.getParsingExceptionsFromWalker().size()).isEqualTo(0);
     }
 
+    @Test
+    @FixFor("debezium/dbz#3343")
+    void shouldParseColumnCompressedAttribute() {
+        parser = getParser(listener, true);
+        parser.parse("CREATE TABLE db.t1 ("
+                + "id INT PRIMARY KEY, "
+                + "a TEXT COMPRESSED, "
+                + "b BLOB COMPRESSED=zlib, "
+                + "c VARCHAR(100) CHARACTER SET latin1 COMPRESSED NOT NULL DEFAULT 'x', "
+                + "d TEXT COMPRESSED = 'zlib' COMMENT 'c')", tables);
+        assertThat(parser.getParsingExceptionsFromWalker()).isEmpty();
+        Table table = tables.forTable(new TableId(null, "db", "t1"));
+        assertThat(table.columns()).hasSize(5);
+        assertThat(table.columnWithName("c").isOptional()).isFalse();
+        assertThat(table.columnWithName("c").charsetName()).isEqualTo("latin1");
+
+        parser.parse("ALTER TABLE db.t1 ADD COLUMN e TEXT COMPRESSED, "
+                + "MODIFY COLUMN a MEDIUMTEXT COMPRESSED=zlib, "
+                + "CHANGE COLUMN b b2 BLOB COMPRESSED", tables);
+        assertThat(parser.getParsingExceptionsFromWalker()).isEmpty();
+        table = tables.forTable(new TableId(null, "db", "t1"));
+        assertThat(table.columns()).hasSize(6);
+        assertThat(table.columnWithName("b2")).isNotNull();
+    }
+
     private void assertColumn(Table table, String name, String typeName, int jdbcType, int length,
                               String charsetName, boolean optional) {
         Column column = table.columnWithName(name);
