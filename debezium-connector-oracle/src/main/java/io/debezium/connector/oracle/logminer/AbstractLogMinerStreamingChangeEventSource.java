@@ -422,6 +422,16 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         }
     };
 
+    private static final long RECYCLE_BIN_RETRY_MS = 60_000L;
+
+    /** Recycle bin names for which the lookup found nothing or failed, with the time when it is repeated */
+    private final Map<String, Long> recycleBinRetryTimes = new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+            return size() > MAX_RECYCLE_BIN_CACHE_SIZE;
+        }
+    };
+
     protected boolean isDictionaryMismatchPossible() {
         return connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible();
     }
@@ -1623,9 +1633,21 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         if (cached != null) {
             return cached;
         }
+        final long now = getClock().currentTimeInMillis();
+        final Long retryTime = recycleBinRetryTimes.get(name);
+        if (retryTime != null) {
+            if (now < retryTime) {
+                return null;
+            }
+            recycleBinRetryTimes.remove(name);
+        }
         try {
             final TableId original = queryRecycleBinOriginalTable(recycleBinTableId);
-            if (original != null) {
+            if (original == null) {
+                // not in the recycle bin (any more), ask again later rather than for every row
+                recycleBinRetryTimes.put(name, now + RECYCLE_BIN_RETRY_MS);
+            }
+            else {
                 recycleBinTableIds.put(name, original);
                 if (!tableFilter.isIncluded(original)) {
                     LOGGER.warn("Skipping changes of table '{}', which is in the recycle bin as '{}' and does not match filters.",
@@ -1635,6 +1657,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             return original;
         }
         catch (SQLException e) {
+            // the warning is logged once for the name until the lookup is repeated
+            recycleBinRetryTimes.put(name, now + RECYCLE_BIN_RETRY_MS);
             LOGGER.warn("Cannot find the original table of '{}' in the recycle bin, the changes are not skipped.", recycleBinTableId, e);
             closeLobReselectConnection();
             return null;
