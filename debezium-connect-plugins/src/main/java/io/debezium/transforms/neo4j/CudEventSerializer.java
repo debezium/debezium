@@ -115,6 +115,11 @@ public class CudEventSerializer {
             if (VariableScaleDecimal.LOGICAL_NAME.equals(struct.schema().name())) {
                 return VariableScaleDecimal.toLogical(struct).toString();
             }
+            if (io.debezium.data.Decimal.LOGICAL_NAME.equals(struct.schema().name())) {
+                // With decimal.handling.mode=precise_special a value is either a finite number or a special value
+                // (NAN, POSITIVE_INFINITY, NEGATIVE_INFINITY); both are serialized to their string representation.
+                return io.debezium.data.Decimal.toLogical(struct).toString();
+            }
             return structToJson(struct);
         }
         if (value instanceof Map<?, ?> m) {

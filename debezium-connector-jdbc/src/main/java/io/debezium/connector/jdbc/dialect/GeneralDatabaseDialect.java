@@ -71,6 +71,7 @@ import io.debezium.connector.jdbc.type.connect.ConnectTimeType;
 import io.debezium.connector.jdbc.type.connect.ConnectTimestampType;
 import io.debezium.connector.jdbc.type.debezium.DateType;
 import io.debezium.connector.jdbc.type.debezium.DebeziumZonedTimestampType;
+import io.debezium.connector.jdbc.type.debezium.DecimalType;
 import io.debezium.connector.jdbc.type.debezium.MicroTimeType;
 import io.debezium.connector.jdbc.type.debezium.MicroTimestampType;
 import io.debezium.connector.jdbc.type.debezium.NanoTimeType;
@@ -698,6 +699,7 @@ public class GeneralDatabaseDialect implements DatabaseDialect {
         registerType(StructuredZonedTimestampType.INSTANCE);
         registerType(StructuredDurationType.INSTANCE);
         registerType(VariableScaleDecimalType.INSTANCE);
+        registerType(DecimalType.INSTANCE);
 
         // Supported connect data types
         registerType(ConnectBooleanType.INSTANCE);

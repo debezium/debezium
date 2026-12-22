@@ -8,6 +8,7 @@ package io.debezium.connector.jdbc.dialect;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 
@@ -33,7 +34,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import io.debezium.connector.jdbc.JdbcSinkConnectorConfig;
 import io.debezium.connector.jdbc.dialect.postgres.PostgresDatabaseDialect;
 import io.debezium.connector.jdbc.type.connect.ConnectStructToConnectStringType;
+import io.debezium.connector.jdbc.type.debezium.DecimalType;
 import io.debezium.connector.jdbc.type.debezium.VariableScaleDecimalType;
+import io.debezium.data.Decimal;
+import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.VariableScaleDecimal;
 import io.debezium.data.vector.DoubleVector;
 import io.debezium.data.vector.FloatVector;
@@ -109,10 +113,31 @@ class GeneralDatabaseDialectTest {
     void shouldKeepDedicatedLogicalTypeMappings() {
         assertThat(dialect.getSchemaType(VariableScaleDecimal.schema()))
                 .isSameAs(VariableScaleDecimalType.INSTANCE);
+        assertThat(dialect.getSchemaType(Decimal.schema()))
+                .isSameAs(DecimalType.INSTANCE);
 
         final var postgres = new PostgresDatabaseDialect.PostgresDatabaseDialectProvider().instantiate(config, sessionFactory);
         final var schema = SparseDoubleVector.schema();
         assertThat(postgres.getSchemaType(schema).getTypeName(schema, false)).isEqualTo("sparsevec");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3196")
+    void shouldBindStructuredDecimalValues() {
+        final Schema schema = Decimal.schema();
+        final Struct finite = Decimal.fromLogical(schema, SpecialValueDecimal.valueOf("1.25"));
+        final Struct nan = Decimal.fromLogical(schema, SpecialValueDecimal.NOT_A_NUMBER);
+        final Struct infinity = Decimal.fromLogical(schema, SpecialValueDecimal.POSITIVE_INF);
+
+        assertThat(DecimalType.INSTANCE.bind(1, schema, finite))
+                .extracting(ValueBindDescriptor::getValue)
+                .containsExactly(new BigDecimal("1.25"));
+        assertThat(DecimalType.INSTANCE.bind(1, schema, nan))
+                .extracting(ValueBindDescriptor::getValue)
+                .containsExactly(Double.NaN);
+        assertThat(DecimalType.INSTANCE.bind(1, schema, infinity))
+                .extracting(ValueBindDescriptor::getValue)
+                .containsExactly(Double.POSITIVE_INFINITY);
     }
 
     @Test

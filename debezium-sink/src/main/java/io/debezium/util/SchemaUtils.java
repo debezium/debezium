@@ -10,6 +10,7 @@ import java.util.Optional;
 
 import org.apache.kafka.connect.data.Schema;
 
+import io.debezium.data.Decimal;
 import io.debezium.data.VariableScaleDecimal;
 
 public class SchemaUtils {
@@ -36,6 +37,10 @@ public class SchemaUtils {
 
     public static boolean isVariableScaleDecimal(Schema schema) {
         return VariableScaleDecimal.LOGICAL_NAME.equals(schema.name());
+    }
+
+    public static boolean isDebeziumDecimal(Schema schema) {
+        return isVariableScaleDecimal(schema) || Decimal.LOGICAL_NAME.equals(schema.name());
     }
 
     public static Optional<String> getSchemaParameter(Schema schema, String parameterName) {

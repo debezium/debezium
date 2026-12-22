@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.VariableScaleDecimal;
 import io.debezium.transforms.neo4j.CudEvent.Operation;
 
@@ -226,6 +227,25 @@ class CudEventSerializerTest {
             final var struct = VariableScaleDecimal.fromLogical(VariableScaleDecimal.schema(), new BigDecimal("123.456"));
 
             assertThat(serializer.toValue(struct)).isEqualTo("123.456");
+        }
+
+        @Test
+        @DisplayName("Serializes Decimal from precise_special mode to its exact String representation")
+        void serializesPreciseSpecialDecimalAsString() {
+            final var struct = io.debezium.data.Decimal.fromLogical(io.debezium.data.Decimal.schema(),
+                    new SpecialValueDecimal(new BigDecimal("123.4560")));
+
+            assertThat(serializer.toValue(struct)).isEqualTo("123.4560");
+        }
+
+        @Test
+        @DisplayName("Serializes special values of Decimal from precise_special mode to their names")
+        void serializesPreciseSpecialDecimalSpecialValuesAsString() {
+            final var schema = io.debezium.data.Decimal.schema();
+
+            assertThat(serializer.toValue(io.debezium.data.Decimal.fromLogical(schema, SpecialValueDecimal.NOT_A_NUMBER))).isEqualTo("NAN");
+            assertThat(serializer.toValue(io.debezium.data.Decimal.fromLogical(schema, SpecialValueDecimal.POSITIVE_INF))).isEqualTo("POSITIVE_INFINITY");
+            assertThat(serializer.toValue(io.debezium.data.Decimal.fromLogical(schema, SpecialValueDecimal.NEGATIVE_INF))).isEqualTo("NEGATIVE_INFINITY");
         }
     }
 

@@ -76,6 +76,13 @@ public abstract class RelationalDatabaseConnectorConfig extends CommonConnectorC
         PRECISE("precise"),
 
         /**
+         * Represent {@code DECIMAL} and {@code NUMERIC} values as precise {@link BigDecimal} values, which are
+         * represented in change events in a binary form. In addition to the range of values supported by
+         * {@link #PRECISE}, this mode preserves special values such as NaN and positive or negative infinity.
+         */
+        PRECISE_SPECIAL("precise_special"),
+
+        /**
          * Represent {@code DECIMAL} and {@code NUMERIC} values as a string values. This is precise, it supports also special values
          * but the type information is lost.
          */
@@ -102,6 +109,8 @@ public abstract class RelationalDatabaseConnectorConfig extends CommonConnectorC
             switch (this) {
                 case DOUBLE:
                     return DecimalMode.DOUBLE;
+                case PRECISE_SPECIAL:
+                    return DecimalMode.PRECISE_SPECIAL;
                 case STRING:
                     return DecimalMode.STRING;
                 case PRECISE:
@@ -356,6 +365,7 @@ public abstract class RelationalDatabaseConnectorConfig extends CommonConnectorC
             .withImportance(Importance.MEDIUM)
             .withDescription("Specify how DECIMAL and NUMERIC columns should be represented in change events, including: "
                     + "'precise' (the default) uses java.math.BigDecimal to represent values, which are encoded in the change events using a binary representation and Kafka Connect's 'org.apache.kafka.connect.data.Decimal' type; "
+                    + "'precise_special' uses a structured representation that stores the value and scale in binary form and preserves special values such as NaN and positive or negative infinity; "
                     + "'string' uses string to represent values; "
                     + "'double' represents values using Java's 'double', which may not offer the precision but will be far easier to use in consumers.");
 
