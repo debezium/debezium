@@ -288,7 +288,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     }
 
     private OracleConnection getLobReselectConnection() throws SQLException {
-        // The streaming connection is busy with the mining session, and is not in the pluggable database
+        // The streaming connection is busy with the mining session, and is not in the pluggable database.
+        // This connection also serves the recycle bin lookups.
         if (lobReselectConnection == null) {
             lobReselectConnection = new OracleConnection(getConfig(), false);
         }
@@ -410,6 +411,16 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     protected boolean isUsingCatalogInRedoStrategy() {
         return OracleConnectorConfig.LogMiningStrategy.CATALOG_IN_REDO.equals(connectorConfig.getLogMiningStrategy());
     }
+
+    private static final int MAX_RECYCLE_BIN_CACHE_SIZE = 1000;
+
+    /** Original tables of recycle bin names that were already resolved, the oldest entry is evicted first */
+    private final Map<String, TableId> recycleBinTableIds = new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, TableId> eldest) {
+            return size() > MAX_RECYCLE_BIN_CACHE_SIZE;
+        }
+    };
 
     protected boolean isDictionaryMismatchPossible() {
         return connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible();
@@ -1553,13 +1564,104 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      */
     protected boolean isNonSchemaChangeEventSkipped(LogMinerEventRow event) {
         final TableId tableId = event.getTableId();
-        if (tableId != null && !EventType.DDL.equals(event.getEventType()) && !tableFilter.isIncluded(tableId)) {
-            if (isNonIncludedTableSkipped(event)) {
-                LOGGER.debug("Skipping change associated with table '{}' which does not match filters.", tableId);
+        if (tableId != null && !EventType.DDL.equals(event.getEventType())) {
+            if (!tableFilter.isIncluded(tableId)) {
+                if (isNonIncludedTableSkipped(event)) {
+                    LOGGER.debug("Skipping change associated with table '{}' which does not match filters.", tableId);
+                    return true;
+                }
+            }
+            else if (isDroppedObjectSkipped(event)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Check whether a change of a table in the recycle bin is for a table that the connector does not capture.
+     * <p>
+     * Once a table is dropped, LogMiner no longer reports its changes under the table name but as
+     * {@code BIN$...} (the table is in the recycle bin), with a dictionary mismatch status. A filter that accepts
+     * everything but an explicit exclusion (an exclude list, a negative lookahead or an include list of a whole
+     * schema) accepts that name, so the change would reach the point where a dictionary mismatch stops the
+     * connector, even if the table was never captured. The recycle bin keeps the original name of the table,
+     * so the filters can be applied to it. The change is skipped only if the filters exclude the original table.
+     * In every other case, including a table that is no longer in the recycle bin, nothing changes.
+     * <p>
+     * Tables that were dropped with {@code PURGE} are reported as {@code OBJ# <id>}, which says nothing about
+     * the table, so they are not handled here. Strategies that handle a dictionary mismatch resolve these changes
+     * on their own.
+     *
+     * @param event the event, should not be {@code null}
+     * @return true if the event should be skipped, false otherwise
+     */
+    private boolean isDroppedObjectSkipped(LogMinerEventRow event) {
+        if (isDictionaryMismatchPossible() || !isRecycleBinName(event.getTableId().table())) {
+            return false;
+        }
+
+        final TableId originalTableId = getRecycleBinOriginalTableId(event.getTableId());
+        if (originalTableId == null || tableFilter.isIncluded(originalTableId)) {
+            return false;
+        }
+
+        LOGGER.debug("Skipping change of table '{}' that is in the recycle bin as '{}' and does not match filters.",
+                originalTableId, event.getTableId().table());
+        return true;
+    }
+
+    /**
+     * Get the original table of a recycle bin name.
+     *
+     * @param recycleBinTableId the table id with the recycle bin name, should not be {@code null}
+     * @return the original table id, or {@code null} if the name is not in the recycle bin or cannot be resolved
+     */
+    private TableId getRecycleBinOriginalTableId(TableId recycleBinTableId) {
+        final String name = recycleBinTableId.table();
+        final TableId cached = recycleBinTableIds.get(name);
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            final TableId original = queryRecycleBinOriginalTable(recycleBinTableId);
+            if (original != null) {
+                recycleBinTableIds.put(name, original);
+                if (!tableFilter.isIncluded(original)) {
+                    LOGGER.warn("Skipping changes of table '{}', which is in the recycle bin as '{}' and does not match filters.",
+                            original, name);
+                }
+            }
+            return original;
+        }
+        catch (SQLException e) {
+            LOGGER.warn("Cannot find the original table of '{}' in the recycle bin, the changes are not skipped.", recycleBinTableId, e);
+            closeLobReselectConnection();
+            return null;
+        }
+    }
+
+    /**
+     * Queries the recycle bin for the original table of a recycle bin name, with the connection that is also used
+     * to reselect LOB values, which is not the connection that is mining.
+     *
+     * @param recycleBinTableId the table id with the recycle bin name, should not be {@code null}
+     * @return the original table id, or {@code null} if the name is not in the recycle bin
+     * @throws SQLException if a database exception occurred
+     */
+    @VisibleForTesting
+    protected TableId queryRecycleBinOriginalTable(TableId recycleBinTableId) throws SQLException {
+        return getLobReselectConnection().prepareQueryAndMap(
+                "SELECT OWNER, ORIGINAL_NAME FROM DBA_RECYCLEBIN WHERE OBJECT_NAME=? AND OWNER=? AND TYPE='TABLE'",
+                ps -> {
+                    ps.setString(1, recycleBinTableId.table());
+                    ps.setString(2, recycleBinTableId.schema());
+                },
+                rs -> rs.next() ? new TableId(recycleBinTableId.catalog(), rs.getString(1), rs.getString(2)) : null);
+    }
+
+    private static boolean isRecycleBinName(String tableName) {
+        return tableName.startsWith("BIN$") && tableName.endsWith("==$0") && tableName.length() == 30;
     }
 
     /**
@@ -1957,7 +2059,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             // This is a table that has been dropped and purged
             return true;
         }
-        else if (tableName.startsWith("BIN$") && tableName.endsWith("==$0") && tableName.length() == 30) {
+        else if (isRecycleBinName(tableName)) {
             // This is a table that has been dropped, but not yet purged from the RECYCLEBIN
             return true;
         }
