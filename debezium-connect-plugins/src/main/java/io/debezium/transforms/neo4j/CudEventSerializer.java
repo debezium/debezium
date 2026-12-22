@@ -126,7 +126,7 @@ public class CudEventSerializer {
     private String structToJson(Struct struct) {
         final Map<String, Object> map = new LinkedHashMap<>();
         for (final Field field : struct.schema().fields()) {
-            final var fieldValue = struct.get(field);
+            final var fieldValue = struct.getWithoutDefault(field.name());
             if (fieldValue != null) {
                 map.put(field.name(), toValue(fieldValue));
             }
