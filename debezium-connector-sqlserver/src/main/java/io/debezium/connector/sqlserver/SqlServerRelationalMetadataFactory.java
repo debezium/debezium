@@ -5,10 +5,15 @@
  */
 package io.debezium.connector.sqlserver;
 
+import java.sql.SQLException;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
+
+import org.apache.kafka.connect.errors.RetriableException;
 
 import io.debezium.relational.CaseSensitiveRelationalMetadataFactory;
 import io.debezium.relational.ColumnEditor;
@@ -29,18 +34,26 @@ public class SqlServerRelationalMetadataFactory implements RelationalMetadataFac
     // Database names are compared ignoring case, so that a name spelled differently from the server still matches. On a
     // server with a case-sensitive collation, two captured databases whose names differ only by case would share the mode
     // of the case-sensitive one; that combination is not supported.
-    private volatile Set<String> caseSensitiveDatabases = Set.of();
+    private volatile Collations collations = new Collations(Set.of(), Map.of());
+
+    private record Collations(Set<String> caseSensitiveDatabases, Map<String, SQLException> unreadableDatabases) {
+    }
 
     /**
-     * Registers the databases whose tables are built in the case-sensitive mode. The connector task calls this once at
-     * start, before any table is built.
+     * Registers the collations of the captured databases. The connector task calls this once at start, before any table
+     * is built.
      *
-     * @param databaseNames the names of the case-sensitive databases; never null
+     * @param caseSensitiveDatabases the names of the databases whose tables are built in the case-sensitive mode; never null
+     * @param unreadableDatabases the databases whose collation could not be read, with the error; never null. Asking for an
+     *            editor of a table in one of them throws a {@link RetriableException}, so that the task restarts and reads
+     *            the collation again rather than building the table in a mode that may be wrong.
      */
-    public void setCaseSensitiveDatabasesAtStart(Collection<String> databaseNames) {
+    public void setDatabaseCollationsAtStart(Collection<String> caseSensitiveDatabases, Map<String, SQLException> unreadableDatabases) {
         final Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        names.addAll(databaseNames);
-        this.caseSensitiveDatabases = Collections.unmodifiableSet(names);
+        names.addAll(caseSensitiveDatabases);
+        final Map<String, SQLException> unreadable = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        unreadable.putAll(unreadableDatabases);
+        this.collations = new Collations(Collections.unmodifiableSet(names), Collections.unmodifiableMap(unreadable));
     }
 
     @Override
@@ -68,7 +81,18 @@ public class SqlServerRelationalMetadataFactory implements RelationalMetadataFac
                 : DefaultRelationalMetadataFactory.INSTANCE.tableEditor(tableId);
     }
 
+    // Throws for a table of a database whose collation could not be read, rather than guessing its mode
     private boolean isInCaseSensitiveDatabase(TableId tableId) {
-        return tableId.catalog() != null && caseSensitiveDatabases.contains(tableId.catalog());
+        final String databaseName = tableId.catalog();
+        if (databaseName == null) {
+            return false;
+        }
+        final Collations current = collations;
+        final SQLException readError = current.unreadableDatabases().get(databaseName);
+        if (readError != null) {
+            throw new RetriableException("The collation of database '" + databaseName
+                    + "' could not be read when the connector started, so its tables cannot be built yet", readError);
+        }
+        return current.caseSensitiveDatabases().contains(databaseName);
     }
 }

@@ -18,11 +18,14 @@ import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.assertj.core.api.SoftAssertions;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
+import io.debezium.connector.common.BaseSourceTask;
 import io.debezium.connector.sqlserver.SqlServerConnectorConfig.SnapshotMode;
 import io.debezium.connector.sqlserver.util.TestHelper;
 import io.debezium.data.Envelope;
@@ -441,9 +444,8 @@ public class SqlServerCaseOnlyColumnNamesIT extends AbstractAsyncEngineConnector
         }
         preload(1);
 
-        soft.assertThat(connection.readCaseSensitiveDatabaseNames(List.of(TestHelper.TEST_DATABASE_1, TestHelper.TEST_DATABASE_2)))
-                .as("case-sensitive databases")
-                .containsExactly(TestHelper.TEST_DATABASE_1);
+        soft.assertThat(connection.isCaseSensitiveDatabase(TestHelper.TEST_DATABASE_1)).as("testDB1 is case-sensitive").isTrue();
+        soft.assertThat(connection.isCaseSensitiveDatabase(TestHelper.TEST_DATABASE_2)).as("testDB2 is case-sensitive").isFalse();
 
         final LogInterceptor logInterceptor = new LogInterceptor(JdbcConnection.class);
         start(SqlServerConnector.class, TestHelper.defaultConfig(TestHelper.TEST_DATABASE_1, TestHelper.TEST_DATABASE_2)
@@ -466,5 +468,65 @@ public class SqlServerCaseOnlyColumnNamesIT extends AbstractAsyncEngineConnector
         }
         soft.assertThat(logInterceptor.containsWarnMessage("differ only by case")).isFalse();
         soft.assertAll();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3333")
+    void shouldRestartTaskWhenCollationOfOneDatabaseCannotBeRead() throws Exception {
+        TestHelper.createTestDatabase(TestHelper.TEST_DATABASE_2);
+        try (SqlServerConnection db2 = TestHelper.testConnection(TestHelper.TEST_DATABASE_2)) {
+            db2.execute("CREATE TABLE ci_t (Id int PRIMARY KEY)");
+            TestHelper.enableTableCdc(db2, "ci_t");
+        }
+        final LogInterceptor taskLog = new LogInterceptor(SqlServerConnectorTask.class);
+        final LogInterceptor restartLog = new LogInterceptor(BaseSourceTask.class);
+        // The connector validation opens every database, so testDB2 goes offline only after the connector has started
+        start(SqlServerConnector.class, TestHelper.defaultConfig(TestHelper.TEST_DATABASE_1, TestHelper.TEST_DATABASE_2)
+                .with(SqlServerConnectorConfig.SNAPSHOT_MODE, SnapshotMode.INITIAL)
+                .with(SqlServerConnectorConfig.TABLE_INCLUDE_LIST, "dbo.pair,dbo.ci_t")
+                .with(CommonConnectorConfig.RETRIABLE_RESTART_WAIT, 1000)
+                .build());
+        assertConnectorIsRunning();
+        TestHelper.waitForStreamingStarted();
+
+        setDatabase2State("OFFLINE WITH ROLLBACK IMMEDIATE");
+        try {
+            // Streaming fails on testDB2 and the task restarts. The restarted task cannot read the collation of testDB2, and
+            // starts anyway, as it does without the collation check; it fails again when it reaches testDB2.
+            Awaitility.await().atMost(Duration.ofSeconds(TestHelper.waitTimeForRecords() * 6L))
+                    .until(() -> restartLog.containsMessage("Successfully restarted task"));
+            soft.assertThat(taskLog.containsWarnMessage("Could not read the collation of database '" + TestHelper.TEST_DATABASE_2 + "'"))
+                    .as("warning for testDB2").isTrue();
+        }
+        finally {
+            try {
+                stopConnector();
+            }
+            finally {
+                // The database must be online again, otherwise it cannot be dropped and created again by later tests
+                try {
+                    setDatabase2State("ONLINE");
+                }
+                catch (SQLException e) {
+                    Testing.print("Exception while setting database online " + e.getMessage());
+                }
+                Awaitility.await().atMost(Duration.ofSeconds(120)).pollInterval(Duration.ofSeconds(1)).until(() -> {
+                    try (SqlServerConnection admin = TestHelper.adminConnection()) {
+                        admin.connect();
+                        return admin.queryAndMap("SELECT state_desc FROM sys.databases WHERE name = '" + TestHelper.TEST_DATABASE_2 + "'",
+                                rs -> rs.next() && "ONLINE".equals(rs.getString(1)));
+                    }
+                });
+            }
+        }
+        soft.assertAll();
+    }
+
+    // ALTER DATABASE cannot run inside a transaction, so it uses a new connection
+    private static void setDatabase2State(String state) throws SQLException {
+        try (SqlServerConnection admin = TestHelper.adminConnection()) {
+            admin.connect();
+            admin.execute("ALTER DATABASE " + TestHelper.TEST_DATABASE_2 + " SET " + state);
+        }
     }
 }

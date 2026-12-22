@@ -6,10 +6,14 @@
 package io.debezium.connector.sqlserver;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.sql.SQLException;
 import java.sql.Types;
 import java.util.List;
+import java.util.Map;
 
+import org.apache.kafka.connect.errors.RetriableException;
 import org.junit.jupiter.api.Test;
 
 import io.debezium.doc.FixFor;
@@ -35,7 +39,7 @@ public class SqlServerRelationalMetadataFactoryTest {
 
     private static SqlServerRelationalMetadataFactory factory() {
         final SqlServerRelationalMetadataFactory factory = new SqlServerRelationalMetadataFactory();
-        factory.setCaseSensitiveDatabasesAtStart(List.of("csDb"));
+        factory.setDatabaseCollationsAtStart(List.of("csDb"), Map.of());
         return factory;
     }
 
@@ -99,5 +103,25 @@ public class SqlServerRelationalMetadataFactoryTest {
             assertThat(factory.columnEditor(id).isNameCaseSensitive()).as(id.toString()).isEqualTo(caseSensitive);
             assertThat(pair(factory, id).columns().size() == 2).as(id.toString()).isEqualTo(caseSensitive);
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3333")
+    public void shouldFailRetriablyForTableOfDatabaseWhoseCollationCouldNotBeRead() {
+        final SQLException offline = new SQLException("Database 'offlineDb' cannot be opened because it is offline.");
+        final SqlServerRelationalMetadataFactory factory = new SqlServerRelationalMetadataFactory();
+        factory.setDatabaseCollationsAtStart(List.of("csDb"), Map.of("offlineDb", offline));
+
+        for (TableId id : List.of(new TableId("offlineDb", "dbo", "t"), new TableId("OFFLINEDB", "dbo", "t"))) {
+            assertThatThrownBy(() -> factory.tableEditor(id)).as(id.toString())
+                    .isInstanceOf(RetriableException.class).hasMessageContaining(id.catalog()).hasCause(offline);
+            assertThatThrownBy(() -> factory.columnEditor(id)).as(id.toString())
+                    .isInstanceOf(RetriableException.class).hasCause(offline);
+        }
+
+        // The other databases are not affected
+        assertThat(pair(factory, CS_TABLE).columns()).hasSize(2);
+        assertThat(pair(factory, CI_TABLE).columns()).hasSize(1);
+        assertThat(factory.tableEditor(new TableId(null, "dbo", "t")).isColumnNameCaseSensitive()).isFalse();
     }
 }

@@ -749,27 +749,22 @@ public class SqlServerConnection extends JdbcConnection {
     }
 
     /**
-     * Reads which of the given databases compare identifiers, and so column names, with case. Identifiers follow the
+     * Reads whether the given database compares identifiers, and so column names, with case. Identifiers follow the
      * catalog collation, which differs from the database collation in contained databases, so the comparison runs in
-     * the context of each database.
+     * the context of the database.
      *
-     * @param databaseNames the databases to check; never null
-     * @return the names, as given, of the databases that are case-sensitive; never null
+     * @param databaseName the database to check; never null
+     * @return {@code true} if the database is case-sensitive
+     * @throws SQLException if the database cannot be queried, for example because it is offline
      */
-    public Set<String> readCaseSensitiveDatabaseNames(Collection<String> databaseNames) throws SQLException {
-        final Set<String> caseSensitive = new HashSet<>();
-        for (String databaseName : databaseNames) {
-            final Boolean isCaseSensitive = queryAndMap(replaceDatabaseNamePlaceholder(IS_CASE_SENSITIVE, databaseName),
-                    singleResultMapper(rs -> {
-                        final int value = rs.getInt(1);
-                        // A NULL result is treated as case-insensitive, as before the detection existed
-                        return !rs.wasNull() && value == 1;
-                    }, "Case sensitivity query must return exactly one value"));
-            if (Boolean.TRUE.equals(isCaseSensitive)) {
-                caseSensitive.add(databaseName);
-            }
-        }
-        return caseSensitive;
+    public boolean isCaseSensitiveDatabase(String databaseName) throws SQLException {
+        final Boolean isCaseSensitive = queryAndMap(replaceDatabaseNamePlaceholder(IS_CASE_SENSITIVE, databaseName),
+                singleResultMapper(rs -> {
+                    final int value = rs.getInt(1);
+                    // A NULL result is treated as case-insensitive, as before the detection existed
+                    return !rs.wasNull() && value == 1;
+                }, "Case sensitivity query must return exactly one value"));
+        return Boolean.TRUE.equals(isCaseSensitive);
     }
 
     public String getNameOfChangeTable(String captureName) {
