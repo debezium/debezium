@@ -494,7 +494,7 @@ columnConstraint
     | COMMENT STRING_LITERAL                                                     # commentColumnConstraint
     | COLUMN_FORMAT colformat = (FIXED | DYNAMIC | DEFAULT)                      # formatColumnConstraint
     | STORAGE storageval = (DISK | MEMORY | DEFAULT)                             # storageColumnConstraint
-    | COMPRESSED ('=' (uid | STRING_LITERAL))?                                   # compressedColumnConstraint // MariaDB-specific only
+    | COMPRESSED ('=' (uid | STRING_LITERAL))? (charSet charsetName)?              # compressedColumnConstraint // MariaDB-specific only
     | referenceDefinition                                                        # referenceColumnConstraint
     | COLLATE collationName                                                      # collateColumnConstraint
     | (GENERATED ALWAYS)? AS (

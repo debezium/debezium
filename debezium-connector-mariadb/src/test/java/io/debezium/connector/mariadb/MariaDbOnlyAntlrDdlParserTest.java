@@ -343,6 +343,26 @@ public class MariaDbOnlyAntlrDdlParserTest {
         table = tables.forTable(new TableId(null, "db", "t1"));
         assertThat(table.columns()).hasSize(6);
         assertThat(table.columnWithName("b2")).isNotNull();
+
+        // Trailing charset after COMPRESSED (the reporter's form)
+        parser.parse("CREATE TABLE db.t2 ("
+                + "id INT PRIMARY KEY, "
+                + "a TEXT COMPRESSED CHARACTER SET utf8mb4, "
+                + "b TEXT CHARACTER SET latin1 COMPRESSED, "
+                + "c TEXT COMPRESSED, "
+                + "d TEXT COMPRESSED=zlib, "
+                + "e VARCHAR(50) COMPRESSED=zlib CHARSET utf8mb4 NOT NULL, "
+                + "f MEDIUMTEXT COMPRESSED CHARACTER SET utf8mb3 COMMENT 'c')", tables);
+        assertThat(parser.getParsingExceptionsFromWalker()).isEmpty();
+        table = tables.forTable(new TableId(null, "db", "t2"));
+        assertThat(table.columns()).hasSize(7);
+        assertThat(table.columnWithName("a").charsetName()).isEqualTo("utf8mb4");
+        assertThat(table.columnWithName("b").charsetName()).isEqualTo("latin1");
+        assertThat(table.columnWithName("c").charsetName()).isNull();
+        assertThat(table.columnWithName("d").charsetName()).isNull();
+        assertThat(table.columnWithName("e").charsetName()).isEqualTo("utf8mb4");
+        assertThat(table.columnWithName("e").isOptional()).isFalse();
+        assertThat(table.columnWithName("f").charsetName()).isEqualTo("utf8mb3");
     }
 
     private void assertColumn(Table table, String name, String typeName, int jdbcType, int length,

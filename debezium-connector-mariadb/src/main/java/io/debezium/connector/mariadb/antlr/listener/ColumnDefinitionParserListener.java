@@ -145,6 +145,16 @@ public class ColumnDefinitionParserListener extends MariaDBParserBaseListener {
     }
 
     @Override
+    public void enterCompressedColumnConstraint(MariaDBParser.CompressedColumnConstraintContext ctx) {
+        // Trailing form: TEXT COMPRESSED CHARACTER SET utf8mb4
+        String charsetName = parser.extractCharset(ctx.charsetName(), null);
+        if (charsetName != null) {
+            columnEditor.charsetName(charsetName);
+        }
+        super.enterCompressedColumnConstraint(ctx);
+    }
+
+    @Override
     public void enterAutoIncrementColumnConstraint(MariaDBParser.AutoIncrementColumnConstraintContext ctx) {
         columnEditor.autoIncremented(true);
         columnEditor.generated(true);
