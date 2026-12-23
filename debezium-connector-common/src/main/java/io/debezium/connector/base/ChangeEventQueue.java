@@ -204,7 +204,7 @@ public class ChangeEventQueue<T extends Sizeable> implements ChangeEventQueueMet
      * @param record
      *            the record to be enqueued
      * @throws InterruptedException
-     *             if this thread has been interrupted
+     *             if this thread has been interrupted, or if the queue is full and has been {@link #shutdown() shut down}
      */
     public void enqueue(T record) throws InterruptedException {
         if (record == null) {
@@ -279,7 +279,7 @@ public class ChangeEventQueue<T extends Sizeable> implements ChangeEventQueueMet
 
             while (isQueueFull()) {
                 if (shuttingDown) {
-                    throw new InterruptedException("ChangeEventQueue is shutting down, abandoning enqueue");
+                    throw new ChangeEventQueueShutdownException();
                 }
                 // signal poll() to drain queue
                 this.isFull.signalAll();
@@ -387,7 +387,7 @@ public class ChangeEventQueue<T extends Sizeable> implements ChangeEventQueueMet
 
     /**
      * Releases producers blocked on a full queue. From then on, an enqueue into a full queue fails
-     * with {@link InterruptedException} instead of waiting. Enqueues that find capacity still succeed,
+     * with {@link ChangeEventQueueShutdownException} instead of waiting. Enqueues that find capacity still succeed,
      * and queued records are kept.
      */
     public void shutdown() {

@@ -38,8 +38,10 @@ import io.debezium.annotation.ConnectorSpecific;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
 import io.debezium.connector.base.ChangeEventQueue;
+import io.debezium.connector.base.ChangeEventQueueShutdownException;
 import io.debezium.connector.common.BaseSourceConnector;
 import io.debezium.data.Envelope;
+import io.debezium.doc.FixFor;
 import io.debezium.heartbeat.Heartbeat.ScheduledHeartbeat;
 import io.debezium.pipeline.metrics.SnapshotChangeEventSourceMetrics;
 import io.debezium.pipeline.metrics.StreamingChangeEventSourceMetrics;
@@ -102,6 +104,7 @@ public class ChangeEventSourceCoordinatorTest {
 
     @Test
     @SuppressWarnings({ "rawtypes", "unchecked" })
+    @FixFor("debezium/dbz#2758")
     public void testStopReleasesProducerBlockedOnFullQueue() throws Exception {
         ChangeEventQueue<DataChangeEvent> queue = new ChangeEventQueue.Builder<DataChangeEvent>()
                 .maxBatchSize(1)
@@ -137,10 +140,7 @@ public class ChangeEventSourceCoordinatorTest {
 
         coordinator.stop();
 
-        // without the release, the producer would be interrupted after the executor shutdown timeout and have no such message
-        assertThatThrownBy(producer::get)
-                .hasCauseInstanceOf(InterruptedException.class)
-                .hasMessageContaining("ChangeEventQueue is shutting down");
+        assertThatThrownBy(producer::get).hasCauseInstanceOf(ChangeEventQueueShutdownException.class);
     }
 
     @Test

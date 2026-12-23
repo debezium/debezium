@@ -26,6 +26,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import io.debezium.config.CommonConnectorConfig;
+import io.debezium.doc.FixFor;
 import io.debezium.pipeline.DataChangeEvent;
 import io.debezium.util.LoggingContext;
 
@@ -302,6 +303,7 @@ public class ChangeEventQueueTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#2758")
     void shouldReleaseBlockedProducerOnShutdown() throws InterruptedException {
         ChangeEventQueue<DataChangeEvent> queue = createFullQueue();
         FutureTask<Void> enqueue = enqueueTask(queue);
@@ -317,6 +319,7 @@ public class ChangeEventQueueTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#2758")
     void shouldRejectEveryRecordWhenFullAfterShutdown() throws InterruptedException {
         ChangeEventQueue<DataChangeEvent> queue = createFullQueue();
 
@@ -331,6 +334,7 @@ public class ChangeEventQueueTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#2758")
     void shouldAcceptRecordsWhenNotFullAfterShutdown() throws InterruptedException {
         ChangeEventQueue<DataChangeEvent> queue = createQueue();
 
@@ -367,9 +371,7 @@ public class ChangeEventQueueTest {
 
     /** Fails if the producer is still blocked after 5 seconds, or if its record was accepted. */
     private static void assertRejected(FutureTask<Void> enqueue) {
-        assertThatThrownBy(() -> enqueue.get(5, TimeUnit.SECONDS))
-                .hasCauseInstanceOf(InterruptedException.class)
-                .hasMessageContaining("ChangeEventQueue is shutting down");
+        assertThatThrownBy(() -> enqueue.get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(ChangeEventQueueShutdownException.class);
     }
 
     private static Thread getWriter(ChangeEventQueue<DataChangeEvent> queue, int noOfEvents) {

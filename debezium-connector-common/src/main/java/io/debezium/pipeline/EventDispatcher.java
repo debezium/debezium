@@ -29,6 +29,7 @@ import org.slf4j.LoggerFactory;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.connector.SnapshotRecord;
 import io.debezium.connector.base.ChangeEventQueue;
+import io.debezium.connector.base.ChangeEventQueueShutdownException;
 import io.debezium.connector.common.DebeziumHeaderProducer;
 import io.debezium.data.Envelope;
 import io.debezium.data.Envelope.Operation;
@@ -266,6 +267,10 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
                 }
             });
         }
+        catch (ChangeEventQueueShutdownException e) {
+            // The connector is stopping, so don't handle this as a failed event
+            throw e;
+        }
         catch (Exception e) {
             handleEventProcessingFailure(e, changeRecordEmitter.getOffset());
         }
@@ -362,6 +367,10 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
             dispatchHeartbeatEvent(changeRecordEmitter.getPartition(), changeRecordEmitter.getOffset());
 
             return handled;
+        }
+        catch (ChangeEventQueueShutdownException e) {
+            // The connector is stopping, so don't handle this as a failed event
+            throw e;
         }
         catch (Exception e) {
             handleEventProcessingFailure(e, changeRecordEmitter.getOffset());
