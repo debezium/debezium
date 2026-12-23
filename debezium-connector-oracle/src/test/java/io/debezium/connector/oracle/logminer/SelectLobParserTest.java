@@ -414,4 +414,61 @@ public class SelectLobParserTest {
         assertThat(entry.getNewValues()[3]).isNull();
         assertThat(entry.getOldValues()[4]).isNull();
     }
+
+    @Test
+    @FixFor("debezium/dbz#3348")
+    public void shouldKeepQuotedNullTextInLobSelectWhereClauseCapturedFromLogMiner() throws Exception {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.LOB_NULL_TEXT"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("V").create())
+                .addColumn(Column.editor().name("CH").create())
+                .addColumn(Column.editor().name("N").create())
+                .addColumn(Column.editor().name("D").create())
+                .addColumn(Column.editor().name("TS").create())
+                .addColumn(Column.editor().name("C").create())
+                .addColumn(Column.editor().name("B").create())
+                .addColumn(Column.editor().name("O").create())
+                .create();
+
+        // SQL_REDO captured from an Oracle 26ai LogMiner session, where a LOB was changed without an UPDATE of its row
+        final String preamble = "DECLARE \n" +
+                " loc_c CLOB; \n" +
+                " buf_c VARCHAR2(6210); \n" +
+                " loc_b BLOB; \n" +
+                " buf_b RAW(6210); \n" +
+                " loc_nc NCLOB; \n" +
+                " buf_nc NVARCHAR2(6210); \n" +
+                "BEGIN\n";
+
+        // V and CH hold the text NULL
+        LogMinerDmlEntry entry = parser.parse(preamble +
+                " select \"B\" into loc_b from \"DEBEZIUM\".\"LOB_NULL_TEXT\" where \"ID\" = '6' and \"V\" = 'NULL'" +
+                " and \"CH\" = 'NULL      ' and \"N\" = '6.25' and \"D\" = TO_DATE('07-DEC-26', 'DD-MON-RR')" +
+                " and \"TS\" = TO_TIMESTAMP('07-DEC-26 10.11.12.123456 AM') and \"O\" = 'o6' for update;", table);
+        for (Object[] values : new Object[][]{ entry.getOldValues(), entry.getNewValues() }) {
+            assertThat(values[1]).isEqualTo("NULL");
+            assertThat(values[2]).isEqualTo("NULL      ");
+            assertThat(values[8]).isEqualTo("o6");
+        }
+
+        // V holds the text null
+        entry = parser.parse(preamble +
+                " select \"C\" into loc_c from \"DEBEZIUM\".\"LOB_NULL_TEXT\" where \"ID\" = '7' and \"V\" = 'null'" +
+                " and \"CH\" = 'c''7       ' and \"N\" = '7.25' and \"D\" = TO_DATE('08-DEC-26', 'DD-MON-RR')" +
+                " and \"TS\" = TO_TIMESTAMP('08-DEC-26 10.11.12.123456 AM') and \"O\" = 'o7' for update;", table);
+        for (Object[] values : new Object[][]{ entry.getOldValues(), entry.getNewValues() }) {
+            assertThat(values[1]).isEqualTo("null");
+        }
+
+        // O, the last column of the where-clause, holds the text NULL
+        entry = parser.parse(preamble +
+                " select \"C\" into loc_c from \"DEBEZIUM\".\"LOB_NULL_TEXT\" where \"ID\" = '10' and \"V\" = 'v10'" +
+                " and \"CH\" = 'c''10      ' and \"N\" = '10.25' and \"D\" = TO_DATE('11-DEC-26', 'DD-MON-RR')" +
+                " and \"TS\" = TO_TIMESTAMP('11-DEC-26 10.11.12.123456 AM') and \"O\" = 'NULL' for update;", table);
+        for (Object[] values : new Object[][]{ entry.getOldValues(), entry.getNewValues() }) {
+            assertThat(values[1]).isEqualTo("v10");
+            assertThat(values[8]).isEqualTo("NULL");
+        }
+    }
 }
