@@ -17,11 +17,13 @@ import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import io.debezium.config.CommonConnectorConfig;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.SnapshotMode;
 import io.debezium.connector.postgresql.connection.PostgresConnection;
 import io.debezium.connector.postgresql.connection.ReplicationConnection;
 import io.debezium.doc.FixFor;
 import io.debezium.junit.SkipWhenDatabaseVersion;
+import io.debezium.processors.reselect.ReselectColumnsPostProcessor;
 import io.debezium.relational.RelationalDatabaseConnectorConfig;
 
 /**
@@ -155,5 +157,103 @@ public class VectorDatabaseIT extends AbstractRecordsProducerTest {
         var rec = ((Struct) recs.get(0).value());
         Assertions.assertThat(rec.schema().field("after").schema().field("f_vector").schema().name()).isEqualTo("io.debezium.data.DoubleVector");
         Assertions.assertThat(rec.getStruct("after").getArray("f_vector")).isEqualTo(List.of(1.0, 2.0, 3.0));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3368")
+    void shouldEmitArrayPlaceholderForUnchangedToastedVectors() throws Exception {
+        TestHelper.execute(
+                "CREATE TABLE pgvector.table_vector_toast (pk SERIAL, not_toast integer, f_vector pgvector.vector(1024) NOT NULL,"
+                        // pgvector types use external storage, so values this large are stored out of line
+                        + " f_halfvec pgvector.halfvec(2000) NOT NULL, PRIMARY KEY(pk));");
+
+        start(PostgresConnector.class, TestHelper.defaultConfig()
+                .with(PostgresConnectorConfig.SNAPSHOT_MODE, SnapshotMode.NO_DATA)
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "pgvector.table_vector_toast")
+                .with(CommonConnectorConfig.EVENT_CONVERTING_FAILURE_HANDLING_MODE, "fail")
+                .build());
+        assertConnectorIsRunning();
+        waitForStreamingRunning("postgres", TestHelper.TEST_SERVER);
+
+        TestHelper.execute("INSERT INTO pgvector.table_vector_toast (not_toast, f_vector, f_halfvec)"
+                + " SELECT 10, (SELECT array_agg(g::real) FROM generate_series(1, 1024) g)::pgvector.vector(1024),"
+                + " (SELECT array_agg(g::real) FROM generate_series(1, 2000) g)::pgvector.halfvec(2000);");
+        TestHelper.execute("UPDATE pgvector.table_vector_toast SET not_toast = 2;");
+
+        var recs = consumeRecordsByTopic(2).recordsForTopic("test_server.pgvector.table_vector_toast");
+        Assertions.assertThat(recs).hasSize(2);
+
+        var inserted = ((Struct) recs.get(0).value()).getStruct("after");
+        Assertions.assertThat(inserted.getArray("f_vector")).hasSize(1024);
+        Assertions.assertThat(inserted.getArray("f_halfvec")).hasSize(2000);
+
+        var updateRecord = (Struct) recs.get(1).value();
+        Assertions.assertThat(updateRecord.getStruct("before")).isNull();
+        Assertions.assertThat(updateRecord.schema().field("after").schema().field("f_vector").schema().name()).isEqualTo("io.debezium.data.DoubleVector");
+        Assertions.assertThat(updateRecord.schema().field("after").schema().field("f_halfvec").schema().name()).isEqualTo("io.debezium.data.FloatVector");
+        var updated = updateRecord.getStruct("after");
+        Assertions.assertThat(updated.getInt32("not_toast")).isEqualTo(2);
+        Assertions.assertThat(updated.getArray("f_vector")).isEqualTo(DecoderDifferences.toastedValueDoublePlaceholder());
+        Assertions.assertThat(updated.getArray("f_halfvec")).isEqualTo(DecoderDifferences.toastedValueFloatPlaceholder());
+        assertConnectorIsRunning();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3368")
+    void shouldHandleUnchangedToastedSparseVectorAsConversionFailure() throws Exception {
+        TestHelper.execute(
+                "CREATE TABLE pgvector.table_sparsevec_toast (pk SERIAL, not_toast integer, f_sparsevec pgvector.sparsevec(30000), PRIMARY KEY(pk));");
+
+        // the explicit conversion error is handled by the default failure handling mode (warn), so the nullable column arrives as null
+        start(PostgresConnector.class, TestHelper.defaultConfig()
+                .with(PostgresConnectorConfig.SNAPSHOT_MODE, SnapshotMode.NO_DATA)
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "pgvector.table_sparsevec_toast")
+                .build());
+        assertConnectorIsRunning();
+        waitForStreamingRunning("postgres", TestHelper.TEST_SERVER);
+
+        TestHelper.execute("INSERT INTO pgvector.table_sparsevec_toast (not_toast, f_sparsevec)"
+                + " SELECT 10, ('{' || string_agg(g || ':' || g, ',') || '}/30000')::pgvector.sparsevec FROM generate_series(1, 1000) g;");
+        TestHelper.execute("UPDATE pgvector.table_sparsevec_toast SET not_toast = 2;");
+
+        var recs = consumeRecordsByTopic(2).recordsForTopic("test_server.pgvector.table_sparsevec_toast");
+        Assertions.assertThat(recs).hasSize(2);
+        Assertions.assertThat(((Struct) recs.get(0).value()).getStruct("after").getStruct("f_sparsevec").getMap("vector")).hasSize(1000);
+
+        var updated = ((Struct) recs.get(1).value()).getStruct("after");
+        Assertions.assertThat(updated.getInt32("not_toast")).isEqualTo(2);
+        Assertions.assertThat(updated.getStruct("f_sparsevec")).isNull();
+        assertConnectorIsRunning();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3368")
+    void shouldReselectUnchangedToastedVectors() throws Exception {
+        TestHelper.execute(
+                "CREATE TABLE pgvector.table_vector_reselect (pk SERIAL, not_toast integer, f_vector pgvector.vector(1024) NOT NULL,"
+                        + " f_halfvec pgvector.halfvec(2000) NOT NULL, PRIMARY KEY(pk));");
+
+        start(PostgresConnector.class, TestHelper.defaultConfig()
+                .with(PostgresConnectorConfig.SNAPSHOT_MODE, SnapshotMode.NO_DATA)
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "pgvector.table_vector_reselect")
+                .with(PostgresConnectorConfig.CUSTOM_POST_PROCESSORS, "reselector")
+                .with("post.processors.reselector.type", ReselectColumnsPostProcessor.class.getName())
+                .build());
+        assertConnectorIsRunning();
+        waitForStreamingRunning("postgres", TestHelper.TEST_SERVER);
+
+        TestHelper.execute("INSERT INTO pgvector.table_vector_reselect (not_toast, f_vector, f_halfvec)"
+                + " SELECT 10, (SELECT array_agg(g::real) FROM generate_series(1, 1024) g)::pgvector.vector(1024),"
+                + " (SELECT array_agg(g::real) FROM generate_series(1, 2000) g)::pgvector.halfvec(2000);");
+        TestHelper.execute("UPDATE pgvector.table_vector_reselect SET not_toast = 2;");
+
+        var recs = consumeRecordsByTopic(2).recordsForTopic("test_server.pgvector.table_vector_reselect");
+        Assertions.assertThat(recs).hasSize(2);
+
+        // the post processor recognizes the placeholder and replaces it with the value read from the table
+        var updated = ((Struct) recs.get(1).value()).getStruct("after");
+        Assertions.assertThat(updated.getInt32("not_toast")).isEqualTo(2);
+        Assertions.assertThat(updated.getArray("f_vector")).hasSize(1024).startsWith(1.0, 2.0, 3.0);
+        Assertions.assertThat(updated.getArray("f_halfvec")).hasSize(2000).startsWith(1.0f, 2.0f, 3.0f);
     }
 }
