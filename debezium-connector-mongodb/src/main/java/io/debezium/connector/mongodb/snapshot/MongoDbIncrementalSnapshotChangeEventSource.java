@@ -812,7 +812,7 @@ public class MongoDbIncrementalSnapshotChangeEventSource
     }
 
     @Override
-    public void processMessage(MongoDbPartition partition, DataCollectionId dataCollectionId, Object key,
+    public void processMessage(MongoDbPartition partition, DataCollectionId dataCollectionId, Object key, Struct value,
                                OffsetContext offsetContext)
             throws InterruptedException {
         context = (IncrementalSnapshotContext<CollectionId>) offsetContext.getIncrementalSnapshotContext();

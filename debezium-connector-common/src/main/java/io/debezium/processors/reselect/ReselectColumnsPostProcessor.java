@@ -5,10 +5,8 @@
  */
 package io.debezium.processors.reselect;
 
-import java.nio.ByteBuffer;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,8 +17,6 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import org.apache.kafka.common.config.ConfigDef;
-import org.apache.kafka.connect.data.Schema;
-import org.apache.kafka.connect.data.Schema.Type;
 import org.apache.kafka.connect.data.Struct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,7 +32,6 @@ import io.debezium.config.Field;
 import io.debezium.config.Instantiator;
 import io.debezium.connector.AbstractSourceInfo;
 import io.debezium.data.Envelope;
-import io.debezium.data.Json;
 import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.VariableScaleDecimal;
 import io.debezium.function.Predicates;
@@ -50,11 +45,11 @@ import io.debezium.relational.RelationalDatabaseConnectorConfig;
 import io.debezium.relational.RelationalDatabaseSchema;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
+import io.debezium.relational.UnavailableValueDetector;
 import io.debezium.relational.ValueConverter;
 import io.debezium.relational.ValueConverterProvider;
 import io.debezium.service.spi.ServiceRegistry;
 import io.debezium.service.spi.ServiceRegistryAware;
-import io.debezium.util.ByteBuffers;
 import io.debezium.util.Strings;
 
 /**
@@ -109,12 +104,7 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
     private ReselectColumnCache reselectCache;
     private JdbcConnection jdbcConnection;
     private ValueConverterProvider valueConverterProvider;
-    private String unavailableValuePlaceholder;
-    private ByteBuffer unavailableValuePlaceholderBytes;
-    private Map<String, String> unavailableValuePlaceholderMap;
-    private String unavailableValuePlaceholderJson;
-    private List<Integer> unavailablePlaceholderIntArray;
-    private List<Long> unavailablePlaceholderLongArray;
+    private UnavailableValueDetector unavailableValueDetector;
     private RelationalDatabaseSchema schema;
     private RelationalDatabaseConnectorConfig connectorConfig;
     private CustomConverterRegistry customConverterRegistry;
@@ -406,18 +396,7 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
     public void injectBeanRegistry(BeanRegistry beanRegistry) {
         this.connectorConfig = beanRegistry.lookupByName(StandardBeanNames.CONNECTOR_CONFIG, RelationalDatabaseConnectorConfig.class);
 
-        // Various unavailable value placeholders
-        this.unavailableValuePlaceholder = new String(connectorConfig.getUnavailableValuePlaceholder());
-        this.unavailableValuePlaceholderBytes = ByteBuffer.wrap(connectorConfig.getUnavailableValuePlaceholder());
-        this.unavailableValuePlaceholderMap = Map.of(this.unavailableValuePlaceholder, this.unavailableValuePlaceholder);
-        this.unavailableValuePlaceholderJson = "{\"" + this.unavailableValuePlaceholder + "\":\"" + this.unavailableValuePlaceholder + "\"}";
-        unavailablePlaceholderIntArray = new ArrayList<>(unavailableValuePlaceholderBytes.limit());
-        unavailablePlaceholderLongArray = new ArrayList<>(unavailableValuePlaceholderBytes.limit());
-        for (byte b : unavailableValuePlaceholderBytes.array()) {
-            unavailablePlaceholderIntArray.add((int) b);
-            unavailablePlaceholderLongArray.add((long) b);
-        }
-
+        this.unavailableValueDetector = new UnavailableValueDetector(connectorConfig.getUnavailableValuePlaceholder());
         this.valueConverterProvider = beanRegistry.lookupByName(StandardBeanNames.VALUE_CONVERTER, ValueConverterProvider.class);
         this.jdbcConnection = beanRegistry.lookupByName(StandardBeanNames.JDBC_CONNECTION, JdbcConnection.class);
         this.schema = beanRegistry.lookupByName(StandardBeanNames.DATABASE_SCHEMA, RelationalDatabaseSchema.class);
@@ -508,7 +487,7 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
                 continue;
             }
             final Object value = after.get(field);
-            if (reselectUnavailableValues && isUnavailableValueHolder(field, value)) {
+            if (reselectUnavailableValues && unavailableValueDetector.isUnavailable(field, value)) {
                 final String fullyQualifiedName = jdbcConnection.getQualifiedTableName(tableId) + ":" + column.name();
                 if (selector.test(fullyQualifiedName)) {
                     LOGGER.debug("Adding column {} for table {} to re-select list due to unavailable value placeholder.",
@@ -525,63 +504,6 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
             }
         }
         return columnSelections;
-    }
-
-    private boolean isUnavailableValueHolder(org.apache.kafka.connect.data.Field field, Object value) {
-        if (unavailableValuePlaceholder != null) {
-            if (field.schema().type() == Schema.Type.ARRAY && value != null) {
-                // Special use case to inspect by element
-                final Collection<?> values = (Collection<?>) value;
-                for (Object collectionValue : values) {
-                    if (isUnavailableValueHolder(field.schema().valueSchema(), collectionValue)) {
-                        return true;
-                    }
-                }
-                // Case for whole array value representing unavailable value
-                return isUnavailableArrayValueHolder(field.schema(), value);
-            }
-            else {
-                return isUnavailableValueHolder(field.schema(), value);
-            }
-        }
-        return false;
-    }
-
-    private boolean isUnavailableValueHolder(Schema schema, Object value) {
-        switch (schema.type()) {
-            case BYTES:
-                if (value instanceof byte[] valueArray) {
-                    return ByteBuffers.equals(unavailableValuePlaceholderBytes, valueArray);
-                }
-                else if (value instanceof ByteBuffer valueBuffer) {
-                    return unavailableValuePlaceholderBytes.equals(valueBuffer);
-                }
-                return false;
-            case MAP:
-                return unavailableValuePlaceholderMap.equals(value);
-            case STRING:
-                // Both PostgreSQL HSTORE and JSON/JSONB have a schema name of "json".
-                // PostgreSQL HSTORE fields use a JSON-like unavailable value placeholder, e.g., {"key":"value"},
-                // while JSON/JSONB fields use a simple string placeholder.
-                // This condition is needed to handle both cases:
-                // - HSTORE unavailable value placeholders (as JSON objects)
-                // - JSON/JSONB unavailable value placeholders (as strings)
-                final boolean isJsonAndUnavailable = Json.LOGICAL_NAME.equals(schema.name()) && unavailableValuePlaceholderJson.equals(value);
-                return unavailableValuePlaceholder.equals(value) || isJsonAndUnavailable;
-        }
-        return false;
-    }
-
-    private boolean isUnavailableArrayValueHolder(Schema schema, Object value) {
-        assert schema.type() == Type.ARRAY;
-        switch (schema.valueSchema().type()) {
-            case INT32:
-                return unavailablePlaceholderIntArray.equals(value);
-            case INT64:
-                return unavailablePlaceholderLongArray.equals(value);
-            default:
-                return false;
-        }
     }
 
     private Object getConvertedValue(TableId tableId, Column column, org.apache.kafka.connect.data.Field field, Object value) {

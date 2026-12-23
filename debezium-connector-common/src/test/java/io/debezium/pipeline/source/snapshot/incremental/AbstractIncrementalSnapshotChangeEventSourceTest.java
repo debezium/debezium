@@ -22,6 +22,7 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
 import java.sql.Types;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -42,6 +43,7 @@ import org.mockito.quality.Strictness;
 import io.debezium.config.Configuration;
 import io.debezium.config.EnumeratedValue;
 import io.debezium.connector.SourceInfoStructMaker;
+import io.debezium.data.Envelope;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.junit.relational.TestRelationalDatabaseConfig;
@@ -129,6 +131,41 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
         context.addDataCollectionNamesToSnapshot("signal-1", List.of(dataCollectionIds), List.of(), "");
         doReturn(context).when(offsetContext).getIncrementalSnapshotContext();
         return context;
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3362")
+    public void shouldFillUnavailableValuesFromRowRemovedFromWindow() {
+        final Schema keySchema = SchemaBuilder.struct().field("id", Schema.INT32_SCHEMA).build();
+        final Schema rowSchema = SchemaBuilder.struct()
+                .field("id", Schema.INT32_SCHEMA)
+                .field("counter", Schema.INT32_SCHEMA)
+                .field("payload", Schema.STRING_SCHEMA)
+                .build();
+        final Schema sourceSchema = SchemaBuilder.struct().build();
+        final Envelope envelope = Envelope.defineSchema().withName("a.Envelope").withRecord(rowSchema).withSource(sourceSchema).build();
+        final Object[] snapshotRow = { 1, 1, "actual value" };
+
+        final TableSchema tableSchema = mock(TableSchema.class);
+        when(tableSchema.valueFromColumnData(snapshotRow))
+                .thenReturn(new Struct(rowSchema).put("id", 1).put("counter", 1).put("payload", "actual value"));
+        final RelationalDatabaseSchema databaseSchema = mock(RelationalDatabaseSchema.class);
+        when(databaseSchema.schemaFor(CHUNK_TABLE_ID)).thenReturn(tableSchema);
+
+        source = newSource(databaseSchema);
+        source.context = new SignalBasedIncrementalSnapshotContext<>();
+        source.context.addDataCollectionNamesToSnapshot("signal-1", List.of("public.a"), List.of(), "");
+        final Struct key = new Struct(keySchema).put("id", 1);
+        source.window.put(key, snapshotRow);
+
+        final Struct after = new Struct(rowSchema).put("id", 1).put("counter", 2)
+                .put("payload", RelationalDatabaseConnectorConfig.DEFAULT_UNAVAILABLE_VALUE_PLACEHOLDER);
+        source.deduplicateWindow(CHUNK_TABLE_ID, key, envelope.update(null, after, new Struct(sourceSchema), Instant.EPOCH));
+
+        assertThat(source.window).isEmpty();
+        // Only the unavailable value comes from the snapshot row, the streamed event is otherwise kept
+        assertThat(after.getString("payload")).isEqualTo("actual value");
+        assertThat(after.getInt32("counter")).isEqualTo(2);
     }
 
     @Test

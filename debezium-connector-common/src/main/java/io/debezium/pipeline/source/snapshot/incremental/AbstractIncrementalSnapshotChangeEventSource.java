@@ -29,12 +29,14 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Struct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.debezium.DebeziumException;
 import io.debezium.annotation.NotThreadSafe;
+import io.debezium.data.Envelope;
 import io.debezium.data.SpecialValueDecimal;
 import io.debezium.data.ValueWrapper;
 import io.debezium.jdbc.JdbcConnection;
@@ -58,6 +60,7 @@ import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 import io.debezium.relational.TableSchema;
 import io.debezium.relational.Tables;
+import io.debezium.relational.UnavailableValueDetector;
 import io.debezium.schema.DatabaseSchema;
 import io.debezium.schema.SchemaChangeEvent;
 import io.debezium.spi.schema.DataCollectionId;
@@ -82,6 +85,8 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
     private final SnapshotProgressListener<P> progressListener;
     private final DataChangeEventListener<P> dataListener;
     private long totalRowsScanned = 0;
+
+    private final UnavailableValueDetector unavailableValueDetector;
 
     private Table currentTable;
 
@@ -109,6 +114,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         this.progressListener = progressListener;
         this.dataListener = dataChangeEventListener;
         this.notificationService = notificationService;
+        this.unavailableValueDetector = new UnavailableValueDetector(config.getUnavailableValuePlaceholder());
     }
 
     @Override
@@ -199,14 +205,38 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         return new SnapshotChangeRecordEmitter<>(partition, offsetContext, row, clock, connectorConfig);
     }
 
-    protected void deduplicateWindow(DataCollectionId dataCollectionId, Object key) {
+    protected void deduplicateWindow(DataCollectionId dataCollectionId, Object key, Struct value) {
         if (context.currentDataCollectionId() == null || !context.currentDataCollectionId().getId().equals(dataCollectionId)) {
             return;
         }
         if (key instanceof Struct) {
-            if (window.remove((Struct) key) != null) {
+            final Object[] snapshotRow = window.remove((Struct) key);
+            if (snapshotRow != null) {
                 LOGGER.info("Removed '{}' from window", maybeRedactSensitiveData(key));
+                fillUnavailableValues((TableId) dataCollectionId, value, snapshotRow);
             }
+        }
+    }
+
+    /**
+     * Replaces the unavailable values of a streamed event with those of the snapshot row it supersedes.
+     * The row is not emitted, so it may hold the only copy of these values, e.g. of unchanged TOASTed
+     * columns in PostgreSQL. A later change of such a column has its own event with the new value.
+     */
+    private void fillUnavailableValues(TableId tableId, Struct value, Object[] snapshotRow) {
+        final Struct after = value == null ? null : value.getStruct(Envelope.FieldName.AFTER);
+        if (after == null) {
+            return;
+        }
+        Struct snapshotAfter = null;
+        for (Field field : after.schema().fields()) {
+            if (!unavailableValueDetector.isUnavailable(field, after.get(field))) {
+                continue;
+            }
+            if (snapshotAfter == null) {
+                snapshotAfter = databaseSchema.schemaFor(tableId).valueFromColumnData(snapshotRow);
+            }
+            after.put(field, snapshotAfter.get(field.name()));
         }
     }
 
