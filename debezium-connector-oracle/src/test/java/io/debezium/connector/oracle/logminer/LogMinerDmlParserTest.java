@@ -102,9 +102,11 @@ public class LogMinerDmlParserTest {
 
         final String update = "update \"DEBEZIUM\".\"FLOAT_SPECIAL\" set \"BF\" = '-Inf', \"BD\" = 'Nan' " +
                 "where \"ID\" = '101' and \"BF\" = 'Nan' and \"BD\" = 'Inf';";
-        final LogMinerDmlEntry entry = fastDmlParser.parse(update, table);
-        assertThat(entry.getOldValues()).containsExactly("101", "Nan", "Inf");
-        assertThat(entry.getNewValues()).containsExactly("101", "-Inf", "Nan");
+        for (LogMinerDmlParser parser : new LogMinerDmlParser[]{ fastDmlParser, columnResolverDmlParser }) {
+            final LogMinerDmlEntry entry = parser.parse(update, table);
+            assertThat(entry.getOldValues()).containsExactly("101", "Nan", "Inf");
+            assertThat(entry.getNewValues()).containsExactly("101", "-Inf", "Nan");
+        }
     }
 
     @Test
