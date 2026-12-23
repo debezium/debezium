@@ -400,4 +400,20 @@ class KafkaDebeziumSinkRecordTest {
         assertThat(filtered.schema().fields()).hasSize(1);
         assertThat(filtered.get("id")).isEqualTo((byte) 1);
     }
+
+    @FixFor("debezium/dbz#3367")
+    @Test
+    void filteredPayloadShouldKeepNullOfFieldWithDefault() {
+        final var schema = SchemaBuilder.struct()
+                .field("id", Schema.INT8_SCHEMA)
+                .field("name", SchemaBuilder.string().optional().defaultValue("dflt").build())
+                .build();
+        final var kafkaRecord = new SinkRecord(TOPIC, 0, Schema.INT8_SCHEMA, (byte) 1, schema,
+                new Struct(schema).put("id", (byte) 1).put("name", null), 0);
+        final var record = new KafkaDebeziumSinkRecord(kafkaRecord, CE_PATTERN);
+
+        final var filtered = record.getFilteredPayload(null);
+        assertThat(filtered.get("id")).isEqualTo((byte) 1);
+        assertThat(filtered.getWithoutDefault("name")).isNull();
+    }
 }
