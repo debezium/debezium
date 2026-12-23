@@ -38,6 +38,16 @@ public interface IncrementalSnapshotChangeEventSource<P extends Partition, T ext
      */
     void processMessage(P partition, DataCollectionId dataCollectionId, Object key, Struct value, OffsetContext offsetContext) throws InterruptedException;
 
+    /**
+     * Processes a streamed event without its value, so no values are filled in from the snapshot.
+     *
+     * @deprecated override and call {@link #processMessage(Partition, DataCollectionId, Object, Struct, OffsetContext)} instead
+     */
+    @Deprecated
+    default void processMessage(P partition, DataCollectionId dataCollectionId, Object key, OffsetContext offsetContext) throws InterruptedException {
+        processMessage(partition, dataCollectionId, key, null, offsetContext);
+    }
+
     void init(P partition, OffsetContext offsetContext);
 
     void addDataCollectionNamesToSnapshot(SignalPayload<P> signalPayload, SnapshotConfiguration snapshotConfiguration)
