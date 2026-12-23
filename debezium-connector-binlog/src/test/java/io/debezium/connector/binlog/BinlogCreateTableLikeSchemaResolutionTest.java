@@ -7,9 +7,20 @@ package io.debezium.connector.binlog;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import org.junit.jupiter.api.Test;
+import java.util.List;
+import java.util.Map;
 
+import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import io.debezium.doc.FixFor;
+import io.debezium.pipeline.spi.OffsetContext;
+import io.debezium.pipeline.spi.Partition;
 import io.debezium.relational.TableId;
+import io.debezium.schema.SchemaChangeEvent;
+import io.debezium.schema.SchemaChangeEvent.SchemaChangeEventType;
 
 public class BinlogCreateTableLikeSchemaResolutionTest {
 
@@ -132,6 +143,40 @@ public class BinlogCreateTableLikeSchemaResolutionTest {
         assertThat(tables).isNotNull();
         assertThat(tables[0].table()).isEqualTo("new_shard$2");
         assertThat(tables[1].table()).isEqualTo("template$table");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3375")
+    public void shouldTreatEmptyAndSingleDatabaseEventAsNoTableChanges() {
+        assertThat(BinlogStreamingChangeEventSource.hasNoTableChanges(List.of())).isTrue();
+        assertThat(BinlogStreamingChangeEventSource.hasNoTableChanges(
+                List.of(schemaChangeEvent(SchemaChangeEventType.DATABASE)))).isTrue();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3375")
+    public void shouldNotTreatTableEventsOrMultiEventBatchesAsNoTableChanges() {
+        assertThat(BinlogStreamingChangeEventSource.hasNoTableChanges(
+                List.of(schemaChangeEvent(SchemaChangeEventType.CREATE)))).isFalse();
+        assertThat(BinlogStreamingChangeEventSource.hasNoTableChanges(
+                List.of(schemaChangeEvent(SchemaChangeEventType.ALTER)))).isFalse();
+        assertThat(BinlogStreamingChangeEventSource.hasNoTableChanges(
+                List.of(schemaChangeEvent(SchemaChangeEventType.DROP)))).isFalse();
+        assertThat(BinlogStreamingChangeEventSource.hasNoTableChanges(
+                List.of(schemaChangeEvent(SchemaChangeEventType.TRUNCATE)))).isFalse();
+        assertThat(BinlogStreamingChangeEventSource.hasNoTableChanges(
+                List.of(
+                        schemaChangeEvent(SchemaChangeEventType.DATABASE),
+                        schemaChangeEvent(SchemaChangeEventType.CREATE))))
+                .isFalse();
+    }
+
+    private static SchemaChangeEvent schemaChangeEvent(SchemaChangeEventType type) {
+        Partition partition = Map::of;
+        OffsetContext offsetContext = Mockito.mock(OffsetContext.class);
+        Mockito.when(offsetContext.getOffset()).thenReturn(Map.of());
+        Mockito.when(offsetContext.getSourceInfo()).thenReturn(new Struct(SchemaBuilder.struct().build()));
+        return SchemaChangeEvent.of(type, partition, offsetContext, "test_db", null, "DDL", null, false);
     }
 
 }

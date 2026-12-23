@@ -853,11 +853,11 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
                 command.getDatabase(), offsetContext, eventTime);
 
         // DBZ-248: Resolve-and-retry for CREATE TABLE ... LIKE statements.
-        // If parsing produced no schema change events and the DDL is a LIKE statement,
+        // If parsing produced no table schema changes and the DDL is a LIKE statement,
         // try to resolve the reference table's schema via JDBC and try parsing.
-        if (schemaChangeEvents.isEmpty() && resolveLikeTableSchema) {
+        if (resolveLikeTableSchema && hasNoTableChanges(schemaChangeEvents)) {
             schemaChangeEvents = resolveCreateTableLikeAndRetry(partition, offsetContext, sql,
-                    command.getDatabase(), eventTime);
+                    command.getDatabase(), eventTime, schemaChangeEvents);
         }
 
         try {
@@ -891,28 +891,39 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
         }
     }
 
+    static boolean hasNoTableChanges(List<SchemaChangeEvent> events) {
+        // When the reference table of CREATE TABLE ... LIKE is absent from the in-memory Tables cache,
+        // parseStreamingDdl records no DdlChanges and returns:
+        // - [] when schema.history.internal.store.only.captured.tables.ddl=true
+        // - [DATABASE] when schema.history.internal.store.only.captured.tables.ddl=false
+        return events.isEmpty()
+                || (events.size() == 1
+                        && events.get(0).getType() == SchemaChangeEvent.SchemaChangeEventType.DATABASE);
+    }
+
     private String removeSetStatement(String sql) {
         return sql.replaceAll(SET_STATEMENT_REGEX, "").trim();
     }
 
     private List<SchemaChangeEvent> resolveCreateTableLikeAndRetry(P partition, O offsetContext,
-                                                                   String sql, String database, Instant eventTime) {
+                                                                   String sql, String database, Instant eventTime,
+                                                                   List<SchemaChangeEvent> originalEvents) {
         final TableId[] likeTables = extractLikeTables(sql, database);
         if (likeTables == null || likeTables.length == 0) {
-            return List.of();
+            return originalEvents;
         }
         final TableId newTableId = likeTables[0];
         final TableId refTableId = likeTables[1];
 
-        // An empty parse result can have several causes;only resolve when the reference schema is
-        // genuinely missing from the cache and the new table is one we are configured to capture.
-        // Otherwise(e.g. the new table is itself filtered out) there is nothing useful to do, and
-        // we avoid an unnecessary SHOW CREATE TABLE round-trip on the streaming thread.
-        if (schema.tableFor(refTableId) != null) {
-            return List.of();
+        // A missing table change can have several causes (such as a database-level DDL);
+        // only resolve when both the reference and target schemas are absent from the cache and
+        // the new table is configured to be captured. Otherwise preserve originalEvents
+        // and avoid an unnecessary SHOW CREATE TABLE round-trip on the streaming thread.
+        if (schema.tableFor(refTableId) != null || schema.tableFor(newTableId) != null) {
+            return originalEvents;
         }
         if (!connectorConfig.getTableFilters().dataCollectionFilter().isIncluded(newTableId)) {
-            return List.of();
+            return originalEvents;
         }
 
         LOGGER.info("Detected CREATE TABLE ... LIKE: new table {} referencing {}; attempting to resolve schema",
@@ -922,7 +933,7 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
         if (refCreateDdl == null) {
             LOGGER.warn("Failed to resolve reference table schema for {}; " +
                     "the new table {} will not be tracked until its schema is resolved", refTableId, newTableId);
-            return List.of();
+            return originalEvents;
         }
 
         final String syntheticDdl = refCreateDdl.replaceFirst(
