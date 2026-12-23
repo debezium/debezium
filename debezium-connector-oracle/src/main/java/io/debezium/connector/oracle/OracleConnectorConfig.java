@@ -593,18 +593,6 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                     "Recently committed transactions near the flashback query SCN won't be included in the snapshot nor streaming." + System.lineSeparator() +
                     "skip - Skips gathering any in-progress transactions.");
 
-    public static final Field LOG_MINING_BLOCKING_SNAPSHOT_BOUNDARY_MODE = Field.create("log.mining.blocking.snapshot.boundary.mode")
-            .withDisplayName("Blocking snapshot boundary mode")
-            .withEnum(BlockingSnapshotBoundaryMode.class, BlockingSnapshotBoundaryMode.READ_POSITION)
-            .withWidth(Width.SHORT)
-            .withImportance(Importance.LOW)
-            .withDescription("Specifies the SCN that a blocking snapshot reads tables at, when using buffered LogMiner. " + System.lineSeparator() +
-                    "read_position - (the default) Reads as of the position that streaming has processed when it pauses for the snapshot, " +
-                    "so the snapshot contains every change that streaming emitted before it. " + System.lineSeparator() +
-                    "offset - Reads as of the offset SCN, which is held back to the start of the oldest in-progress transaction. " +
-                    "Changes committed after that SCN and emitted before the snapshot are missing from the snapshot. " +
-                    "This was the behavior before this option was introduced.");
-
     public static final Field LOG_MINING_QUERY_FILTER_MODE = Field.create("log.mining.query.filter.mode")
             .withDisplayName("Specifies how the filter configuration is applied to the LogMiner database query")
             .withEnum(LogMiningQueryFilterMode.class, LogMiningQueryFilterMode.NONE)
@@ -953,7 +941,6 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                     LOG_MINING_BUFFER_TRANSACTION_EVENTS_THRESHOLD, LOG_MINING_ARCHIVE_LOG_ONLY_SCN_POLL_INTERVAL_MS, LOG_MINING_POLL_INTERVAL_MS,
                     LOG_MINING_LOG_QUERY_MAX_RETRIES, LOG_MINING_LOG_BACKOFF_INITIAL_DELAY_MS,
                     LOG_MINING_LOG_BACKOFF_MAX_DELAY_MS, LOG_MINING_SESSION_MAX_MS, LOG_MINING_WINDOW_MAX_MS, LOG_MINING_TRANSACTION_SNAPSHOT_BOUNDARY_MODE,
-                    LOG_MINING_BLOCKING_SNAPSHOT_BOUNDARY_MODE,
                     LOG_MINING_READ_ONLY, LOG_MINING_FLUSH_TABLE_NAME, LOG_MINING_QUERY_FILTER_MODE, LOG_MINING_RESTART_CONNECTION, LOG_MINING_MAX_SCN_DEVIATION_MS,
                     LOG_MINING_SCHEMA_CHANGES_USERNAME_EXCLUDE_LIST, LOG_MINING_INCLUDE_REDO_SQL, LOG_MINING_INCLUDE_INTERNAL_EVENTS,
                     LOG_MINING_INCLUDE_INTERNAL_EVENTS_REMOVED, OLR_SOURCE, OLR_HOST, OLR_PORT,
@@ -1028,7 +1015,6 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     private final Duration logMiningMaximumSession;
     private final Duration logMiningWindowMaxMs;
     private final TransactionSnapshotBoundaryMode logMiningTransactionSnapshotBoundaryMode;
-    private final BlockingSnapshotBoundaryMode logMiningBlockingSnapshotBoundaryMode;
     private final Boolean logMiningReadOnly;
     private final String logMiningFlushTableName;
     private final LogMiningQueryFilterMode logMiningQueryFilterMode;
@@ -1118,7 +1104,6 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
         this.logMiningMaxDelay = Duration.ofMillis(config.getLong(LOG_MINING_LOG_BACKOFF_MAX_DELAY_MS));
         this.logMiningMaximumSession = Duration.ofMillis(config.getLong(LOG_MINING_SESSION_MAX_MS));
         this.logMiningTransactionSnapshotBoundaryMode = TransactionSnapshotBoundaryMode.parse(config.getString(LOG_MINING_TRANSACTION_SNAPSHOT_BOUNDARY_MODE));
-        this.logMiningBlockingSnapshotBoundaryMode = BlockingSnapshotBoundaryMode.parse(config.getString(LOG_MINING_BLOCKING_SNAPSHOT_BOUNDARY_MODE));
         this.logMiningReadOnly = config.getBoolean(LOG_MINING_READ_ONLY);
         this.logMiningFlushTableName = config.getString(LOG_MINING_FLUSH_TABLE_NAME);
         this.logMiningQueryFilterMode = LogMiningQueryFilterMode.parse(config.getString(LOG_MINING_QUERY_FILTER_MODE));
@@ -1521,54 +1506,6 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                 mode = parse(defaultValue);
             }
             return mode;
-        }
-    }
-
-    public enum BlockingSnapshotBoundaryMode implements EnumeratedValue {
-        /**
-         * Specifies that a blocking snapshot reads tables as of the position that streaming has
-         * processed when it pauses for the snapshot. Every transaction committed at or before that
-         * position has been emitted by streaming and is visible to the snapshot, and every
-         * transaction still in progress is invisible to the snapshot and is emitted by streaming
-         * when it commits.
-         */
-        READ_POSITION("read_position"),
-
-        /**
-         * Specifies that a blocking snapshot reads tables as of the offset SCN. The offset SCN is
-         * held back to the start of the oldest in-progress transaction, so changes committed after
-         * it and emitted by streaming before the snapshot are missing from the snapshot.
-         */
-        OFFSET("offset");
-
-        private final String value;
-
-        BlockingSnapshotBoundaryMode(String value) {
-            this.value = value;
-        }
-
-        @Override
-        public String getValue() {
-            return value;
-        }
-
-        /**
-         * Determine if the supplied value is one of the predefined options.
-         *
-         * @param value the configuration property value; may not be {@code null}
-         * @return the matching option, or null if no match is found
-         */
-        public static BlockingSnapshotBoundaryMode parse(String value) {
-            if (value == null) {
-                return null;
-            }
-            value = value.trim();
-            for (BlockingSnapshotBoundaryMode option : BlockingSnapshotBoundaryMode.values()) {
-                if (option.getValue().equalsIgnoreCase(value)) {
-                    return option;
-                }
-            }
-            return null;
         }
     }
 
@@ -2251,13 +2188,6 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
      */
     public TransactionSnapshotBoundaryMode getLogMiningTransactionSnapshotBoundaryMode() {
         return logMiningTransactionSnapshotBoundaryMode;
-    }
-
-    /**
-     * @return the SCN that blocking snapshots read tables at, when using buffered LogMiner
-     */
-    public BlockingSnapshotBoundaryMode getLogMiningBlockingSnapshotBoundaryMode() {
-        return logMiningBlockingSnapshotBoundaryMode;
     }
 
     /**

@@ -538,6 +538,16 @@ endif::community[]
 
 include::{partialsdir}/modules/all-connectors/con-connector-blocking-snapshot.adoc[leveloffset=+3]
 
+When the connector uses the buffered LogMiner adapter, a blocking snapshot reads tables as of the position up to which streaming has processed the redo logs, rather than as of the offset SCN.
+Long-running transactions hold back the offset SCN, but changes that are committed after it, and that the connector streams before the snapshot, are visible to the snapshot.
+Transactions that are still in progress when the snapshot starts are not visible to the snapshot, and the connector streams their changes when they commit.
+
+The snapshot cannot start until streaming has caught up with the changes that the connector already emitted.
+For example, after the connector restarts, it reads the redo logs again from the offset SCN, and it can take some time before it reaches the last commit that it emitted before the restart.
+In that case, the connector accepts the signal, but defers the snapshot, and logs a message that begins with `The blocking snapshot is deferred until streaming has caught up`.
+If the snapshot remains deferred, the connector logs a warning every 5 minutes.
+The snapshot starts as soon as streaming has caught up.
+
 // Type: procedure
 // ModuleID: debezium-oracle-using-the-drop-transaction-signal-to-abandon-stale-transactions
 // Title: Using the drop-transaction signal to abandon stale transactions
@@ -5378,22 +5388,6 @@ This setting does not affect transactions that have already been promoted into t
 
 Setting this property to `false` can reduce the volume of data that the connector reads, but can cause the connector to silently lose change events.
 Before you change this property, review the risks that are described in xref:oracle-event-buffering-reread-transactions[Re-reading in-progress transactions].
-
-|[[oracle-property-log-mining-blocking-snapshot-boundary-mode]]<<oracle-property-log-mining-blocking-snapshot-boundary-mode, `log.mining.blocking.snapshot.boundary.mode`>>
-|`read_position`
-|Specifies the system change number (SCN) at which a xref:oracle-blocking-snapshots[blocking snapshot] reads tables when the connector uses the buffered LogMiner adapter.
-Set one of the following options:
-
-`read_position`:: The snapshot reads tables as of the position that streaming has processed when it pauses for the snapshot.
-Every change that the connector streamed before the snapshot is visible to the snapshot.
-Transactions that are still in progress are not visible to the snapshot, and the connector streams their changes when they commit.
-
-`offset`:: The snapshot reads tables as of the offset SCN.
-Because the offset SCN does not advance past the start of the oldest in-progress transaction, changes that are committed after that SCN, and that the connector streams before the snapshot, are not visible to the snapshot.
-If you use the snapshot to replace the existing contents of a target, those changes are lost from the target.
-This option preserves the behavior of earlier versions of the connector.
-
-The offset SCN that the connector stores does not change during a blocking snapshot, regardless of this setting.
 
 ifdef::community[]
 |[[oracle-property-log-mining-window-max-ms]]<<oracle-property-log-mining-window-max-ms, `log.mining.window.max.ms`>>
