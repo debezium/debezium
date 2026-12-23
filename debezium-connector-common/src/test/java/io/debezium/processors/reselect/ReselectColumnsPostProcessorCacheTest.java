@@ -16,6 +16,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.ResultSet;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -252,6 +253,27 @@ public class ReselectColumnsPostProcessorCacheTest {
 
         assertThat(second.getStruct(Envelope.FieldName.AFTER).getWithoutDefault("data")).isNull();
         verify(jdbcConnection, never()).reselectColumns(eq(table), eq(List.of("data")), anyList(), anyList(), any(Struct.class), any(ResultSetConsumer.class));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3366")
+    public void nullEventKeyFieldWithDefaultIsBoundAsNull() throws Exception {
+        final ReselectColumnsPostProcessor processor = new ReselectColumnsPostProcessor();
+        final Map<String, Object> props = new HashMap<>();
+        props.put("reselect.unavailable.values", "true");
+        props.put("reselect.use.event.key", "true");
+        processor.configure(props);
+        processor.injectBeanRegistry(beanRegistry);
+        processor.injectServiceRegistry(serviceRegistry);
+
+        // Event key built from a nullable column with a default, e.g. through message.key.columns.
+        final Schema keySchema = SchemaBuilder.struct().name("key")
+                .field("name", SchemaBuilder.string().optional().defaultValue("dflt").build())
+                .build();
+        processor.apply(new Struct(keySchema).put("name", null), placeholderEvent(true, false));
+
+        verify(jdbcConnection).reselectColumns(eq(table), eq(List.of("data")), eq(List.of("name")), eq(Collections.singletonList(null)),
+                any(Struct.class), any(ResultSetConsumer.class));
     }
 
     @Test
