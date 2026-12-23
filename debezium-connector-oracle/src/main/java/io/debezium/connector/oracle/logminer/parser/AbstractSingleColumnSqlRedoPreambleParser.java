@@ -212,7 +212,8 @@ public abstract class AbstractSingleColumnSqlRedoPreambleParser implements Singl
                     quotedValue = true;
                 }
             }
-            else if (c == ' ' && !inSingleQuotes && nested == 0) {
+            else if ((c == ' ' || c == ';') && !inSingleQuotes && nested == 0) {
+                // A semicolon outside of quotes and parentheses ends the statement, so it ends the value
                 last = i;
                 index = i;
                 break;

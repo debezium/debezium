@@ -145,7 +145,7 @@ public class XmlBeginParserTest {
     }
 
     @Test
-    @FixFor("DBZ-7489")
+    @FixFor({ "DBZ-7489", "debezium/dbz#3348" })
     public void shouldParseTextXmlDocBeginThatEndsWithIsNull() {
         final Table table = Table.editor()
                 .tableId(TableId.parse("SCHEMA.TABLE"))
@@ -160,7 +160,10 @@ public class XmlBeginParserTest {
 
         LogMinerEventRow event = textSqlEvent(
                 "update \"SCHEMA\".\"TABLE\" a set a.\"PROPERTIES\" = XMLType(:1)  where a.\"COLUMN_A\" = '314107' and a.\"COLUMN_B\" = '69265' and a.\"COLUMN_D\" = '74' and a.\"TIME_A\" = TO_TIMESTAMP_TZ('2024-02-14 10:58:02.202590 +01:00') and a.\"TIME_B\" = TO_TIMESTAMP_TZ('3000-01-01 00:00:00.000000 +00:00') and a.\"MODIFICATIONTIME\" IS NULL;");
-        parser.parse(event, table);
+        final XmlBeginParser.XmlBegin result = parser.parse(event, table);
+        assertThat(result.parsedEvent().getOldValues()[4]).isEqualTo("TO_TIMESTAMP_TZ('3000-01-01 00:00:00.000000 +00:00')");
+        assertThat(result.parsedEvent().getOldValues()[5]).isNull();
+        assertThat(result.parsedEvent().getNewValues()[5]).isNull();
     }
 
     // ---- quote layers ----
