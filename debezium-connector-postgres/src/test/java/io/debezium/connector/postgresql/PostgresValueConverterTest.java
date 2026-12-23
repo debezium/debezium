@@ -7,6 +7,8 @@ package io.debezium.connector.postgresql;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
@@ -26,6 +28,7 @@ import java.util.TimeZone;
 
 import org.apache.kafka.connect.data.Decimal;
 import org.apache.kafka.connect.data.Field;
+import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.errors.DataException;
 import org.junit.jupiter.api.Test;
@@ -34,6 +37,9 @@ import org.postgresql.core.Oid;
 
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
+import io.debezium.data.vector.DoubleVector;
+import io.debezium.data.vector.FloatVector;
+import io.debezium.data.vector.SparseDoubleVector;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.TemporalPrecisionMode;
 import io.debezium.relational.Column;
@@ -44,6 +50,10 @@ import io.debezium.time.Conversions;
 class PostgresValueConverterTest {
 
     private static final int NUMERIC_ARRAY_OID = 2003;
+
+    private static final int VECTOR_OID = 100_001;
+    private static final int HALF_VECTOR_OID = 100_002;
+    private static final int SPARSE_VECTOR_OID = 100_003;
 
     private static final Column NUMERIC_ARRAY_COLUMN = Column.editor()
             .name("numeric_array")
@@ -112,6 +122,53 @@ class PostgresValueConverterTest {
                 UnchangedToastedReplicationMessageColumn.UNCHANGED_TOAST_VALUE))
                 .isInstanceOf(DataException.class)
                 .hasMessageContaining("bool_array");
+    }
+
+    @FixFor("debezium/dbz#3368")
+    @Test
+    public void shouldConvertUnchangedToastedVectorToDoubleArrayPlaceholder() {
+        Object converted = vectorConverter("vector", VECTOR_OID, DoubleVector.builder().optional().build())
+                .convert(UnchangedToastedReplicationMessageColumn.UNCHANGED_TOAST_VALUE);
+
+        assertThat(converted).isEqualTo(DecoderDifferences.toastedValueDoublePlaceholder());
+    }
+
+    @FixFor("debezium/dbz#3368")
+    @Test
+    public void shouldConvertUnchangedToastedHalfVectorToFloatArrayPlaceholder() {
+        Object converted = vectorConverter("halfvec", HALF_VECTOR_OID, FloatVector.builder().optional().build())
+                .convert(UnchangedToastedReplicationMessageColumn.UNCHANGED_TOAST_VALUE);
+
+        assertThat(converted).isEqualTo(DecoderDifferences.toastedValueFloatPlaceholder());
+    }
+
+    @FixFor("debezium/dbz#3368")
+    @Test
+    public void shouldRejectUnchangedToastedSparseVector() {
+        ValueConverter sparse = vectorConverter("sparsevec", SPARSE_VECTOR_OID, SparseDoubleVector.builder().optional().build());
+
+        assertThatThrownBy(() -> sparse.convert(UnchangedToastedReplicationMessageColumn.UNCHANGED_TOAST_VALUE))
+                .isInstanceOf(DataException.class)
+                .hasMessageContaining("f_sparsevec");
+    }
+
+    /**
+     * The converter of a pgvector column. pgvector types get their OIDs when the extension is created, so the
+     * type registry is stubbed with made-up ones.
+     */
+    private static ValueConverter vectorConverter(String typeName, int oid, Schema schema) {
+        TypeRegistry typeRegistry = mock(TypeRegistry.class);
+        when(typeRegistry.vectorOid()).thenReturn(VECTOR_OID);
+        when(typeRegistry.halfVectorOid()).thenReturn(HALF_VECTOR_OID);
+        when(typeRegistry.sparseVectorOid()).thenReturn(SPARSE_VECTOR_OID);
+        PostgresValueConverter converter = PostgresValueConverter.of(
+                new PostgresConnectorConfig(Configuration.create()
+                        .with(CommonConnectorConfig.TOPIC_PREFIX, "test")
+                        .build()),
+                StandardCharsets.UTF_8,
+                typeRegistry);
+        Column column = Column.editor().name("f_" + typeName).type(typeName).jdbcType(Types.OTHER).nativeType(oid).optional(true).create();
+        return converter.converter(column, new Field("f_" + typeName, 0, schema));
     }
 
     private static Array jdbcArrayOf(Object[] values) {
