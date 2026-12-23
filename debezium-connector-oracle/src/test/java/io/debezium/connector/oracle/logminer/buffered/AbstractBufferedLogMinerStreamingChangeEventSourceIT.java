@@ -2103,7 +2103,9 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
             return records.stream().map(record -> describe(((Struct) record.value()).getStruct(Envelope.FieldName.AFTER))).toList();
         }
         finally {
-            TestHelper.dropTable(connection, tableName);
+            // PURGE: without it the overflow table of an index-organized table (SYS_IOT_OVER_nnn) stays in USER_TABLES
+            // on Oracle 19c, and TestHelper.dropAllTables() of the next test class fails with ORA-25191.
+            TestHelper.dropTable(connection, tableName + " PURGE");
         }
     }
 
