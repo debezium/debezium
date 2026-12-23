@@ -2434,6 +2434,35 @@ public abstract class AbstractPartialRollbackFilterTest {
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
     }
 
+    @Test
+    @FixFor("debezium/dbz#3376")
+    public void testInternalWithHighSequenceCompletesLobStatementAfterOtherRow() throws Exception {
+        // lob.enabled=false, the CLOB is stored out of row. The LOB statement leaves only its final INTERNAL row, which
+        // follows the undo row of another row.
+        // UPDATE t SET a = 'K' WHERE id = 1;
+        // SAVEPOINT s1;
+        // UPDATE t SET a = 'S' WHERE id = 2;
+        // ROLLBACK TO SAVEPOINT s1;
+        // SAVEPOINT s2;
+        // UPDATE t SET l = 'x' WHERE id = 1;
+        // ROLLBACK TO SAVEPOINT s2;
+        for (TableId otherRowTable : new TableId[]{ TABLE, OTHER_TABLE }) {
+            LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+            final LogMinerEvent[] events = new LogMinerEvent[]{
+                    event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", "1"),
+                    event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAB", "2", otherRowTable),
+                    event(EventType.UPDATE, 1, "AABVajAAGAAB7IDAAB", "2", otherRowTable),
+                    event(EventType.INTERNAL, 0, "AABVajAAGAAB7IDAAA", "3", null, 4L),
+                    event(EventType.UPDATE, 1, "AABVajAAGAAB7IDAAA", "4"), };
+            final LogMinerEvent[] expected = new LogMinerEvent[]{
+                    event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", "1"),
+                    events[2],
+                    events[4], };
+            assertThat(changes(cache(events, otherRowTable == TABLE ? "1" : "2"))).isEqualTo(expected);
+            assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        }
+    }
+
     private LogMinerEvent event(EventType eventType, int rollback, String rowId, String rsId) {
         return event(eventType, rollback, rowId, rsId, TABLE);
     }
@@ -2454,8 +2483,12 @@ public abstract class AbstractPartialRollbackFilterTest {
     }
 
     private LogMinerEvent[] cache(LogMinerEvent[] events) throws InterruptedException {
+        return cache(events, "1");
+    }
+
+    private LogMinerEvent[] cache(LogMinerEvent[] events, String transactionId) throws InterruptedException {
         LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
-        Transaction transaction = transaction("1");
+        Transaction transaction = transaction(transactionId);
         for (LogMinerEvent event : events) {
             addEvent(cache, transaction, event);
         }

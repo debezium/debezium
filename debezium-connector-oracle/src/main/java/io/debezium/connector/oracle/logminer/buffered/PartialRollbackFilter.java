@@ -162,11 +162,13 @@ public final class PartialRollbackFilter implements IntPredicate {
      * returns are all stored with their transaction.
      * <p>
      * A bookkeeping row is never read, and is passed over as if it were not stored: an {@code INTERNAL} row with the
-     * undo flag, without a row location or with a sequence of one, and an unnamed operation 118. Any other {@code INTERNAL}
-     * row is read only when it completes the event before it: an event without a row id, or an event of the same row
-     * that a LOB statement ends in, which is a {@code SELECT_LOB_LOCATOR} or {@code LOB_*} row when LOB columns are
-     * mined, and an {@code UPDATE} or another read {@code INTERNAL} row when they are not. An {@code INTERNAL} row that
-     * is left out completes nothing, so neither does the one after it.
+     * undo flag, without a row location or with a sequence of one, and an unnamed operation 118. An {@code INTERNAL} row
+     * with a sequence above two ends a LOB statement and is always read: the row before it can belong to another row or
+     * be an undo row, as with {@code lob.enabled=false}, where the statement leaves no other event. Any other
+     * {@code INTERNAL} row is read only when it completes the event before it: an event without a row id, or an event of
+     * the same row that a LOB statement ends in, which is a {@code SELECT_LOB_LOCATOR} or {@code LOB_*} row when LOB
+     * columns are mined, and an {@code UPDATE} or another read {@code INTERNAL} row when they are not. An
+     * {@code INTERNAL} row that is left out completes nothing.
      *
      * @param lobEnabled whether LOB columns are mined
      */
@@ -183,7 +185,7 @@ public final class PartialRollbackFilter implements IntPredicate {
             else if (tx.eventType(id) != EventType.INTERNAL) {
                 previous = id;
             }
-            else if (previous != NONE && completes(id, previous, lobEnabled)) {
+            else if (tx.sequence(id) >= 3 || (previous != NONE && completes(id, previous, lobEnabled))) {
                 previous = id;
             }
             else {

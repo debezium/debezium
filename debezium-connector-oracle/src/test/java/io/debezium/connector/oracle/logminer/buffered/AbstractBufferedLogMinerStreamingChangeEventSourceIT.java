@@ -1610,6 +1610,31 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
                 .toList()).containsExactly(1);
     }
 
+    @Test
+    @FixFor("debezium/dbz#3376")
+    public void shouldKeepUpdateWhenLaterLobChangeOfSameRowIsRolledBackWithLobDisabled() throws Exception {
+        String tableName = "DBZ3376";
+        String tableSpec = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(10), L CLOB) LOB(L) STORE AS (DISABLE STORAGE IN ROW)";
+        String[] statements = new String[]{
+                "INSERT INTO DBZ3376 VALUES (1, 'a', 'v0')",
+                "INSERT INTO DBZ3376 VALUES (2, 'a', 'v0')",
+                "COMMIT",
+                "UPDATE DBZ3376 SET A = 'K' WHERE ID = 1",
+                "SAVEPOINT s1",
+                "UPDATE DBZ3376 SET A = 'S' WHERE ID = 2",
+                "ROLLBACK TO SAVEPOINT s1",
+                "SAVEPOINT s2",
+                "UPDATE DBZ3376 SET L = 'x' WHERE ID = 1",
+                "ROLLBACK TO SAVEPOINT s2",
+                "COMMIT",
+                "INSERT INTO DBZ3376 VALUES (3, 'a', 'v0')", };
+        List<SourceRecord> tableRecords = execute(tableName, tableSpec, false, true, 4, statements);
+        assertThat(tableRecords.stream()
+                .map(record -> ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER))
+                .map(after -> after.get("ID") + "=" + after.get("A"))
+                .toList()).containsExactly("1=a", "2=a", "1=K", "3=a");
+    }
+
     /**
      * Runs the statements in one transaction against a heap table {@code DBZ2785_HEAP}, an index-organized table
      * {@code DBZ2785_IOT} and a heap table with a CLOB column {@code DBZ2785_LOB}, with LOB columns not mined.
