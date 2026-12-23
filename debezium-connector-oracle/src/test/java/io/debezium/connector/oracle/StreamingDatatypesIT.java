@@ -9,10 +9,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 import io.debezium.config.Configuration;
 import io.debezium.config.Configuration.Builder;
 import io.debezium.connector.oracle.OracleConnectorConfig.SnapshotMode;
+import io.debezium.connector.oracle.junit.SkipWhenAdapterNameIsNot;
 import io.debezium.connector.oracle.util.TestHelper;
 import io.debezium.jdbc.TemporalPrecisionMode;
 import io.debezium.util.Testing;
@@ -57,6 +59,13 @@ public class StreamingDatatypesIT extends AbstractOracleDatatypesTest {
         return TestHelper.defaultConfig()
                 .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, tableIncludeList)
                 .with(OracleConnectorConfig.SNAPSHOT_MODE, SnapshotMode.NO_DATA);
+    }
+
+    @Test
+    @Override
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.ANY_LOGMINER, reason = "Verifies the texts LogMiner writes for NaN and infinity")
+    public void fpSpecialValues() throws Exception {
+        super.fpSpecialValues();
     }
 
     @Override

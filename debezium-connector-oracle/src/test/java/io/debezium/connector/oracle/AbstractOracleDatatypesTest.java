@@ -16,7 +16,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 
 import org.apache.kafka.connect.data.Decimal;
@@ -88,6 +90,13 @@ public abstract class AbstractOracleDatatypesTest extends AbstractAsyncEngineCon
             "  val_numeric numeric(10, 6), " +
             "  val_num_vs number, " +
             "  val_num_vs2 number(38,0), " +
+            "  primary key (id)" +
+            ")";
+
+    private static final String DDL_FP_SPECIAL = "create table debezium.type_fp_special (" +
+            "  id numeric(9,0) not null, " +
+            "  val_bf binary_float, " +
+            "  val_bd binary_double, " +
             "  primary key (id)" +
             ")";
 
@@ -298,6 +307,7 @@ public abstract class AbstractOracleDatatypesTest extends AbstractAsyncEngineCon
     private static final String[] ALL_TABLES = {
             "debezium.type_string",
             "debezium.type_fp",
+            "debezium.type_fp_special",
             "debezium.type_int",
             "debezium.type_time",
             "debezium.type_clob",
@@ -307,6 +317,7 @@ public abstract class AbstractOracleDatatypesTest extends AbstractAsyncEngineCon
     private static final String[] ALL_DDLS = {
             DDL_STRING,
             DDL_FP,
+            DDL_FP_SPECIAL,
             DDL_INT,
             DDL_TIME,
             DDL_CLOB,
@@ -414,6 +425,40 @@ public abstract class AbstractOracleDatatypesTest extends AbstractAsyncEngineCon
 
         Struct after = (Struct) ((Struct) record.value()).get("after");
         assertRecord(after, EXPECTED_FP);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3346")
+    public void fpSpecialValues() throws Exception {
+        if (insertRecordsDuringTest()) {
+            insertFpSpecialValues();
+        }
+
+        // The serialization check is skipped: JsonConverter writes NaN and infinity as strings and reads them back as 0.0
+        final SourceRecords records = consumeRecordsByTopic(3, false);
+
+        // A snapshot does not return the rows in a defined order
+        final List<SourceRecord> testTableRecords = new ArrayList<>(records.recordsForTopic("server1.DEBEZIUM.TYPE_FP_SPECIAL"));
+        assertThat(testTableRecords).hasSize(3);
+        testTableRecords.sort(Comparator.comparingInt(record -> ((Struct) record.key()).getInt32("ID")));
+
+        assertFpSpecialValues(testTableRecords.get(0), 1, Float.NaN, Double.NaN);
+        assertFpSpecialValues(testTableRecords.get(1), 2, Float.POSITIVE_INFINITY, Double.POSITIVE_INFINITY);
+        assertFpSpecialValues(testTableRecords.get(2), 3, Float.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY);
+    }
+
+    private void assertFpSpecialValues(SourceRecord record, int id, float expectedFloat, double expectedDouble) {
+        if (insertRecordsDuringTest()) {
+            VerifyRecord.isValidInsert(record, "ID", id);
+        }
+        else {
+            VerifyRecord.isValidRead(record, "ID", id);
+        }
+
+        final Struct after = (Struct) ((Struct) record.value()).get("after");
+        // isEqualTo compares like Float.equals and Double.equals, so NaN is equal to NaN
+        assertThat(after.get("VAL_BF")).isEqualTo(expectedFloat);
+        assertThat(after.get("VAL_BD")).isEqualTo(expectedDouble);
     }
 
     @Test
@@ -901,6 +946,13 @@ public abstract class AbstractOracleDatatypesTest extends AbstractAsyncEngineCon
 
     protected static void insertFpTypes() throws SQLException {
         connection.execute("INSERT INTO debezium.type_fp VALUES (1, 1.1, 2.22, 3.33, 8.888, 4.4444, 5.555, 6.66, 1234.567891, 1234.567891, 77.323, 77.323)");
+        connection.execute("COMMIT");
+    }
+
+    protected static void insertFpSpecialValues() throws SQLException {
+        connection.execute("INSERT INTO debezium.type_fp_special VALUES (1, BINARY_FLOAT_NAN, BINARY_DOUBLE_NAN)");
+        connection.execute("INSERT INTO debezium.type_fp_special VALUES (2, BINARY_FLOAT_INFINITY, BINARY_DOUBLE_INFINITY)");
+        connection.execute("INSERT INTO debezium.type_fp_special VALUES (3, -BINARY_FLOAT_INFINITY, -BINARY_DOUBLE_INFINITY)");
         connection.execute("COMMIT");
     }
 
