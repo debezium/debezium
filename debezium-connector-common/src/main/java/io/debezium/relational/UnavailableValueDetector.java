@@ -10,11 +10,13 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Schema;
 
 import io.debezium.data.Json;
+import io.debezium.data.Uuid;
 import io.debezium.util.ByteBuffers;
 
 /**
@@ -27,6 +29,7 @@ public class UnavailableValueDetector {
     private final ByteBuffer placeholderBytes;
     private final Map<String, String> placeholderMap;
     private final String placeholderJson;
+    private final String placeholderUuid;
     private final List<Integer> placeholderIntArray;
     private final List<Long> placeholderLongArray;
 
@@ -35,6 +38,7 @@ public class UnavailableValueDetector {
         this.placeholderBytes = ByteBuffer.wrap(unavailableValuePlaceholder);
         this.placeholderMap = Map.of(placeholder, placeholder);
         this.placeholderJson = "{\"" + placeholder + "\":\"" + placeholder + "\"}";
+        this.placeholderUuid = UUID.nameUUIDFromBytes(unavailableValuePlaceholder).toString();
         this.placeholderIntArray = new ArrayList<>(unavailableValuePlaceholder.length);
         this.placeholderLongArray = new ArrayList<>(unavailableValuePlaceholder.length);
         for (byte b : unavailableValuePlaceholder) {
@@ -77,8 +81,10 @@ public class UnavailableValueDetector {
                 // This condition is needed to handle both cases:
                 // - HSTORE unavailable value placeholders (as JSON objects)
                 // - JSON/JSONB unavailable value placeholders (as strings)
+                // PostgreSQL UUID[] fields use a UUID derived from the placeholder as their only element.
                 return placeholder.equals(value)
-                        || (Json.LOGICAL_NAME.equals(schema.name()) && placeholderJson.equals(value));
+                        || (Json.LOGICAL_NAME.equals(schema.name()) && placeholderJson.equals(value))
+                        || (Uuid.LOGICAL_NAME.equals(schema.name()) && placeholderUuid.equals(value));
             default:
                 return false;
         }
