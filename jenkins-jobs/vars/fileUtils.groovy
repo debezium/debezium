@@ -55,18 +55,20 @@ def generateDescriptorManifest(String outputDirPath, String commit, String branc
                     def jsonContent = readFile(file: file.path)
                     def json = new JsonSlurper().parseText(jsonContent)
 
-                    // Use filename (without .json) as the class name
+                    // Prefer the descriptor's runtime class name, with filename fallback.
                     def className = file.name.replaceAll(/\.json$/, '')
+                    def descriptorClassName = json.className instanceof String ? json.className.trim() : ''
+                    def manifestClassName = descriptorClassName ?: className
 
                     def entry = [
-                        'class': className,
+                        'class': manifestClassName,
                         name: json.name ?: '',
                         description: json.metadata?.description ?: '',
                         descriptor: "${componentType}/${file.name}"
                     ]
 
                     componentList << entry
-                    echo "  - Added: ${className}"
+                    echo "  - Added: ${manifestClassName}"
                 } catch (Exception e) {
                     echo "  - WARNING: Failed to parse ${file.name}: ${e.message}"
                 }

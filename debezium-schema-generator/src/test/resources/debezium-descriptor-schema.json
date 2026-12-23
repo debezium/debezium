@@ -3,15 +3,19 @@
   "title": "Debezium Connector Descriptor Schema",
   "description": "Schema for validating Debezium connector descriptor configurations (DDD-13)",
   "type": "object",
-  "required": ["name", "type", "version", "metadata", "properties"],
+  "required": ["name", "className", "type", "version", "metadata", "properties"],
   "properties": {
     "name": {
       "type": "string",
       "description": "The name of the connector"
     },
+    "className": {
+      "type": "string",
+      "description": "The fully qualified runtime component class name"
+    },
     "type": {
       "type": "string",
-      "enum": ["source-connector", "sink-connector"],
+      "enum": ["source-connector", "sink-connector", "server-sink", "transformation", "predicate", "converter", "custom-converter", "unknown"],
       "description": "The type of connector (source or sink)"
     },
     "version": {
