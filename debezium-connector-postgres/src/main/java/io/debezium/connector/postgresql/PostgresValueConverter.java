@@ -1018,6 +1018,7 @@ public class PostgresValueConverter extends JdbcValueConverters {
                                     BigDecimal.valueOf(interval.getSeconds())));
                 }
                 else {
+                    // Pass whole seconds and micros separately, as fractional seconds such as 0.000249 are not exact in double
                     r.deliver(
                             MicroDuration.durationMicros(
                                     interval.getYears(),
@@ -1025,7 +1026,8 @@ public class PostgresValueConverter extends JdbcValueConverters {
                                     interval.getDays(),
                                     interval.getHours(),
                                     interval.getMinutes(),
-                                    interval.getSeconds(),
+                                    interval.getWholeSeconds(),
+                                    interval.getMicroSeconds(),
                                     MicroDuration.DAYS_PER_MONTH_AVG));
                 }
             }
