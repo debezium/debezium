@@ -107,7 +107,7 @@ public class WALPositionLocatorTest {
 
     @Test
     @FixFor("debezium/dbz#3314")
-    void whenStoredCommitThenHeartbeatShouldResumeFromHeartbeat() {
+    void whenStoredCommitThenNonTransactionalMessageShouldResumeFromFirstLsn() {
         Lsn lastCommitStoredLsn = Lsn.valueOf(100L);
         Lsn lastEventStoredLsn = Lsn.valueOf(100L);
         WalPositionLocator locator = new WalPositionLocator(lastCommitStoredLsn, lastEventStoredLsn, ReplicationMessage.Operation.COMMIT);

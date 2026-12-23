@@ -205,8 +205,7 @@ public class WalPositionLocator {
         // A non-transactional MESSAGE is not followed by a COMMIT,
         // so waiting for a newer commit could cause the search to continue indefinitely.
         // We can safely resume from the first LSN received after restart.
-        if (lastProcessedMessageType == Operation.COMMIT && lastCommitStoredLsn.equals(lastEventStoredLsn) && message.getOperation() == Operation.MESSAGE
-                && (message instanceof LogicalDecodingMessage && !((LogicalDecodingMessage) message).isTransactional())) {
+        if (lastProcessedMessageType == Operation.COMMIT && lastCommitStoredLsn.equals(lastEventStoredLsn) && isNonTransactionalLogicalMessage(message)) {
             LOGGER.info("Last processed event was COMMIT operation at LSN '{}' and a non-transactional MESSAGE was received, will restart from first LSN '{}'",
                     lastEventStoredLsn, firstLsnReceived);
             startStreamingLsn = firstLsnReceived;
@@ -252,6 +251,11 @@ public class WalPositionLocator {
                 break;
         }
         return Optional.empty();
+    }
+
+    private static boolean isNonTransactionalLogicalMessage(ReplicationMessage message) {
+        return message.getOperation() == Operation.MESSAGE
+                && (message instanceof LogicalDecodingMessage logicalDecodingMessage && !logicalDecodingMessage.isTransactional());
     }
 
     /**
