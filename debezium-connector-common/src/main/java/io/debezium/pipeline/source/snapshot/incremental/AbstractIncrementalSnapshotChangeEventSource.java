@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.regex.Pattern;
@@ -213,9 +214,20 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             final Object[] snapshotRow = window.remove((Struct) key);
             if (snapshotRow != null) {
                 LOGGER.info("Removed '{}' from window", maybeRedactSensitiveData(key));
+            }
+            if (snapshotRow != null && unavailableValueMeansUnchanged()) {
                 fillUnavailableValues((TableId) dataCollectionId, value, snapshotRow);
             }
         }
+    }
+
+    /**
+     * Whether an unavailable value in a streamed event always means that the column was not changed, so
+     * that it can be taken from the snapshot row the event supersedes. This does not hold for Oracle, which
+     * can also emit the placeholder for a changed LOB column; the snapshot value would then be stale.
+     */
+    protected boolean unavailableValueMeansUnchanged() {
+        return false;
     }
 
     /**
@@ -235,9 +247,31 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             }
             if (snapshotAfter == null) {
                 snapshotAfter = databaseSchema.schemaFor(tableId).valueFromColumnData(snapshotRow);
+                if (!isSameRow(databaseSchema.tableFor(tableId), after, snapshotAfter)) {
+                    return;
+                }
             }
             after.put(field, snapshotAfter.get(field.name()));
         }
+    }
+
+    /**
+     * The window is keyed by the message key, which is not necessarily unique when it is customized with
+     * {@code message.key.columns}. Only equal primary key values prove that both structs are the same row.
+     */
+    private boolean isSameRow(Table table, Struct after, Struct snapshotAfter) {
+        final List<Column> primaryKeyColumns = table.primaryKeyColumns();
+        if (primaryKeyColumns.isEmpty()) {
+            return false;
+        }
+        for (Column column : primaryKeyColumns) {
+            final String fieldName = connectorConfig.getFieldNamer().fieldNameFor(column);
+            // The field is missing when the column is excluded
+            if (after.schema().field(fieldName) == null || !Objects.deepEquals(after.get(fieldName), snapshotAfter.get(fieldName))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

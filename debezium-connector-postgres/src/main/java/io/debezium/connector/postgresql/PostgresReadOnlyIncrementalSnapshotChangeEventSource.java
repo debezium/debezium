@@ -99,6 +99,12 @@ public class PostgresReadOnlyIncrementalSnapshotChangeEventSource<P extends Post
     }
 
     @Override
+    protected boolean unavailableValueMeansUnchanged() {
+        // The placeholder is only emitted for TOASTed columns that the update did not change
+        return true;
+    }
+
+    @Override
     protected void preIncrementalSnapshotStart() {
         super.preIncrementalSnapshotStart();
 
