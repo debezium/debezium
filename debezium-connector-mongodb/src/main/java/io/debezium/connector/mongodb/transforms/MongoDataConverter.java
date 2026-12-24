@@ -179,7 +179,8 @@ public class MongoDataConverter {
         for (BsonValue value : array) {
             switch (value.getBsonType()) {
                 case ARRAY:
-                    unifiedSchema.put(traverseArray(value.asArray()), BsonType.ARRAY);
+                    final Map<Object, BsonType> nestedArray = traverseArray(value.asArray());
+                    unifiedSchema.put(documentEncoding ? Map.of(position, nestedArray) : nestedArray, BsonType.ARRAY);
                     if (documentEncoding) {
                         arrayElementList.add(null);
                     }
@@ -413,41 +414,7 @@ public class MongoDataConverter {
                             break;
                         case DOCUMENT:
                             SchemaBuilder documentBuilder = createDocumentBuilder(builder, key);
-                            int fieldIndex = 0;
-                            for (Entry<?, ?> doc : ((Map<?, ?>) obj).entrySet()) {
-                                Object object = doc.getKey();
-
-                                if (isNestedListObject(object)) {
-                                    parseArrayLists(documentBuilder, (List<?>) object);
-                                }
-                                else if (isIndexedSchemaWrapper(object)) {
-                                    @SuppressWarnings("unchecked")
-                                    final var indexedWrapper = (Map<Integer, Map<?, ?>>) object;
-                                    for (Entry<Integer, ?> indexedEntry : indexedWrapper.entrySet()) {
-                                        final var index = indexedEntry.getKey();
-                                        final var documentSchema = (Map<?, ?>) indexedEntry.getValue();
-
-                                        final var documentMapBuilder = SchemaBuilder.struct()
-                                                .name(documentBuilder.name() + "." + arrayElementStructName(index)).optional();
-
-                                        parseMapLists(documentMapBuilder, documentBuilder, documentSchema, builder.name() + "." + key, index);
-
-                                        if (!documentMapBuilder.fields().isEmpty()) {
-                                            documentBuilder.field(arrayElementStructName(index), documentMapBuilder.build());
-                                        }
-                                    }
-                                }
-                                else if (isNestedMapObject(object)) {
-                                    SchemaBuilder documentMapBuilder = SchemaBuilder.struct()
-                                            .name(documentBuilder.name() + "." + arrayElementStructName(fieldIndex)).optional();
-
-                                    parseMapLists(documentMapBuilder, documentBuilder, (Map<?, ?>) object, builder.name() + "." + key, fieldIndex);
-
-                                    if (!documentMapBuilder.fields().isEmpty()) {
-                                        documentBuilder.field(arrayElementStructName(fieldIndex++), documentMapBuilder.build());
-                                    }
-                                }
-                            }
+                            buildDocumentArray((Map<?, ?>) obj, documentBuilder);
 
                             if (!documentBuilder.schema().name().equals(builder.schema().name())) {
                                 builder.field(key, documentBuilder.build());
@@ -463,6 +430,34 @@ public class MongoDataConverter {
                 break;
             default:
                 break;
+        }
+    }
+
+    private void buildDocumentArray(Map<?, ?> arraySchema, SchemaBuilder builder) {
+        for (final var element : arraySchema.entrySet()) {
+            final var schemaKey = element.getKey();
+            if (isNestedListObject(schemaKey)) {
+                parseArrayLists(builder, (List<?>) schemaKey);
+            }
+            else if (isIndexedSchemaWrapper(schemaKey)) {
+                final boolean nestedArray = element.getValue() == BsonType.ARRAY;
+                for (final var indexed : ((Map<?, ?>) schemaKey).entrySet()) {
+                    final int index = (Integer) indexed.getKey();
+                    final String fieldName = arrayElementStructName(index);
+                    final var child = SchemaBuilder.struct().name(builder.name() + "." + fieldName).optional();
+                    final var childSchema = (Map<?, ?>) indexed.getValue();
+
+                    if (nestedArray) {
+                        buildDocumentArray(childSchema, child);
+                    }
+                    else {
+                        parseMapLists(child, builder, childSchema, builder.name(), index);
+                    }
+                    if (nestedArray || childSchema.isEmpty() || !child.fields().isEmpty()) {
+                        builder.field(fieldName, child.build());
+                    }
+                }
+            }
         }
     }
 
