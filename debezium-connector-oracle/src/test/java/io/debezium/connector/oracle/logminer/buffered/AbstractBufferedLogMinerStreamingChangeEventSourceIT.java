@@ -1635,6 +1635,80 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
                 .toList()).containsExactly("1=a", "2=a", "1=K", "3=a");
     }
 
+    @Test
+    @FixFor("debezium/dbz#3376")
+    public void shouldRollbackUpdateBeforeLobChangeOfTableThatIsNotCapturedWithLobDisabled() throws Exception {
+        rollbackUpdateBeforeLobChangeOfTableThatIsNotCaptured(false);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3376")
+    public void shouldRollbackUpdateBeforeLobChangeOfTableThatIsNotCapturedWithLobEnabled() throws Exception {
+        rollbackUpdateBeforeLobChangeOfTableThatIsNotCaptured(true);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3376")
+    public void shouldKeepUpdateWhenLobChangeRolledBackAfterTableThatIsNotCapturedWithLobDisabled() throws Exception {
+        keepUpdateWhenLobChangeRolledBackAfterTableThatIsNotCaptured(false);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3376")
+    public void shouldKeepUpdateWhenLobChangeRolledBackAfterTableThatIsNotCapturedWithLobEnabled() throws Exception {
+        keepUpdateWhenLobChangeRolledBackAfterTableThatIsNotCaptured(true);
+    }
+
+    private void rollbackUpdateBeforeLobChangeOfTableThatIsNotCaptured(boolean lobEnabled) throws Exception {
+        executeWithTableThatIsNotCaptured(lobEnabled, "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(10))", new String[]{
+                "INSERT INTO DBZ3376 VALUES (1, 'a')",
+                "INSERT INTO DBZ3376_OTHER VALUES (1, 'v0')",
+                "COMMIT",
+                "UPDATE DBZ3376 SET A = 'K' WHERE ID = 1",
+                "SAVEPOINT s1",
+                "UPDATE DBZ3376 SET A = 'S' WHERE ID = 1",
+                "UPDATE DBZ3376_OTHER SET L = 'x' WHERE ID = 1",
+                "ROLLBACK TO SAVEPOINT s1",
+                "COMMIT",
+                "INSERT INTO DBZ3376 VALUES (3, 'a')", });
+    }
+
+    private void keepUpdateWhenLobChangeRolledBackAfterTableThatIsNotCaptured(boolean lobEnabled) throws Exception {
+        executeWithTableThatIsNotCaptured(lobEnabled, "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(10), L CLOB) LOB(L) STORE AS (DISABLE STORAGE IN ROW)",
+                new String[]{
+                        "INSERT INTO DBZ3376 VALUES (1, 'a', 'v0')",
+                        "INSERT INTO DBZ3376_OTHER VALUES (1, 'v0')",
+                        "COMMIT",
+                        "UPDATE DBZ3376 SET A = 'K' WHERE ID = 1",
+                        "SAVEPOINT s1",
+                        "UPDATE DBZ3376_OTHER SET L = 'x' WHERE ID = 1",
+                        "UPDATE DBZ3376 SET L = 'x' WHERE ID = 1",
+                        "ROLLBACK TO SAVEPOINT s1",
+                        "COMMIT",
+                        "INSERT INTO DBZ3376 VALUES (3, 'a', 'v0')", });
+    }
+
+    /**
+     * Runs the statements against the captured table {@code DBZ3376} and the table {@code DBZ3376_OTHER}, which has a
+     * CLOB column and is not in the table include list.
+     */
+    private void executeWithTableThatIsNotCaptured(boolean lobEnabled, String tableSpec, String[] statements) throws Exception {
+        TestHelper.dropTable(connection, "DBZ3376_OTHER");
+        try {
+            connection.execute("CREATE TABLE DBZ3376_OTHER (ID NUMERIC(9,0) PRIMARY KEY, L CLOB) LOB(L) STORE AS (DISABLE STORAGE IN ROW)");
+            TestHelper.streamTable(connection, "DBZ3376_OTHER");
+            List<SourceRecord> tableRecords = execute("DBZ3376", tableSpec, lobEnabled, true, 3, statements);
+            assertThat(tableRecords.stream()
+                    .map(record -> ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER))
+                    .map(after -> after.get("ID") + "=" + after.get("A"))
+                    .toList()).containsExactly("1=a", "1=K", "3=a");
+        }
+        finally {
+            stopConnector();
+            TestHelper.dropTable(connection, "DBZ3376_OTHER");
+        }
+    }
+
     /**
      * Runs the statements in one transaction against a heap table {@code DBZ2785_HEAP}, an index-organized table
      * {@code DBZ2785_IOT} and a heap table with a CLOB column {@code DBZ2785_LOB}, with LOB columns not mined.

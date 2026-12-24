@@ -1047,7 +1047,7 @@ public abstract class AbstractPartialRollbackFilterTest {
         // ROLLBACK TO SAVEPOINT s1;
         // INSERT INTO DBZ1960_15 (ID) VALUES (2);
         // Version: 21c, with LOB columns mined and both INTERNAL rows stored: the block ends in the marker row and
-        // the row-piece update without a table, and an undo reads the marker row only
+        // the row-piece update without a table, with sequences 3 and 4, and an undo reads both
         LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
         LogMinerEvent[] events = new LogMinerEvent[]{
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "1"),
@@ -1055,8 +1055,8 @@ public abstract class AbstractPartialRollbackFilterTest {
                 event(EventType.SELECT_LOB_LOCATOR, 0, "BBBBBBBBBBBBBBBBBB", "3"),
                 event(EventType.LOB_WRITE, 0, "BBBBBBBBBBBBBBBBBB", "4"),
                 event(EventType.LOB_WRITE, 0, "BBBBBBBBBBBBBBBBBB", "4"),
-                event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "5"),
-                event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "6", null),
+                event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "5", 3L),
+                event(EventType.INTERNAL, 0, "BBBBBBBBBBBBBBBBBB", "6", null, 4L),
                 event(EventType.UPDATE, 1, "BBBBBBBBBBBBBBBBBB", "7"),
                 event(EventType.INSERT, 0, "AAAAAAAAAAAAAAAAAA", "8"),
                 event(EventType.UPDATE, 0, "CCCCCCCCCCCCCCCCCC", "9"), };
@@ -2459,6 +2459,65 @@ public abstract class AbstractPartialRollbackFilterTest {
                     events[2],
                     events[4], };
             assertThat(changes(cache(events, otherRowTable == TABLE ? "1" : "2"))).isEqualTo(expected);
+            assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3376")
+    public void testRollbackStepsOverLobStatementOfTableThatIsNotCaptured() throws Exception {
+        // The LOB statement of a table that is not captured leaves only its final INTERNAL row, which carries no
+        // table; its undo row is filtered out by table.
+        // UPDATE captured SET a = 'K' WHERE id = 1;
+        // SAVEPOINT s1;
+        // UPDATE captured SET a = 'S' WHERE id = 1;
+        // UPDATE not_captured SET l = 'x' WHERE id = 1;
+        // ROLLBACK TO SAVEPOINT s1;
+        for (boolean lobMined : new boolean[]{ false, true }) {
+            LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+            final List<LogMinerEvent> events = new ArrayList<>();
+            if (lobMined) {
+                // An earlier LOB statement of the captured table, so that LOB rows are stored
+                events.add(event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "1"));
+                events.add(event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "1"));
+                events.add(event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "2"));
+                events.add(event(EventType.INTERNAL, 0, "AABVajAAGAAB7IDAAC", "3", null, 4L));
+            }
+            final LogMinerEvent committed = event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", "4");
+            final LogMinerEvent undo = event(EventType.UPDATE, 1, "AABVajAAGAAB7IDAAA", "7");
+            events.add(committed);
+            events.add(event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", "5"));
+            events.add(event(EventType.INTERNAL, 0, "AABVakAAGAAB7JDAAA", "6", null, 4L));
+            events.add(undo);
+            final List<LogMinerEvent> expected = new ArrayList<>(events.subList(0, lobMined ? 3 : 0));
+            expected.add(committed);
+            expected.add(undo);
+            assertThat(changes(cache(events.toArray(new LogMinerEvent[0]), lobMined ? "1" : "2")))
+                    .isEqualTo(expected.toArray(new LogMinerEvent[0]));
+            assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3376")
+    public void testRollbackLobChangeNextToLobStatementOfTableThatIsNotCaptured() throws Exception {
+        // lob.enabled=false, in both orders of the two statements inside the savepoint:
+        // UPDATE captured SET a = 'K' WHERE id = 1;
+        // SAVEPOINT s1;
+        // UPDATE captured SET l = 'x' WHERE id = 1;
+        // UPDATE not_captured SET l = 'x' WHERE id = 1;
+        // ROLLBACK TO SAVEPOINT s1;
+        for (boolean uncapturedFirst : new boolean[]{ true, false }) {
+            LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+            final LogMinerEvent captured = event(EventType.INTERNAL, 0, "AABVajAAGAAB7IDAAA", "2", null, 4L);
+            final LogMinerEvent uncaptured = event(EventType.INTERNAL, 0, "AABVakAAGAAB7JDAAA", "3", null, 4L);
+            final LogMinerEvent[] events = new LogMinerEvent[]{
+                    event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", "1"),
+                    uncapturedFirst ? uncaptured : captured,
+                    uncapturedFirst ? captured : uncaptured,
+                    event(EventType.UPDATE, 1, "AABVajAAGAAB7IDAAA", "4"), };
+            final LogMinerEvent[] expected = new LogMinerEvent[]{ events[0], events[3] };
+            assertThat(changes(cache(events, uncapturedFirst ? "1" : "2"))).isEqualTo(expected);
             assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
         }
     }
