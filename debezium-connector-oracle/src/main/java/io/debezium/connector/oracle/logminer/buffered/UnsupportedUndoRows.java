@@ -93,7 +93,10 @@ final class UnsupportedUndoRows {
         private TableId table;
         private int undoRows;
         private int undoPosition;
+        // Changes that are not stored as events
         private int changes;
+        // Changes in the buffer, counted again each time a filter is created
+        private int bufferedChanges;
         private int change;
         private boolean emitted;
     }
@@ -176,6 +179,10 @@ final class UnsupportedUndoRows {
             return accepted;
         }
 
+        for (Row row : rows.values()) {
+            row.bufferedChanges = 0;
+            row.emitted = false;
+        }
         final Set<TableId> tablesWithoutRowIds = new HashSet<>();
         for (int id = 0; id < tx.count(); id++) {
             if (tx.isRollback(id) || PartialRollbackFilter.isInternal(tx.eventType(id))) {
@@ -188,7 +195,7 @@ final class UnsupportedUndoRows {
             final Row row = rows.get(tx.rowId(id));
             if (row != null) {
                 // A change that an ordinary undo has already left out counts as well
-                row.changes++;
+                row.bufferedChanges++;
                 row.change = id;
                 row.emitted |= accepted.test(id);
             }
@@ -202,7 +209,7 @@ final class UnsupportedUndoRows {
             if (row.undoRows == 0 || !row.emitted) {
                 continue;
             }
-            if (!incomplete && row.undoRows == 1 && row.changes == 1 && row.change < row.undoPosition
+            if (!incomplete && row.undoRows == 1 && row.changes == 0 && row.bufferedChanges == 1 && row.change < row.undoPosition
                     && tx.eventType(row.change) == EventType.UPDATE && row.table.equals(tx.tableId(row.change))
                     && !tablesWithoutRowIds.contains(row.table) && !unresolvableTables.contains(row.table)) {
                 undone.set(row.change);

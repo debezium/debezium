@@ -2459,6 +2459,18 @@ public abstract class AbstractPartialRollbackFilterTest {
 
     @Test
     @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoFilterCanBeCreatedAgain() throws Exception {
+        final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+        final Transaction transaction = transaction("1");
+        final LogMinerEvent kept = event(EventType.UPDATE, 0, ROW_2, "2");
+        assertThat(mined(cache, transaction, event(EventType.UPDATE, 0, ROW_1, "1"), kept, event(EventType.UNSUPPORTED, 1, ROW_1, "3")))
+                .containsExactly(kept);
+        assertThat(events(cache, transaction)).containsExactly(kept);
+        assertThat(isUnresolvedWarned()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
     public void testUnsupportedUndoOfRowWithSeveralChangesKeepsAllOfThem() throws Exception {
         // The committed change is before the undone one, or after it
         assertAllKept(event(EventType.UPDATE, 0, ROW_1, "1"),

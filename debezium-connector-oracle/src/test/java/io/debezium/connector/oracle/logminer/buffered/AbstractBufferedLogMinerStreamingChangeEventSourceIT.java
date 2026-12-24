@@ -10,8 +10,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
@@ -1658,11 +1661,25 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     // The row pieces of such a row are changed separately; LogMiner reports the undo of a change to a piece other than
     // the first one as an UNSUPPORTED row with the rollback flag.
 
-    private static final String WIDE_ROW_TABLE_SPEC = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000))";
+    // No column is declared longer than 1000, so that none may be an extended string. The PAD columns, which are left out
+    // of the event descriptions, make the rows longer than a block.
+    private static final String WIDE_ROW_COLUMNS = "A VARCHAR2(1000), " + padColumns(6) + ", B VARCHAR2(1000), C VARCHAR2(1000)";
+
+    private static final String WIDE_ROW_TABLE_SPEC = "(ID NUMERIC(9,0) PRIMARY KEY, " + WIDE_ROW_COLUMNS + ")";
+
+    private static final String WIDE_ROW_VALUES = "RPAD('a', 1000, 'a'), " + padValues(6) + ", RPAD('b', 1000, 'b'), RPAD('c', 1000, 'c')";
+
+    private static String padColumns(int count) {
+        return IntStream.rangeClosed(1, count).mapToObj(i -> "PAD" + i + " VARCHAR2(1000)").collect(Collectors.joining(", "));
+    }
+
+    private static String padValues(int count) {
+        return String.join(", ", Collections.nCopies(count, "RPAD('p', 1000, 'p')"));
+    }
 
     private static String wideRows(String tableName, String ids) {
-        // The three values of 3000 characters do not fit in a block of 8 KB
-        return "INSERT INTO " + tableName + " SELECT column_value, RPAD('a', 3000, 'a'), RPAD('b', 3000, 'b'), RPAD('c', 3000, 'c') "
+        // The nine values of 1000 characters do not fit in a block of 8 KB
+        return "INSERT INTO " + tableName + " SELECT column_value, " + WIDE_ROW_VALUES + " "
                 + "FROM TABLE(sys.odcinumberlist(" + ids + "))";
     }
 
@@ -1684,7 +1701,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @FixFor("debezium/dbz#3359")
     public void shouldNotEmitUpdatesOfPartitionedTableUndoneByRollbackToSavepoint() throws Exception {
         final String table = "DBZ_RB_PART";
-        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY USING INDEX GLOBAL, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000)) "
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY USING INDEX GLOBAL, " + WIDE_ROW_COLUMNS + ") "
                 + "PARTITION BY RANGE (ID) (PARTITION P1 VALUES LESS THAN (100), PARTITION P2 VALUES LESS THAN (MAXVALUE))";
         assertThat(executeAndDescribe(table, spec, new String[]{ wideRows(table, "1, 20, 120") }, 1, () -> {
             connection.executeWithoutCommitting(
@@ -1700,7 +1717,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @FixFor("debezium/dbz#3359")
     public void shouldNotEmitRowsOfStatementRolledBackByCheckConstraintViolation() throws Exception {
         final String table = "DBZ_RB_CHECK";
-        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000), CONSTRAINT DBZ_RB_CHECK_C CHECK (C <> 'BAD'))";
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, " + WIDE_ROW_COLUMNS + ", CONSTRAINT DBZ_RB_CHECK_C CHECK (C <> 'BAD'))";
         assertThat(executeAndDescribe(table, spec, new String[]{ wideRows(table, "1, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110") }, 2, () -> {
             connection.executeWithoutCommitting("UPDATE " + table + " SET A = 'before' WHERE ID = 1");
             // The statement changes 10 rows and fails on the last one, so Oracle undoes the whole statement
@@ -1727,7 +1744,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @FixFor("debezium/dbz#3359")
     public void shouldNotEmitRowsOfForallWithSaveExceptionsThatFailedForSomeRows() throws Exception {
         final String table = "DBZ_RB_FORALL";
-        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000), CONSTRAINT DBZ_RB_FORALL_C CHECK (C <> 'BAD'))";
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, " + WIDE_ROW_COLUMNS + ", CONSTRAINT DBZ_RB_FORALL_C CHECK (C <> 'BAD'))";
         final List<String> events = executeAndDescribe(table, spec, new String[]{ wideRows(table, "1, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109") }, 9, () -> {
             connection.executeWithoutCommitting("UPDATE " + table + " SET A = 'before' WHERE ID = 1");
             // Ids 102, 105 and 108 violate the constraint; Oracle undoes the update of each of them only
@@ -1746,12 +1763,11 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     // Known limitation: the UNSUPPORTED row does not tell which of several changes of its row is undone, so all of them are
     // emitted. In the first test LogMiner returns the undo of F2 after F6, the last change of the row, which is committed.
 
-    private static final String CHAINED_ROW_TABLE_SPEC = "(ID NUMERIC(9,0) PRIMARY KEY, K VARCHAR2(10), H VARCHAR2(10), A VARCHAR2(4000), B VARCHAR2(4000), "
-            + "C VARCHAR2(4000), D VARCHAR2(4000), E VARCHAR2(4000), Y VARCHAR2(10), Z VARCHAR2(10))";
+    private static final String CHAINED_ROW_TABLE_SPEC = "(ID NUMERIC(9,0) PRIMARY KEY, K VARCHAR2(10), H VARCHAR2(10), "
+            + padColumns(15) + ", Y VARCHAR2(10), Z VARCHAR2(10))";
 
     private List<String> undoneAndCommittedUpdatesOfTwoRows(String table, String[] committed) throws Exception {
-        final String insert = "INSERT INTO " + table + " VALUES (%d, 'k0', 'h0', RPAD('a', 3000, 'a'), RPAD('b', 3000, 'b'), RPAD('c', 3000, 'c'), "
-                + "RPAD('d', 3000, 'd'), RPAD('e', 3000, 'e'), 'y0', 'z0')";
+        final String insert = "INSERT INTO " + table + " VALUES (%d, 'k0', 'h0', " + padValues(15) + ", 'y0', 'z0')";
         final List<String> events = executeAndDescribe(table, CHAINED_ROW_TABLE_SPEC, new String[]{ insert.formatted(1), insert.formatted(2) }, 5, () -> {
             connection.executeWithoutCommitting(
                     "UPDATE " + table + " SET Z = 'F1' WHERE ID = 1",
@@ -1790,15 +1806,18 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @FixFor("debezium/dbz#3359")
     public void shouldKeepUndoneUpdateOfOverflowSegmentOfIndexOrganizedTable() throws Exception {
         final String table = "DBZ_RB_IOT";
-        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000)) ORGANIZATION INDEX INCLUDING A OVERFLOW";
-        assertThat(executeAndDescribe(table, spec, new String[]{ wideRows(table, "1, 20") }, 3, () -> {
-            connection.executeWithoutCommitting(
-                    "UPDATE " + table + " SET A = 'before' WHERE ID = 1",
-                    "SAVEPOINT s1",
-                    "UPDATE " + table + " SET B = 'X', C = 'Y' WHERE ID = 20",
-                    "ROLLBACK TO SAVEPOINT s1",
-                    "UPDATE " + table + " SET A = 'after' WHERE ID = 1");
-        })).containsExactly("1 A=before B=* C=*", "20 A=* B=X C=Y", "1 A=after B=* C=*");
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(1000), B VARCHAR2(1000), C VARCHAR2(1000)) ORGANIZATION INDEX INCLUDING A OVERFLOW";
+        assertThat(executeAndDescribe(table, spec,
+                new String[]{ "INSERT INTO " + table + " SELECT column_value, RPAD('a', 1000, 'a'), RPAD('b', 1000, 'b'), RPAD('c', 1000, 'c') "
+                        + "FROM TABLE(sys.odcinumberlist(1, 20))" },
+                3, () -> {
+                    connection.executeWithoutCommitting(
+                            "UPDATE " + table + " SET A = 'before' WHERE ID = 1",
+                            "SAVEPOINT s1",
+                            "UPDATE " + table + " SET B = 'X', C = 'Y' WHERE ID = 20",
+                            "ROLLBACK TO SAVEPOINT s1",
+                            "UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+                })).containsExactly("1 A=before B=* C=*", "20 A=* B=X C=Y", "1 A=after B=* C=*");
     }
 
     @ParameterizedTest
@@ -1807,8 +1826,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     public void shouldKeepCommittedUpdateBeforeUndoneUpdateOfLobInSameRow(boolean lobEnabled) throws Exception {
         // LogMiner returns no UPDATE for the undone statement, only its UNSUPPORTED undo row, so K1 is the only change of the row
         final String table = "DBZ_RB_LOB";
-        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000), L CLOB)";
-        final String insert = "INSERT INTO " + table + " VALUES (1, RPAD('a', 3000, 'a'), RPAD('b', 3000, 'b'), RPAD('c', 3000, 'c'), 'l')";
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, " + WIDE_ROW_COLUMNS + ", L CLOB)";
+        final String insert = "INSERT INTO " + table + " VALUES (1, " + WIDE_ROW_VALUES + ", 'l')";
         assertThat(executeAndDescribe(table, spec, lobEnabled, new String[]{ insert }, 1, () -> {
             connection.executeWithoutCommitting(
                     "UPDATE " + table + " SET C = 'K1' WHERE ID = 1",
@@ -1822,8 +1841,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     @FixFor("debezium/dbz#3359")
     public void shouldKeepUndoneUpdateOfTableWithLobColumn() throws Exception {
         final String table = "DBZ_RB_LOB2";
-        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, A VARCHAR2(4000), B VARCHAR2(4000), C VARCHAR2(4000), L CLOB)";
-        final String insert = "INSERT INTO " + table + " VALUES (%d, RPAD('a', 3000, 'a'), RPAD('b', 3000, 'b'), RPAD('c', 3000, 'c'), 'l')";
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, " + WIDE_ROW_COLUMNS + ", L CLOB)";
+        final String insert = "INSERT INTO " + table + " VALUES (%d, " + WIDE_ROW_VALUES + ", 'l')";
         final List<String> events = executeAndDescribe(table, spec, false, new String[]{ insert.formatted(1), insert.formatted(2) }, 2, () -> {
             connection.executeWithoutCommitting(
                     "SAVEPOINT s1",
@@ -1920,7 +1939,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
     private static String describe(Struct after) {
         final StringBuilder description = new StringBuilder(String.valueOf(after.get("ID")));
         for (org.apache.kafka.connect.data.Field field : after.schema().fields()) {
-            if (!field.name().equals("ID")) {
+            if (!field.name().equals("ID") && !field.name().startsWith("PAD")) {
                 final Object raw = after.get(field);
                 final String value = raw instanceof java.nio.ByteBuffer ? "bytes[" + ((java.nio.ByteBuffer) raw).remaining() + "]" : String.valueOf(raw);
                 description.append(' ').append(field.name()).append('=').append(value.length() > 10 ? "*" : value);
