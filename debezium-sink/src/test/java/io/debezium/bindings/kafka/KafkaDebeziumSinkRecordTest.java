@@ -416,4 +416,22 @@ class KafkaDebeziumSinkRecordTest {
         assertThat(filtered.get("id")).isEqualTo((byte) 1);
         assertThat(filtered.getWithoutDefault("name")).isNull();
     }
+
+    @FixFor("debezium/dbz#3367")
+    @Test
+    void filteredKeyShouldKeepNullOfFieldWithDefault() {
+        final var keySchema = SchemaBuilder.struct()
+                .field("id", Schema.INT8_SCHEMA)
+                .field("region", SchemaBuilder.string().optional().defaultValue("dflt").build())
+                .field("code", SchemaBuilder.string().defaultValue("fixed").build())
+                .build();
+        final var key = new Struct(keySchema).put("id", (byte) 1).put("region", null);
+        final var kafkaRecord = new SinkRecord(TOPIC, 0, keySchema, key, simpleSchema(), simpleStruct((byte) 1, "John"), 0);
+        final var record = new KafkaDebeziumSinkRecord(kafkaRecord, CE_PATTERN);
+
+        final var filteredKey = record.getFilteredKey(PrimaryKeyMode.RECORD_KEY, Set.of(), null);
+        assertThat(filteredKey.get("id")).isEqualTo((byte) 1);
+        assertThat(filteredKey.getWithoutDefault("region")).isNull();
+        assertThat(filteredKey.get("code")).isEqualTo("fixed");
+    }
 }
