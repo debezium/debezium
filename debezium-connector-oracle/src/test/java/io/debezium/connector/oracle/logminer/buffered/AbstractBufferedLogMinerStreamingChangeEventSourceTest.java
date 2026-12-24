@@ -113,6 +113,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     private static final String ORA_00310 = "ORA-00310: archived log contains sequence 10; sequence 11 required";
     private static final String ZERO_TXN_ID = "0000000000000000";
 
+    private boolean extendedStringsSupported;
+
     protected ChangeEventSourceContext context;
     protected EventDispatcher<OraclePartition, TableId> dispatcher;
     protected OracleDatabaseSchema schema;
@@ -1732,14 +1734,9 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             return;
         }
 
-        schema.refresh(OracleRelationalMetadataFactory.INSTANCE.tableEditor()
-                .tableId(TableId.parse(TestHelper.getDatabaseName() + ".DEBEZIUM.ABC"))
-                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("ID").type("NUMBER").create())
-                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("DATA").type("VARCHAR2").create())
-                .create());
-        final MinedRow update = new MinedRow(102, EventType.UPDATE, XID_1, false,
-                "update \"DEBEZIUM\".\"ABC\" set \"DATA\" = 'x' where \"ID\" = '1' and ROWID = 'AAAAAAAAAAAAAAAAAB';", null);
-        final MinedRow undo = new MinedRow(103, EventType.UNSUPPORTED, XID_1, true, "Unsupported", null);
+        refreshAbcTable();
+        final MinedRow update = abcUpdate(102);
+        final MinedRow undo = abcUndo(103);
 
         // Every pass reads the transaction from its start
         try (var source = getChangeEventSource(getConfig().build())) {
@@ -1758,6 +1755,89 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             mock.process(mock.process(Scn.valueOf(100), Scn.valueOf(150)).readStartScn(), Scn.valueOf(150));
         }
         Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(any(), any(), any());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfStringColumnOfDatabaseWithExtendedStrings() throws Exception {
+        schema.close();
+        extendedStringsSupported = true;
+        schema = createOracleDatabaseSchema();
+        // The columns of the table have no length
+        assertUpdatesEmittedWithUnsupportedUndo(1, "TEST_TABLE2", UNSUPPORTED_ROW_ID, true);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoIsCountedOnceWhenMiningPassIsDiscarded() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        refreshAbcTable();
+        final MinedRow start = startRow(101, XID_1);
+        try (var source = getChangeEventSource(getConfig().build())) {
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(start, abcUpdate(102)),
+                    List.of(start, abcUpdate(102), abcUndo(103), cut(ORA_00310)),
+                    List.of(start, abcUpdate(102), abcUndo(103), commitRow(104, XID_1)));
+            final Scn readStartScn = mock.process(Scn.valueOf(100), Scn.valueOf(150)).readStartScn();
+            mock.process(mock.process(readStartScn, Scn.valueOf(150)).readStartScn(), Scn.valueOf(150));
+        }
+        Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(any(), any(), any());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfTransactionBeforeMiningWindow() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        refreshAbcTable();
+        final LocalDateTime old = LocalDateTime.now().minusHours(1);
+        try (var source = getChangeEventSource(getConfig().with(OracleConnectorConfig.LOG_MINING_WINDOW_MAX_MS, 60_000).build())) {
+            // The window moves past the first transaction, so the second pass reads only its later rows
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(startRow(101, XID_1).at(old), abcUpdate(102).at(old), insertRow(150, XID_2)),
+                    List.of(abcUndo(160), commitRow(170, XID_1)));
+            mock.process(mock.process(Scn.valueOf(100), Scn.valueOf(200)).readStartScn(), Scn.valueOf(200));
+        }
+        Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(any(), any(), any());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfTransactionWithDeferredStart() throws Exception {
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_BUFFER_DEFERRED_TRANSACTION_START, true).build();
+        offsetContext.getCommitScn().setCommitScnOnAllThreads(Scn.NULL);
+        try (var source = getChangeEventSource(config)) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getUpdateLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE2", UNSUPPORTED_ROW_ID, "'x'"));
+            final LogMinerEventRow undo = getRollbackToSavepointLogMinerEventRow(3, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE2",
+                    UNSUPPORTED_ROW_ID, "''");
+            Mockito.when(undo.getEventType()).thenReturn(EventType.UNSUPPORTED);
+            source.processEvent(undo);
+            source.processEvent(getCommitLogMinerEventRow(4, TRANSACTION_ID_1));
+        }
+        Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(any(), any(), any());
+    }
+
+    private void refreshAbcTable() {
+        schema.refresh(OracleRelationalMetadataFactory.INSTANCE.tableEditor()
+                .tableId(TableId.parse(TestHelper.getDatabaseName() + ".DEBEZIUM.ABC"))
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("ID").type("NUMBER").create())
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("DATA").type("VARCHAR2").create())
+                .create());
+    }
+
+    private static MinedRow abcUpdate(long scn) {
+        return new MinedRow(scn, EventType.UPDATE, XID_1, false,
+                "update \"DEBEZIUM\".\"ABC\" set \"DATA\" = 'x' where \"ID\" = '1' and ROWID = 'AAAAAAAAAAAAAAAAAB';", null);
+    }
+
+    private static MinedRow abcUndo(long scn) {
+        return new MinedRow(scn, EventType.UNSUPPORTED, XID_1, true, "Unsupported", null);
     }
 
     private static final String UNSUPPORTED_ROW_ID = "AAAAAAAAAAAAAAAAAC";
@@ -2388,7 +2468,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         final SchemaNameAdjuster schemaNameAdjuster = connectorConfig.schemaNameAdjuster();
         final OracleConnection connection = connectionFactory.mainConnection();
         final OracleValueConverters converters = connectorConfig.getAdapter().getValueConverter(connectorConfig, connection,
-                new OracleDatabaseSettings(CharacterSet.make(CharacterSet.AL32UTF8_CHARSET), CharacterSet.make(CharacterSet.UTF8_CHARSET), false, false));
+                new OracleDatabaseSettings(CharacterSet.make(CharacterSet.AL32UTF8_CHARSET), CharacterSet.make(CharacterSet.UTF8_CHARSET),
+                        extendedStringsSupported, false));
         final OracleDefaultValueConverter defaultValueConverter = new OracleDefaultValueConverter(converters, connection);
         final TableNameCaseSensitivity sensitivity = connectorConfig.getAdapter().getTableNameCaseSensitivity(connection);
 

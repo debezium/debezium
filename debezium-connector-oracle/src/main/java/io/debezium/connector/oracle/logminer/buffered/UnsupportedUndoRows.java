@@ -34,7 +34,8 @@ import io.debezium.relational.TableId;
  * the wrong one would lose a committed change.
  * <p>
  * The rule needs every change of the row to be seen, so nothing is left out for a transaction that was not read from
- * its start, and for a table with a column that LogMiner does not return as part of an ordinary change.
+ * its start, and for a table with a column that LogMiner does not return as part of an ordinary change. It is also
+ * dropped for a transaction with such rows of more than {@value #MAX_ROWS} rows, to bound the memory they take.
  */
 final class UnsupportedUndoRows {
 
@@ -46,8 +47,47 @@ final class UnsupportedUndoRows {
             "CHAR", "NCHAR", "VARCHAR", "VARCHAR2", "NVARCHAR2", "DATE", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITH LOCAL TIME ZONE",
             "INTERVAL YEAR TO MONTH", "INTERVAL DAY TO SECOND", "RAW", "ROWID", "UROWID");
 
+    private static final Set<String> STRING_TYPES = Set.of("VARCHAR", "VARCHAR2", "NVARCHAR2");
+
     // A longer RAW is stored as a LOB
     private static final int MAX_STANDARD_RAW_BYTES = 2000;
+
+    // With MAX_STRING_SIZE=EXTENDED a longer string column can take more than 4000 bytes, in any length semantics
+    // and character set, and is then stored as a LOB. The byte length of a column is not relied on: it may be
+    // unknown, or derived from a DDL statement and the length semantics of the database rather than of its session.
+    private static final int MAX_ALWAYS_INLINE_STRING_LENGTH = 1000;
+
+    // The rows are on the heap whatever the buffer type, so a transaction is only tracked up to this many of them
+    static final int MAX_ROWS = 100_000;
+
+    /**
+     * Whether the changes of a table's rows can be resolved, which is determined once for each table definition.
+     */
+    static final class Tables {
+        private final boolean extendedStrings;
+        private final Map<TableId, Definition> definitions = new HashMap<>();
+
+        Tables(boolean extendedStrings) {
+            this.extendedStrings = extendedStrings;
+        }
+
+        /**
+         * @param tableId the id of a mined row
+         * @param table the current definition of the table, a schema change replaces the instance
+         */
+        Definition of(TableId tableId, Table table) {
+            Definition definition = definitions.get(tableId);
+            if (definition == null || definition.table() != table) {
+                // The id is shared by all rows noted for the table
+                definition = new Definition(tableId, table, isResolvable(table, extendedStrings));
+                definitions.put(tableId, definition);
+            }
+            return definition;
+        }
+    }
+
+    record Definition(TableId tableId, Table table, boolean resolvable) {
+    }
 
     private static final class Row {
         private TableId table;
@@ -58,25 +98,47 @@ final class UnsupportedUndoRows {
         private boolean emitted;
     }
 
-    private final Map<RowIdCodec.Packed, Row> rows = new HashMap<>();
+    private Map<RowIdCodec.Packed, Row> rows = new HashMap<>();
+    // Tables that have had a definition that cannot be resolved while the transaction was mined
+    private final Set<TableId> unresolvableTables = new HashSet<>();
     private boolean incomplete;
+    private boolean tooManyRows;
 
     /**
      * Notes a row that is not stored as an event: an {@code UNSUPPORTED} row, or a change without redo SQL.
      *
      * @param event the mined row, should not be {@code null}
-     * @param table the table of the row, may be {@code null}
+     * @param definition the table of the row, may be {@code null}
      * @param position the position that the next event of the transaction is stored at
      */
-    void add(LogMinerEventRow event, Table table, int position) {
+    void add(LogMinerEventRow event, Definition definition, int position) {
+        if (tooManyRows) {
+            return;
+        }
         final String rowId = event.getRowId();
-        if (table == null || rowId == null || rowId.length() != 18 || rowId.endsWith(RowIdCodec.EMPTY_ROW_ID_SUFFIX)) {
+        if (definition == null || rowId == null || rowId.length() != 18 || rowId.endsWith(RowIdCodec.EMPTY_ROW_ID_SUFFIX)) {
             // A change of an unknown row can be the one that a later row undoes
             incomplete |= !event.isRollbackFlag();
         }
-        else if (isResolvable(table)) {
-            final Row row = rows.computeIfAbsent(RowIdCodec.encode(rowId), id -> new Row());
-            row.table = event.getTableId();
+        else if (!definition.resolvable()) {
+            unresolvableTables.add(definition.tableId());
+        }
+        else {
+            final RowIdCodec.Packed key = RowIdCodec.encode(rowId);
+            Row row = rows.get(key);
+            if (row == null) {
+                if (rows.size() >= MAX_ROWS) {
+                    tooManyRows = true;
+                    rows = new HashMap<>();
+                    LOGGER.warn("Transaction '{}' has UNSUPPORTED rows or changes without redo SQL for more than {} rows, too many to keep "
+                            + "track of. No change of the transaction is left out because of an UNSUPPORTED row, so undone changes "
+                            + "may be emitted. Manual investigation is required.", event.getTransactionId(), MAX_ROWS);
+                    return;
+                }
+                row = new Row();
+                rows.put(key, row);
+            }
+            row.table = definition.tableId();
             if (event.isRollbackFlag()) {
                 row.undoRows++;
                 row.undoPosition = position;
@@ -142,7 +204,7 @@ final class UnsupportedUndoRows {
             }
             if (!incomplete && row.undoRows == 1 && row.changes == 1 && row.change < row.undoPosition
                     && tx.eventType(row.change) == EventType.UPDATE && row.table.equals(tx.tableId(row.change))
-                    && !tablesWithoutRowIds.contains(row.table)) {
+                    && !tablesWithoutRowIds.contains(row.table) && !unresolvableTables.contains(row.table)) {
                 undone.set(row.change);
             }
             else if (unresolved++ == 0) {
@@ -159,16 +221,22 @@ final class UnsupportedUndoRows {
     /**
      * @return whether LogMiner returns every change of the table's rows as an {@code INSERT}, {@code UPDATE} or {@code DELETE}
      */
-    static boolean isResolvable(Table table) {
-        return !table.columns().isEmpty() && table.columns().stream().allMatch(UnsupportedUndoRows::isResolvable);
+    static boolean isResolvable(Table table, boolean extendedStrings) {
+        return !table.columns().isEmpty() && table.columns().stream().allMatch(column -> isResolvable(column, extendedStrings));
     }
 
-    private static boolean isResolvable(Column column) {
+    private static boolean isResolvable(Column column, boolean extendedStrings) {
         if (column.typeName() == null || OracleDatabaseSchema.isNullReplacedByUnavailableValue(column)) {
             return false;
         }
         // The type names carry a precision, as TIMESTAMP(6) WITH TIME ZONE or INTERVAL DAY(2) TO SECOND(6)
         final String type = column.typeName().toUpperCase(Locale.ROOT).replaceAll("\\([^)]*\\)", "").replaceAll("\\s+", " ").trim();
-        return TYPES.contains(type) && !(type.equals("RAW") && column.length() > MAX_STANDARD_RAW_BYTES);
+        if (type.equals("RAW")) {
+            return column.length() <= MAX_STANDARD_RAW_BYTES;
+        }
+        if (extendedStrings && STRING_TYPES.contains(type)) {
+            return column.length() != Column.UNSET_INT_VALUE && column.length() <= MAX_ALWAYS_INLINE_STRING_LENGTH;
+        }
+        return TYPES.contains(type);
     }
 }

@@ -2574,15 +2574,97 @@ public abstract class AbstractPartialRollbackFilterTest {
     @FixFor("debezium/dbz#3359")
     public void testUnsupportedUndoIsOnlyResolvedForTablesWithOrdinaryColumns() {
         for (String type : List.of("NUMBER", "VARCHAR2", "TIMESTAMP(6) WITH TIME ZONE", "INTERVAL DAY(2) TO SECOND(6)")) {
-            assertThat(UnsupportedUndoRows.isResolvable(tableWith(type, OracleTypes.OTHER, 100))).as(type).isTrue();
+            assertThat(isResolvable(type, OracleTypes.OTHER, 100, true)).as(type).isTrue();
         }
         for (String type : List.of("CLOB", "BLOB", "XMLTYPE", "LONG", "JSON", "BOOLEAN", "BFILE", "ANYDATA", "MY_OBJECT")) {
-            assertThat(UnsupportedUndoRows.isResolvable(tableWith(type, OracleTypes.OTHER, 100))).as(type).isFalse();
+            assertThat(isResolvable(type, OracleTypes.OTHER, 100, false)).as(type).isFalse();
         }
-        assertThat(UnsupportedUndoRows.isResolvable(tableWith("VARCHAR2", OracleTypes.VARCHAR, 4000))).isTrue();
-        assertThat(UnsupportedUndoRows.isResolvable(tableWith("VARCHAR2", OracleTypes.VARCHAR, 4001))).isFalse();
-        assertThat(UnsupportedUndoRows.isResolvable(tableWith("RAW", OracleTypes.RAW, 2000))).isTrue();
-        assertThat(UnsupportedUndoRows.isResolvable(tableWith("RAW", OracleTypes.RAW, 2001))).isFalse();
+        // A column whose values LogMiner can replace by a placeholder is not ordinary, whatever the database reports
+        assertThat(isResolvable("VARCHAR2", OracleTypes.VARCHAR, 4001, false)).isFalse();
+        assertThat(isResolvable("RAW", OracleTypes.RAW, 2000, false)).isTrue();
+        assertThat(isResolvable("RAW", OracleTypes.RAW, 2001, false)).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoIsNotResolvedForStringColumnsThatMayBeExtended() {
+        // Without MAX_STRING_SIZE=EXTENDED no string column is stored as a LOB
+        assertThat(isResolvable("VARCHAR2", OracleTypes.VARCHAR, 4000, false)).isTrue();
+        // Without a byte length a column may be an extended string, by the length semantics or the character set
+        for (String type : List.of("VARCHAR2", "NVARCHAR2")) {
+            assertThat(isResolvable(type, OracleTypes.VARCHAR, 1000, true)).as(type).isTrue();
+            assertThat(isResolvable(type, OracleTypes.VARCHAR, 1001, true)).as(type).isFalse();
+            assertThat(isResolvable(type, OracleTypes.VARCHAR, Column.UNSET_INT_VALUE, true)).as(type).isFalse();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoTableDefinitionIsEvaluatedOnceUntilItChanges() {
+        final UnsupportedUndoRows.Tables tables = new UnsupportedUndoRows.Tables(false);
+        final Table table = tableWith("NUMBER", OracleTypes.NUMBER, 10);
+        final UnsupportedUndoRows.Definition definition = tables.of(TableId.parse(TABLE.toString()), table);
+        assertThat(tables.of(TableId.parse(TABLE.toString()), table)).isSameAs(definition);
+        assertThat(definition.resolvable()).isTrue();
+        // A schema change replaces the table
+        final UnsupportedUndoRows.Definition changed = tables.of(TABLE, tableWith("CLOB", OracleTypes.CLOB, 0));
+        assertThat(changed.resolvable()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfTableChangedDuringTransaction() throws Exception {
+        final UnsupportedUndoRows.Tables tables = new UnsupportedUndoRows.Tables(false);
+        final Table ordinary = tableWith("NUMBER", OracleTypes.NUMBER, 10);
+        final Table withLob = tableWith("CLOB", OracleTypes.CLOB, 0);
+        // A row of the table is noted while it has a LOB column, before or after the undo of the change
+        for (List<Table> definitions : List.of(List.of(ordinary, withLob), List.of(withLob, ordinary))) {
+            final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+            final Transaction transaction = transaction("ddl" + transactions++);
+            final LogMinerEvent update = event(EventType.UPDATE, 0, ROW_1, "1");
+            addEvent(cache, transaction, update);
+            for (Table table : definitions) {
+                final String rowId = table == ordinary ? ROW_1 : ROW_2;
+                note(transaction, event(EventType.UNSUPPORTED, 1, rowId, "2"), tables.of(TABLE, table));
+            }
+            assertThat(events(cache, transaction)).containsExactly(update);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoIsNotResolvedForTransactionWithTooManyRows() throws Exception {
+        final String[] rowIds = rowIds(UnsupportedUndoRows.MAX_ROWS + 1);
+        final LogMinerEventRow row = Mockito.mock(LogMinerEventRow.class, Mockito.withSettings().stubOnly());
+        final int[] next = { 0 };
+        Mockito.when(row.getRowId()).thenAnswer(invocation -> rowIds[next[0]]);
+        Mockito.when(row.isRollbackFlag()).thenReturn(true);
+        final UnsupportedUndoRows.Definition definition = new UnsupportedUndoRows.Tables(false).of(TABLE, tableWith("NUMBER", OracleTypes.NUMBER, 10));
+
+        for (int count : new int[]{ UnsupportedUndoRows.MAX_ROWS, rowIds.length }) {
+            unsupportedUndoRowsLog.clear();
+            final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+            final Transaction transaction = transaction("many" + transactions++);
+            final LogMinerEvent update = event(EventType.UPDATE, 0, rowIds[0], "1");
+            addEvent(cache, transaction, update);
+            for (next[0] = 0; next[0] < count; next[0]++) {
+                transaction.getUnsupportedUndoRows().add(row, definition, 1);
+            }
+            if (count > UnsupportedUndoRows.MAX_ROWS) {
+                // The rows noted so far are dropped, so the change of the first row is not left out
+                assertThat(events(cache, transaction)).containsExactly(update);
+                // Once there were too many, the rows are not noted again, also after the transaction is read again
+                transaction.getUnsupportedUndoRows().clear();
+                next[0] = 0;
+                transaction.getUnsupportedUndoRows().add(row, definition, 1);
+                assertThat(events(cache, transaction)).containsExactly(update);
+                assertThat(unsupportedUndoRowsLog.countOccurrences("too many to keep track of")).isEqualTo(1);
+            }
+            else {
+                assertThat(events(cache, transaction)).isEmpty();
+                assertThat(unsupportedUndoRowsLog.countOccurrences("too many to keep track of")).isZero();
+            }
+        }
     }
 
     private static final String ROW_1 = "AABVajAAGAAB7IDAAA";
@@ -2593,6 +2675,10 @@ public abstract class AbstractPartialRollbackFilterTest {
 
     private boolean isUnresolvedWarned() {
         return unsupportedUndoRowsLog.containsWarnMessage("Manual investigation is required");
+    }
+
+    private static boolean isResolvable(String type, int jdbcType, int length, boolean extendedStrings) {
+        return UnsupportedUndoRows.isResolvable(tableWith(type, jdbcType, length), extendedStrings);
     }
 
     private static Table tableWith(String type, int jdbcType, int length) {
@@ -2629,12 +2715,18 @@ public abstract class AbstractPartialRollbackFilterTest {
         return events(cache, transaction);
     }
 
-    private static void note(Transaction transaction, LogMinerEvent event) {
+    private final UnsupportedUndoRows.Tables tableDefinitions = new UnsupportedUndoRows.Tables(false);
+
+    private void note(Transaction transaction, LogMinerEvent event) {
+        note(transaction, event, tableDefinitions.of(event.getTableId(), tableWith("VARCHAR2", OracleTypes.VARCHAR, 4000)));
+    }
+
+    private static void note(Transaction transaction, LogMinerEvent event, UnsupportedUndoRows.Definition definition) {
         final LogMinerEventRow row = Mockito.mock(LogMinerEventRow.class, Mockito.withSettings().stubOnly());
         Mockito.when(row.getRowId()).thenReturn(event.getRowIdAsString());
         Mockito.when(row.getTableId()).thenReturn(event.getTableId());
         Mockito.when(row.isRollbackFlag()).thenReturn(event.isRollbackFlag());
-        transaction.getUnsupportedUndoRows().add(row, tableWith("VARCHAR2", OracleTypes.VARCHAR, 4000), transaction.getNumberOfEvents());
+        transaction.getUnsupportedUndoRows().add(row, definition, transaction.getNumberOfEvents());
     }
 
     private LogMinerEvent event(EventType eventType, int rollback, String rowId, String rsId) {

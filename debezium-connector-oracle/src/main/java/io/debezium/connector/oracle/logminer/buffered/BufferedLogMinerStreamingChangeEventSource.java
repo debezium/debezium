@@ -83,6 +83,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
     private final String queryString;
     private final CacheProvider cacheProvider;
+    private final UnsupportedUndoRows.Tables unsupportedUndoTables;
 
     private Instant lastProcessedScnChangeTime = null;
     private Scn lastProcessedScn = Scn.NULL;
@@ -125,6 +126,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         this.queryString = new BufferedLogMinerQueryBuilder(connectorConfig).getQuery();
         this.cacheProvider = createCacheProvider(connectorConfig);
+        this.unsupportedUndoTables = new UnsupportedUndoRows.Tables(schema.isExtendedStringsSupported());
     }
 
     @Override
@@ -434,7 +436,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         final Transaction transaction = getTransactionCache().getTransaction(event.getTransactionId());
         if (transaction != null) {
             final Table table = event.getTableId() == null ? null : getSchema().tableFor(event.getTableId());
-            transaction.getUnsupportedUndoRows().add(event, table, transaction.getNumberOfEvents());
+            final UnsupportedUndoRows.Definition definition = table == null ? null : unsupportedUndoTables.of(event.getTableId(), table);
+            transaction.getUnsupportedUndoRows().add(event, definition, transaction.getNumberOfEvents());
         }
     }
 
