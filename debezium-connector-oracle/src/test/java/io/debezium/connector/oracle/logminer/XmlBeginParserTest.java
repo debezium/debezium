@@ -215,5 +215,4 @@ public class XmlBeginParserTest {
         Mockito.when(event.getInfo()).thenReturn(info);
         return event;
     }
-
 }

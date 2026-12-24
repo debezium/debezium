@@ -81,50 +81,31 @@ public class ExtendedStringParserTest {
         assertThat(entry.getObjectName()).isEqualTo("TEST_TABLE");
     }
 
-    // ---- quote layers ----
-    // Real 32K_BEGIN text (captured from LogMiner, MAX_STRING_SIZE=EXTENDED): the UPDATE is a PL/SQL string literal and every
-    // quote is doubled once at that level; the statement is unwrapped as a whole, so a value must not be unescaped again.
-
-    private static final String DATA_COMPLEX = "2\"'\" sd f\"\"\" '''' ''"; // DBZ-4994, data form
-
-    private Table quotesTable() {
-        return Table.editor()
+    @Test
+    @FixFor("debezium/dbz#3347")
+    public void shouldParseAdjacentApostrophesInExtendedStringWhereValue() {
+        final Table table = Table.editor()
                 .tableId(TableId.parse("DEBEZIUM.TEST_TABLE"))
                 .addColumn(Column.editor().name("ID").create())
                 .addColumn(Column.editor().name("VAL").create())
                 .addColumn(Column.editor().name("DATA").create())
                 .create();
-    }
 
-    private LogMinerDmlEntry parse32kUpdate(String update) {
+        // Matches the shape LogMiner writes with MAX_STRING_SIZE=EXTENDED: the UPDATE is a PL/SQL string literal, so every
+        // quote is doubled once and the stored value a''b is written as ''a''''b''. The statement is unescaped as a whole,
+        // so the where-clause value must not be unescaped again.
         final String redoSql = "DECLARE\n" +
                 " TempLob CLOB;\n" +
                 " buf_c   VARCHAR2(32767);\n" +
                 " Stmt    CLOB;\n" +
                 "BEGIN\n" +
                 " DBMS_LOB.CreateTemporary(TempLob, FALSE);\n" +
-                " Stmt := '" + update.replace("'", "''") + "';";
-        return parser.parse(redoSql, quotesTable());
-    }
+                " Stmt := 'update \"DEBEZIUM\".\"TEST_TABLE\" a set a.\"DATA\" = :DATA where a.\"ID\" = ''1'' and a.\"VAL\" = ''a''''b'';';";
 
-    private LogMinerDmlEntry parse32k(String data) {
-        // the UPDATE text carries the stored value as is
-        return parse32kUpdate("update \"DEBEZIUM\".\"TEST_TABLE\" a set a.\"DATA\" = :DATA where a.\"ID\" = '1' and a.\"VAL\" = '"
-                + data + "';");
-    }
+        final LogMinerDmlEntry entry = parser.parse(redoSql, table);
 
-    private void assertValue(String data) {
-        final LogMinerDmlEntry entry = parse32k(data);
         assertThat(entry.getOldValues()[0]).isEqualTo("1");
-        assertThat(entry.getOldValues()[1]).isEqualTo(data);
-        assertThat(entry.getNewValues()[1]).isEqualTo(data);
+        assertThat(entry.getOldValues()[1]).isEqualTo("a''b");
+        assertThat(entry.getNewValues()[1]).isEqualTo("a''b");
     }
-
-    @Test
-    @FixFor("debezium/dbz#3347")
-    public void shouldParseAdjacentApostrophesInExtendedStringWhereValue() {
-        // stored a''b: real SQL_REDO has ''a''''b''
-        assertValue("a''b");
-    }
-
 }
