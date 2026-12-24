@@ -2522,6 +2522,39 @@ public abstract class AbstractPartialRollbackFilterTest {
         }
     }
 
+    @Test
+    @FixFor("debezium/dbz#3376")
+    public void testRollbackKeepsLobChangeOfOtherRowBeforeSavepoint() throws Exception {
+        // The LOB statement of row 1 sets the column to itself and leaves no LOB rows, so the walk that steps over
+        // the INTERNAL row of row 2 must not take the LOB rows before it for that statement.
+        // UPDATE captured SET a = 'K' WHERE id = 1;
+        // UPDATE captured SET l = <large> WHERE id = 2; -- in the second case it also sets a regular column
+        // SAVEPOINT s1;
+        // UPDATE captured SET l = l WHERE id = 1;
+        // ROLLBACK TO SAVEPOINT s1;
+        for (boolean withRegularColumn : new boolean[]{ false, true }) {
+            LogInterceptor logInterceptor = new LogInterceptor(PartialRollbackFilter.class);
+            final List<LogMinerEvent> events = new ArrayList<>();
+            events.add(event(EventType.UPDATE, 0, "AABVajAAGAAB7IDAAA", "1"));
+            if (withRegularColumn) {
+                events.add(event(EventType.UPDATE, 0, "AAAAAAAAAAAAAAAAAA", "2"));
+            }
+            events.add(event(EventType.SELECT_LOB_LOCATOR, 0, "AAAAAAAAAAAAAAAAAA", "2"));
+            events.add(event(EventType.LOB_WRITE, 0, "AAAAAAAAAAAAAAAAAA", "3"));
+            final List<LogMinerEvent> expected = new ArrayList<>(events);
+            events.add(event(EventType.INTERNAL, 0, "AABVajAAGAAB7IDAAB", "4", null, 4L));
+            // INTERNAL rows of the statement of row 1
+            events.add(event(EventType.INTERNAL, 0, "AAAAAAAAAAAAAAAAAA", "5", null, 1L));
+            events.add(event(EventType.INTERNAL, 0, "AABVajAAGAAB7IDAAA", "6", null, 2L));
+            final LogMinerEvent undo = event(EventType.UPDATE, 1, "AABVajAAGAAB7IDAAA", "7");
+            events.add(undo);
+            expected.add(undo);
+            assertThat(changes(cache(events.toArray(new LogMinerEvent[0]), withRegularColumn ? "1" : "2")))
+                    .isEqualTo(expected.toArray(new LogMinerEvent[0]));
+            assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isTrue();
+        }
+    }
+
     private LogMinerEvent event(EventType eventType, int rollback, String rowId, String rsId) {
         return event(eventType, rollback, rowId, rsId, TABLE);
     }

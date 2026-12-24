@@ -431,6 +431,7 @@ public final class PartialRollbackFilter implements IntPredicate {
      * @return {@code true} if the walk goes on over the rest of the statement, {@code false} if it is resolved
      */
     private boolean findChangeOfRow() {
+        boolean steppedOverOtherRow = false;
         while (cursor >= 0) {
             final int entry = cursor;
             cursor = previousLive(cursor);
@@ -467,9 +468,16 @@ public final class PartialRollbackFilter implements IntPredicate {
             }
             else if (eventType == EventType.INTERNAL && !tx.hasEmptyRowId(entry) && !tx.sameRowId(entry, rollbackEvent)) {
                 // The end of a LOB statement on another row whose undo row is not stored, as with a table that is not
-                // captured. Never the change the rollback row reverts; it is after the savepoint, so it is undone with
-                // the change the walk finds
+                // captured. Never the change the rollback row reverts; it is usually after the savepoint, so it is
+                // undone with the change the walk finds
+                steppedOverOtherRow = true;
                 continue;
+            }
+            else if (steppedOverOtherRow && tx.hasEmptyRowId(entry)) {
+                // A LOB statement that sets a column to itself leaves no change to find, so the row stepped over may
+                // be before the savepoint, and this event part of a statement that must be kept
+                logCannotApplyRollbackToSavepointWarning("ROW_ID", tx.rowIdAsString(entry));
+                return false;
             }
             else if (tx.sameRowId(entry, rollbackEvent)) {
                 if (isInverse(eventType, rollbackType)) {
