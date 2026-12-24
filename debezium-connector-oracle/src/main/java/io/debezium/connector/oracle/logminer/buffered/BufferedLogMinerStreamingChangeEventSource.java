@@ -304,6 +304,10 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             getMetrics().setLastMiningFetchRange(startScn, endScn);
 
             miningPass.begin();
+            // The rows of these transactions before the start SCN are not read by this pass
+            getTransactionCache().transactions(transactions -> transactions
+                    .filter(transaction -> transaction.getStartScn().compareTo(startScn) <= 0)
+                    .forEach(transaction -> transaction.getUnsupportedUndoRows().markIncomplete()));
             executeAndProcessQuery(statement);
             if (miningPass.isDiscarded()) {
                 // Nothing of the pass remains, so the next pass reads the same range again
@@ -413,23 +417,24 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         }
     }
 
-    /**
-     * Stores an {@code UNSUPPORTED} row of a table whose columns all have a data type that {@link UnsupportedRowTables} lists.
-     * LogMiner returns such a row with the undo flag instead of an {@code UPDATE} undo row when a rollback to a savepoint
-     * reverts a change to a row piece that is not the head piece of a chained row; {@link PartialRollbackFilter} resolves
-     * the change it undoes when the transaction commits. Rows of other tables only log the warning.
-     */
     @Override
     protected void handleUnsupportedEvent(LogMinerEventRow event) {
         super.handleUnsupportedEvent(event);
-        if (event.getTableId() != null && event.getRowId() != null && UnsupportedRowTables.isStored(getSchema().tableFor(event.getTableId()))
-                && getTransactionCache().containsTransaction(event.getTransactionId())) {
-            try {
-                enqueueEvent(event, new LogMinerRedoEvent(event));
-            }
-            catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+        noteRowNotStored(event);
+    }
+
+    @Override
+    protected void handleMissingScnEvent(LogMinerEventRow event) {
+        super.handleMissingScnEvent(event);
+        getTransactionCache().transactions(transactions -> transactions
+                .forEach(transaction -> transaction.getUnsupportedUndoRows().markIncomplete()));
+    }
+
+    private void noteRowNotStored(LogMinerEventRow event) {
+        final Transaction transaction = getTransactionCache().getTransaction(event.getTransactionId());
+        if (transaction != null) {
+            final Table table = event.getTableId() == null ? null : getSchema().tableFor(event.getTableId());
+            transaction.getUnsupportedUndoRows().add(event, table, transaction.getNumberOfEvents());
         }
     }
 
@@ -444,6 +449,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                 else if (Strings.isNullOrBlank(event.getRedoSql())) {
                     LOGGER.trace("Data event in transaction {} with SCN {} has empty redo SQL: {}",
                             event.getTransactionId(), event.getScn(), Loggings.maybeRedactSensitiveData(event));
+                    noteRowNotStored(event);
                 }
                 else {
                     storeForCommit(event);
@@ -674,11 +680,13 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                     SequenceSource.DISPATCH_ORDER, getConfig(), getSchema(),
                     (table, column, event) -> reselectLobValue(table, column, event, commitScn))) {
                 getTransactionCache().forEachEventFiltered(transaction,
-                        PartialRollbackFilter.forTransaction(getTransactionCache(), transaction, getConfig().isLobEnabled()), event -> {
+                        transaction.getUnsupportedUndoRows().filter(transactionId, getTransactionCache().getEventFormat(transaction),
+                                PartialRollbackFilter.forTransaction(getTransactionCache(), transaction, getConfig().isLobEnabled())),
+                        event -> {
                             if (!getContext().isRunning()) {
                                 return false;
                             }
-                            if (PartialRollbackFilter.isInternal(event.getEventType()) || event.getEventType() == EventType.UNSUPPORTED || event.isRollbackFlag()) {
+                            if (PartialRollbackFilter.isInternal(event.getEventType()) || event.isRollbackFlag()) {
                                 // The filter only runs for a transaction with an undo, so these can reach here
                                 return true;
                             }
@@ -1317,6 +1325,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
                 getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());
             }
+            // Rows before this one may not have been read
+            transaction.getUnsupportedUndoRows().markIncomplete();
         }
 
         final int eventId = transaction.getNextEventId();

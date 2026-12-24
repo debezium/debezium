@@ -1701,6 +1701,91 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfOnlyChangeOfRow() throws Exception {
+        assertUpdatesEmittedWithUnsupportedUndo(0, "TEST_TABLE2", UNSUPPORTED_ROW_ID, true);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoIsNotResolvedWhenUndoneChangeMayBeAnother() throws Exception {
+        // The transaction was in progress when streaming started
+        assertUpdatesEmittedWithUnsupportedUndo(1, "TEST_TABLE2", UNSUPPORTED_ROW_ID, false);
+        // An index-organized table
+        assertUpdatesEmittedWithUnsupportedUndo(1, "TEST_TABLE2", "AAAAAAAAAAAAAAAAAA", true);
+        // A table with a column of an unknown data type
+        assertUpdatesEmittedWithUnsupportedUndo(1, "TEST_TABLE", UNSUPPORTED_ROW_ID, true);
+        // Rows are missing from the redo logs
+        final LogMinerEventRow missingScn = getStartLogMinerEventRow(3, TRANSACTION_ID_2);
+        Mockito.when(missingScn.getEventType()).thenReturn(EventType.MISSING_SCN);
+        assertUpdatesEmittedWithUnsupportedUndo(1, "TEST_TABLE2", UNSUPPORTED_ROW_ID, true, missingScn);
+        // Another change of the row without redo SQL, which is not stored
+        final LogMinerEventRow blank = getUpdateLogMinerEventRow(3, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE2", UNSUPPORTED_ROW_ID, "'x'");
+        Mockito.when(blank.getRedoSql()).thenReturn("");
+        assertUpdatesEmittedWithUnsupportedUndo(1, "TEST_TABLE2", UNSUPPORTED_ROW_ID, true, blank);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfTransactionReadInSeveralMiningPasses() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        schema.refresh(OracleRelationalMetadataFactory.INSTANCE.tableEditor()
+                .tableId(TableId.parse(TestHelper.getDatabaseName() + ".DEBEZIUM.ABC"))
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("ID").type("NUMBER").create())
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("DATA").type("VARCHAR2").create())
+                .create());
+        final MinedRow update = new MinedRow(102, EventType.UPDATE, XID_1, false,
+                "update \"DEBEZIUM\".\"ABC\" set \"DATA\" = 'x' where \"ID\" = '1' and ROWID = 'AAAAAAAAAAAAAAAAAB';", null);
+        final MinedRow undo = new MinedRow(103, EventType.UNSUPPORTED, XID_1, true, "Unsupported", null);
+
+        // Every pass reads the transaction from its start
+        try (var source = getChangeEventSource(getConfig().build())) {
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(startRow(101, XID_1), update, undo),
+                    List.of(startRow(101, XID_1), update, undo, commitRow(104, XID_1)));
+            mock.process(mock.process(Scn.valueOf(100), Scn.valueOf(150)).readStartScn(), Scn.valueOf(150));
+        }
+        Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(any(), any(), any());
+
+        // The second pass goes on after the first one, so a row at the edge could have been missed
+        try (var source = getChangeEventSource(getConfig().with(OracleConnectorConfig.LOG_MINING_BUFFER_REREAD_TRANSACTIONS, false).build())) {
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(startRow(101, XID_1), update),
+                    List.of(undo, commitRow(105, XID_1)));
+            mock.process(mock.process(Scn.valueOf(100), Scn.valueOf(150)).readStartScn(), Scn.valueOf(150));
+        }
+        Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(any(), any(), any());
+    }
+
+    private static final String UNSUPPORTED_ROW_ID = "AAAAAAAAAAAAAAAAAC";
+
+    private void assertUpdatesEmittedWithUnsupportedUndo(int expected, String tableName, String rowId, boolean startMined, LogMinerEventRow... rows)
+            throws Exception {
+        Mockito.clearInvocations(dispatcher);
+        // Otherwise the commit is skipped as already handled
+        offsetContext.getCommitScn().setCommitScnOnAllThreads(Scn.NULL);
+        try (var source = getChangeEventSource(getConfig().build())) {
+            if (startMined) {
+                source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            }
+            source.processEvent(getUpdateLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), tableName, rowId, "'undone'"));
+            for (LogMinerEventRow row : rows) {
+                source.processEvent(row);
+            }
+            final LogMinerEventRow undo = getRollbackToSavepointLogMinerEventRow(4, TRANSACTION_ID_1, Instant.now(), tableName, rowId, "''");
+            Mockito.when(undo.getEventType()).thenReturn(EventType.UNSUPPORTED);
+            source.processEvent(undo);
+            // The row is not stored, as before
+            assertThat(source.getTransactionCache().getTransactionEvents()).isEqualTo(1);
+            source.processEvent(getCommitLogMinerEventRow(5, TRANSACTION_ID_1));
+            Mockito.verify(dispatcher, Mockito.times(expected)).dispatchDataChangeEvent(any(), any(), any());
+        }
+    }
+
+    @Test
     @FixFor("debezium/dbz#2943")
     void shouldStoreDataEventUnparsedUntilCommit() throws Exception {
         try (var source = getChangeEventSource(getConfig().build())) {

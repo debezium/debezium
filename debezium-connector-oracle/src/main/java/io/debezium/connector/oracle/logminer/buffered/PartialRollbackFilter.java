@@ -70,10 +70,6 @@ public final class PartialRollbackFilter implements IntPredicate {
     private final IntFunction<LogMinerEvent> eventLoader;
     private final BitSet skipped;
 
-    // The stored UNSUPPORTED rows, and the ones of them without the undo flag that an undo row has been paired with
-    private final BitSet unsupported;
-    private final BitSet paired;
-
     // The rollback row being resolved, loaded from the cache only when a warning traces it
     private LogMinerEvent marker;
 
@@ -112,8 +108,6 @@ public final class PartialRollbackFilter implements IntPredicate {
         this.tx = metadata;
         this.eventLoader = eventLoader;
         this.skipped = new BitSet(metadata.count());
-        this.unsupported = new BitSet(metadata.count());
-        this.paired = new BitSet(metadata.count());
     }
 
     /**
@@ -139,14 +133,12 @@ public final class PartialRollbackFilter implements IntPredicate {
 
         final PartialRollbackFilter filter = new PartialRollbackFilter(transaction.getTransactionId(), format,
                 position -> cache.getTransactionEvent(transaction, position));
-        filter.markUnsupportedRows();
         filter.skipAbandonedAttempts();
         filter.skipInternalEventsNotRead(lobEnabled);
-        filter.skipChangesUndoneByUnsupportedRows();
 
         for (int id = 0; id < format.count(); id++) {
             // An INTERNAL row with the undo flag is bookkeeping, not an undo of a stored change
-            if (format.isRollback(id) && !isInternal(format.eventType(id)) && format.eventType(id) != EventType.UNSUPPORTED) {
+            if (format.isRollback(id) && !isInternal(format.eventType(id))) {
                 filter.skipRolledBackRange(id);
             }
             else if (filter.isIndexOrganizedUndo(id)) {
@@ -158,130 +150,6 @@ public final class PartialRollbackFilter implements IntPredicate {
         filter.runs.release();
         filter.multiRowInsertRows.release();
         return filter;
-    }
-
-    /**
-     * Leaves every stored {@code UNSUPPORTED} row out of the events to supply; they only serve to resolve an undo, and
-     * the passes that follow never see them.
-     */
-    private void markUnsupportedRows() {
-        for (int id = 0; id < tx.count(); id++) {
-            if (tx.eventType(id) == EventType.UNSUPPORTED) {
-                unsupported.set(id);
-                skipped.set(id);
-            }
-        }
-    }
-
-    /**
-     * Resolves the {@code UNSUPPORTED} rows with the undo flag. Such a row has the row id of the change it undoes, and
-     * LogMiner may return it after later rows of the transaction, so the change is found by redo position rather than by
-     * the order in the buffer: the live {@code UPDATE} of the same row, or the {@code UNSUPPORTED} row without the undo
-     * flag of the same row, with the highest rs id below the one of the undo row. The LOB events of the same statement,
-     * stored directly before that {@code UPDATE} without a row id, are left out too.
-     * <p>
-     * The undo row of an index-organized table carries only the data object of the overflow segment, so there the change
-     * is the only live change of the same table below the undo row; with several, nothing is left out.
-     * <p>
-     * Nothing is left out, and a warning is logged, when the change cannot be told to be the one the row undoes: no change
-     * found, or between the change and the undo row (by rs id) there is a live row of the table without a row id, or an
-     * {@code INSERT} or {@code DELETE} of the row, which would mean that the undo row belongs to another statement.
-     */
-    private void skipChangesUndoneByUnsupportedRows() {
-        for (int undo = unsupported.nextSetBit(0); undo >= 0; undo = unsupported.nextSetBit(undo + 1)) {
-            if (!tx.isRollback(undo)) {
-                continue;
-            }
-            final String undoRsId = tx.hasRsId(undo) ? tx.rsId(undo).trim() : null;
-            final boolean indexOrganized = tx.hasEmptyRowLocation(undo) && tx.tableId(undo) != null;
-            int found = NONE;
-            int candidates = 0;
-            for (int entry = tx.count() - 1; undoRsId != null && entry >= 0; entry--) {
-                if (!isCandidateOfUnsupportedUndo(entry)) {
-                    continue;
-                }
-                final boolean sameRow = indexOrganized ? tx.sameTable(entry, undo) && tx.hasEmptyRowLocation(entry)
-                        : !tx.hasEmptyRowLocation(entry) && tx.sameRowId(entry, undo);
-                final String rsId = tx.rsId(entry).trim();
-                if (!sameRow || rsId.compareTo(undoRsId) >= 0) {
-                    continue;
-                }
-                candidates++;
-                if (found == NONE || rsId.compareTo(tx.rsId(found).trim()) > 0) {
-                    found = entry;
-                }
-            }
-            if (found == NONE || (indexOrganized && candidates != 1)) {
-                LOGGER.warn("Transaction '{}': no change found for the unsupported undo row of table '{}' with row id '{}' at SCN '{}'. "
-                        + "Manual investigation is required.", transactionId, tx.tableId(undo), tx.rowIdAsString(undo), tx.scn(undo));
-                continue;
-            }
-            final int statementStart = unsupported.get(found) ? found : startOfStatement(found);
-            if (hasObstacleBetween(found, statementStart, undo, undoRsId, indexOrganized)) {
-                LOGGER.warn("Transaction '{}': the unsupported undo row of table '{}' with row id '{}' at SCN '{}' cannot be matched with its change, "
-                        + "a row without a row id or an insert or delete of the row lies between them. Manual investigation is required.",
-                        transactionId, tx.tableId(undo), tx.rowIdAsString(undo), tx.scn(undo));
-                continue;
-            }
-            if (unsupported.get(found)) {
-                // The pair of unsupported rows carries no event
-                paired.set(found);
-                continue;
-            }
-            skipped.set(statementStart, found + 1);
-        }
-    }
-
-    /**
-     * @return the position of the first of the events stored directly before the {@code UPDATE}, without a row id, that belong
-     *         to its statement: the LOB events of an update of a LOB column
-     */
-    private int startOfStatement(int change) {
-        int start = change;
-        for (int entry = change - 1; entry >= 0 && !tx.isRollback(entry) && tx.hasEmptyRowId(entry) && tx.sameTable(entry, change); entry--) {
-            final EventType type = tx.eventType(entry);
-            if (type != EventType.SELECT_LOB_LOCATOR && type != EventType.LOB_WRITE && type != EventType.LOB_ERASE && type != EventType.UPDATE) {
-                break;
-            }
-            start = entry;
-        }
-        return start;
-    }
-
-    /**
-     * @return whether the stored event can be the change an {@code UNSUPPORTED} undo row reverts: a live {@code UPDATE}, or
-     *         an {@code UNSUPPORTED} row without the undo flag that no undo row has been paired with
-     */
-    private boolean isCandidateOfUnsupportedUndo(int entry) {
-        if (!tx.hasRsId(entry) || tx.isRollback(entry)) {
-            return false;
-        }
-        if (unsupported.get(entry)) {
-            return !paired.get(entry);
-        }
-        return !skipped.get(entry) && tx.eventType(entry) == EventType.UPDATE;
-    }
-
-    private boolean hasObstacleBetween(int change, int statementStart, int undo, String undoRsId, boolean indexOrganized) {
-        final String changeRsId = tx.rsId(change).trim();
-        for (int entry = 0; entry < tx.count(); entry++) {
-            if ((entry >= statementStart && entry <= change) || entry == undo || skipped.get(entry) || tx.isRollback(entry) || !tx.hasRsId(entry)
-                    || isInternal(tx.eventType(entry))) {
-                continue;
-            }
-            final String rsId = tx.rsId(entry).trim();
-            if (rsId.compareTo(changeRsId) <= 0 || rsId.compareTo(undoRsId) >= 0 || !tx.sameTable(entry, undo)) {
-                continue;
-            }
-            if (tx.hasEmptyRowId(entry)) {
-                return true;
-            }
-            final EventType type = tx.eventType(entry);
-            if ((type == EventType.INSERT || type == EventType.DELETE) && (indexOrganized || tx.sameRowId(entry, undo))) {
-                return true;
-            }
-        }
-        return false;
     }
 
     @Override
