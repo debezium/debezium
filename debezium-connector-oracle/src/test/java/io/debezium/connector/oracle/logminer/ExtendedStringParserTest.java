@@ -80,4 +80,63 @@ public class ExtendedStringParserTest {
         assertThat(entry.getObjectOwner()).isEqualTo("DEBEZIUM");
         assertThat(entry.getObjectName()).isEqualTo("TEST_TABLE");
     }
+
+    @Test
+    @FixFor("debezium/dbz#3378")
+    public void shouldParseSingleApostropheInWhereClauseValueFollowedByAnotherColumn() {
+        final LogMinerDmlEntry entry = parser.parse(redoSql("SCRATCH_MID",
+                "where \"ID\" = ''1'' and \"NAME\" = ''n''3'' and \"O\" = ''0''"), table("ID", "NAME", "O", "DATA"));
+
+        assertThat(parser.getColumnName()).isEqualTo("DATA");
+        assertThat(entry.getOldValues()).containsExactly("1", "n'3", "0", null);
+        assertThat(entry.getNewValues()).containsExactly("1", "n'3", "0", null);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3378")
+    public void shouldParseSingleApostropheInWhereClauseValueOfLastColumn() {
+        final LogMinerDmlEntry entry = parser.parse(redoSql("SCRATCH_LAST",
+                "where \"ID\" = ''1'' and \"NAME\" = ''a''b''"), table("ID", "DATA", "NAME"));
+
+        assertThat(parser.getColumnName()).isEqualTo("DATA");
+        assertThat(entry.getOldValues()).containsExactly("1", null, "a'b");
+        assertThat(entry.getNewValues()).containsExactly("1", null, "a'b");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3378")
+    public void shouldParseApostrophesAtValueBoundariesInWhereClause() {
+        final Table table = table("ID", "A", "B", "C", "D", "DATA");
+        final LogMinerDmlEntry entry = parser.parse(redoSql("TEST_TABLE",
+                "where \"ID\" = ''1'' and \"A\" = ''x'''' and \"B\" = ''''y'' and \"C\" = ''a''''b'' and \"D\" = ''''''"), table);
+
+        assertThat(entry.getOldValues()).containsExactly("1", "x'", "'y", "a''b", "'", null);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3378")
+    public void shouldParseApostropheFollowedByConditionKeywordInWhereClauseValue() {
+        final LogMinerDmlEntry entry = parser.parse(redoSql("TEST_TABLE",
+                "where a.\"ID\" = ''1'' and a.\"NAME\" = ''it'' and more'' and a.\"O\" = ''x'' or y''"), table("ID", "NAME", "O", "DATA"));
+
+        assertThat(entry.getOldValues()).containsExactly("1", "it' and more", "x' or y", null);
+    }
+
+    private static Table table(String... columnNames) {
+        final var editor = Table.editor().tableId(TableId.parse("DEBEZIUM.TEST_TABLE"));
+        for (String columnName : columnNames) {
+            editor.addColumn(Column.editor().name(columnName).create());
+        }
+        return editor.create();
+    }
+
+    private static String redoSql(String tableName, String whereClause) {
+        return "DECLARE \n" +
+                " TempLob CLOB; \n" +
+                " buf_c   VARCHAR2(32767); \n" +
+                " Stmt    CLOB; \n" +
+                "BEGIN \n" +
+                " DBMS_LOB.CreateTemporary(TempLob, FALSE);\n" +
+                " Stmt := 'update \"DEBEZIUM\".\"" + tableName + "\" set \"DATA\" = :DATA " + whereClause + ";'; \n";
+    }
 }
