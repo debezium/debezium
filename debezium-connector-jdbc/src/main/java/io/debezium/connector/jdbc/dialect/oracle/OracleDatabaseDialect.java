@@ -74,6 +74,7 @@ public class OracleDatabaseDialect extends GeneralDatabaseDialect {
 
         registerType(NumberType.INSTANCE);
         registerType(BytesType.INSTANCE);
+        registerType(ClobType.INSTANCE);
         registerType(ZonedTimestampType.INSTANCE);
         registerType(ZonedTimeType.INSTANCE);
         registerType(StructuredTimeType.INSTANCE);
