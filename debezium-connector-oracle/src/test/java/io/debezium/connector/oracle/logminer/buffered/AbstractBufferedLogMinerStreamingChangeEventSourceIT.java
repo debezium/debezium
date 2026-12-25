@@ -1885,6 +1885,49 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
         }
     }
 
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldKeepUndoneUpdateOfTableWithOutOfLineLobWrittenByLaterUndoneStatement() throws Exception {
+        // The rows of the undone LOB write have no row id. The table has a LOB column, so nothing is left out for it.
+        // Only lob.enabled=false: with true the value written by the undone statement is also emitted, a separate problem
+        final String table = "DBZ_RB_LOBOUT";
+        final String spec = "(ID NUMERIC(9,0) PRIMARY KEY, " + WIDE_ROW_COLUMNS + ", L CLOB) LOB (L) STORE AS (DISABLE STORAGE IN ROW)";
+        final String insert = "INSERT INTO " + table + " VALUES (%d, " + WIDE_ROW_VALUES + ", 'l')";
+        final List<String> events = executeAndDescribe(table, spec, false, new String[]{ insert.formatted(1), insert.formatted(22) }, 3, () -> {
+            connection.executeWithoutCommitting(
+                    "UPDATE " + table + " SET A = 'before' WHERE ID = 1",
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET C = 'X' WHERE ID = 22",
+                    "UPDATE " + table + " SET L = RPAD('z', 4000, 'z') WHERE ID = 1",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+        });
+        assertThat(events).hasSize(3);
+        assertThat(events.get(0)).startsWith("1 A=before B=* C=*");
+        assertThat(events.get(1)).startsWith("22 A=* B=* C=X");
+        assertThat(events.get(2)).startsWith("1 A=after B=* C=*");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    @FixFor("debezium/dbz#3359")
+    public void shouldKeepUpdateUndoneByUnsupportedRowOfRowThatAlsoHasOrdinaryUndo(boolean lobEnabled) throws Exception {
+        // One rollback undoes two changes of row 22, one by an UNSUPPORTED row and one by an ordinary undo row. The ordinary
+        // undo rows are applied, the other change is emitted as row 22 has more than one change, and no committed change is lost
+        final String table = "DBZ_RB_MIXED";
+        assertThat(executeAndDescribe(table, WIDE_ROW_TABLE_SPEC, lobEnabled, new String[]{ wideRows(table, "1, 5, 22") }, 4, () -> {
+            connection.executeWithoutCommitting(
+                    "UPDATE " + table + " SET A = 'before' WHERE ID = 1",
+                    "SAVEPOINT s1",
+                    "UPDATE " + table + " SET C = 'X' WHERE ID = 22",
+                    "UPDATE " + table + " SET A = 'Z' WHERE ID = 5",
+                    "UPDATE " + table + " SET A = 'Y' WHERE ID = 22",
+                    "ROLLBACK TO SAVEPOINT s1",
+                    "UPDATE " + table + " SET A = 'kept' WHERE ID = 22",
+                    "UPDATE " + table + " SET A = 'after' WHERE ID = 1");
+        })).containsExactly("1 A=before B=* C=*", "22 A=* B=* C=X", "22 A=kept B=* C=*", "1 A=after B=* C=*");
+    }
+
     @FunctionalInterface
     private interface TransactionBody {
         void run() throws Exception;
