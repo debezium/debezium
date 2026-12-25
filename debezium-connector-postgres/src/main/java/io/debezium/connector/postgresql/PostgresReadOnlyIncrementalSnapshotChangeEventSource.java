@@ -8,6 +8,7 @@ package io.debezium.connector.postgresql;
 import java.sql.SQLException;
 import java.util.function.Consumer;
 
+import org.apache.kafka.connect.data.Struct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -98,6 +99,12 @@ public class PostgresReadOnlyIncrementalSnapshotChangeEventSource<P extends Post
     }
 
     @Override
+    protected boolean unavailableValueMeansUnchanged() {
+        // The placeholder is only emitted for TOASTed columns that the update did not change
+        return true;
+    }
+
+    @Override
     protected void preIncrementalSnapshotStart() {
         super.preIncrementalSnapshotStart();
 
@@ -121,7 +128,7 @@ public class PostgresReadOnlyIncrementalSnapshotChangeEventSource<P extends Post
     }
 
     @Override
-    public void processMessage(P partition, DataCollectionId dataCollectionId, Object key, OffsetContext offsetContext) throws InterruptedException {
+    public void processMessage(P partition, DataCollectionId dataCollectionId, Object key, Struct value, OffsetContext offsetContext) throws InterruptedException {
 
         if (getContext() == null) {
             LOGGER.warn("Context is null, skipping message processing");
@@ -138,7 +145,7 @@ public class PostgresReadOnlyIncrementalSnapshotChangeEventSource<P extends Post
         }
         else if (!window.isEmpty() && getContext().deduplicationNeeded()) {
             LOGGER.trace("Deduplicating");
-            deduplicateWindow(dataCollectionId, key);
+            deduplicateWindow(dataCollectionId, key, value);
         }
     }
 

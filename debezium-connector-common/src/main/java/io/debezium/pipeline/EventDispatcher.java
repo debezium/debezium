@@ -337,7 +337,7 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
                             transactionMonitor.dataEvent(partition, dataCollectionId, offset, key, value);
                             eventListener.onEvent(partition, dataCollectionId, offset, key, value, operation);
                             if (incrementalSnapshotChangeEventSource != null) {
-                                incrementalSnapshotChangeEventSource.processMessage(partition, dataCollectionId, key, offset);
+                                incrementalSnapshotChangeEventSource.processMessage(partition, dataCollectionId, key, value, offset);
                             }
                             streamingReceiver.changeRecord(partition, schema, operation, key, value, offset, headers);
                         }

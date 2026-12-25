@@ -22,6 +22,7 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
 import java.sql.Types;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -42,6 +43,7 @@ import org.mockito.quality.Strictness;
 import io.debezium.config.Configuration;
 import io.debezium.config.EnumeratedValue;
 import io.debezium.connector.SourceInfoStructMaker;
+import io.debezium.data.Envelope;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.junit.relational.TestRelationalDatabaseConfig;
@@ -129,6 +131,84 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
         context.addDataCollectionNamesToSnapshot("signal-1", List.of(dataCollectionIds), List.of(), "");
         doReturn(context).when(offsetContext).getIncrementalSnapshotContext();
         return context;
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3362")
+    public void shouldFillUnavailableValuesFromRowRemovedFromWindow() {
+        final Struct after = deduplicateRowWithUnavailableValue(true, 1, "id");
+        // Only the unavailable value comes from the snapshot row, the streamed event is otherwise kept
+        assertThat(after.getString("payload")).isEqualTo("actual value");
+        assertThat(after.getInt32("counter")).isEqualTo(2);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3362")
+    public void shouldKeepUnavailableValuesWhenTheyMayBelongToChangedColumns() {
+        final Struct after = deduplicateRowWithUnavailableValue(false, 1, "id");
+        assertThat(after.getString("payload")).isEqualTo(RelationalDatabaseConnectorConfig.DEFAULT_UNAVAILABLE_VALUE_PLACEHOLDER);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3362")
+    public void shouldKeepUnavailableValuesWhenRemovedRowHasOtherPrimaryKey() {
+        final Struct after = deduplicateRowWithUnavailableValue(true, 7, "id");
+        assertThat(after.getString("payload")).isEqualTo(RelationalDatabaseConnectorConfig.DEFAULT_UNAVAILABLE_VALUE_PLACEHOLDER);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3362")
+    public void shouldKeepUnavailableValuesWhenTableHasNoPrimaryKey() {
+        final Struct after = deduplicateRowWithUnavailableValue(true, 1);
+        assertThat(after.getString("payload")).isEqualTo(RelationalDatabaseConnectorConfig.DEFAULT_UNAVAILABLE_VALUE_PLACEHOLDER);
+    }
+
+    /**
+     * Deduplicates an update of the row with id 1 against a buffered row with the same message key, which is
+     * the non-unique column {@code category}, and returns the {@code after} state of the update.
+     */
+    private Struct deduplicateRowWithUnavailableValue(boolean unavailableValueMeansUnchanged, int snapshotRowId, String... primaryKey) {
+        final Schema keySchema = SchemaBuilder.struct().field("category", Schema.INT32_SCHEMA).build();
+        final Schema rowSchema = SchemaBuilder.struct()
+                .field("id", Schema.INT32_SCHEMA)
+                .field("category", Schema.INT32_SCHEMA)
+                .field("counter", Schema.INT32_SCHEMA)
+                .field("payload", Schema.STRING_SCHEMA)
+                .build();
+        final Schema sourceSchema = SchemaBuilder.struct().build();
+        final Envelope envelope = Envelope.defineSchema().withName("a.Envelope").withRecord(rowSchema).withSource(sourceSchema).build();
+        final Object[] snapshotRow = { snapshotRowId, 5, 1, "actual value" };
+
+        final TableSchema tableSchema = mock(TableSchema.class);
+        lenient().when(tableSchema.valueFromColumnData(snapshotRow)).thenReturn(
+                new Struct(rowSchema).put("id", snapshotRowId).put("category", 5).put("counter", 1).put("payload", "actual value"));
+        final RelationalDatabaseSchema databaseSchema = mock(RelationalDatabaseSchema.class);
+        lenient().when(databaseSchema.schemaFor(CHUNK_TABLE_ID)).thenReturn(tableSchema);
+        lenient().when(databaseSchema.tableFor(CHUNK_TABLE_ID)).thenReturn(Table.editor()
+                .tableId(CHUNK_TABLE_ID)
+                .addColumns(Column.editor().name("id").create(), Column.editor().name("category").create(),
+                        Column.editor().name("counter").create(), Column.editor().name("payload").create())
+                .setPrimaryKeyNames(primaryKey)
+                .create());
+
+        source = new SignalBasedIncrementalSnapshotChangeEventSource<>(config(true), jdbcConnection, null, databaseSchema, null, progressListener, null,
+                notificationService) {
+            @Override
+            protected boolean unavailableValueMeansUnchanged() {
+                return unavailableValueMeansUnchanged;
+            }
+        };
+        source.context = new SignalBasedIncrementalSnapshotContext<>();
+        source.context.addDataCollectionNamesToSnapshot("signal-1", List.of("public.a"), List.of(), "");
+        final Struct key = new Struct(keySchema).put("category", 5);
+        source.window.put(key, snapshotRow);
+
+        final Struct after = new Struct(rowSchema).put("id", 1).put("category", 5).put("counter", 2)
+                .put("payload", RelationalDatabaseConnectorConfig.DEFAULT_UNAVAILABLE_VALUE_PLACEHOLDER);
+        source.deduplicateWindow(CHUNK_TABLE_ID, key, envelope.update(null, after, new Struct(sourceSchema), Instant.EPOCH));
+
+        assertThat(source.window).isEmpty();
+        return after;
     }
 
     @Test

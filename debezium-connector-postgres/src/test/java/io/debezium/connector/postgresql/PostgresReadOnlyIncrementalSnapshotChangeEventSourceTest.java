@@ -67,6 +67,8 @@ public class PostgresReadOnlyIncrementalSnapshotChangeEventSourceTest {
     @SuppressWarnings("unchecked")
     void setUp() {
         MockitoAnnotations.openMocks(this);
+        when(config.getUnavailableValuePlaceholder())
+                .thenReturn(RelationalDatabaseConnectorConfig.DEFAULT_UNAVAILABLE_VALUE_PLACEHOLDER.getBytes());
         source = new PostgresReadOnlyIncrementalSnapshotChangeEventSource<>(
                 config, jdbcConnection, dispatcher, schema, clock,
                 progressListener, dataChangeEventListener, notificationService);

@@ -10,7 +10,9 @@ import static io.debezium.junit.EqualityCheck.LESS_THAN;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.entry;
 
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +22,7 @@ import java.util.stream.Collectors;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -33,6 +36,7 @@ import io.debezium.connector.postgresql.PostgresConnectorConfig.SnapshotMode;
 import io.debezium.connector.postgresql.junit.SkipWhenDecoderPluginNameIsNot;
 import io.debezium.connector.postgresql.junit.SkipWhenDecoderPluginNameIsNot.DecoderPluginName;
 import io.debezium.converters.CloudEventsConverterTest;
+import io.debezium.data.Envelope;
 import io.debezium.data.VariableScaleDecimal;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.JdbcConnection;
@@ -637,5 +641,38 @@ public class IncrementalSnapshotIT extends AbstractIncrementalSnapshotTest<Postg
         try (JdbcConnection connection = databaseConnection()) {
             populate4PkTable(connection, "s1.a4");
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3362")
+    public void shouldKeepToastedValueOfRowUpdatedInsideWindow() throws Exception {
+        TestHelper.execute("CREATE TABLE s1.toast_table (pk int, aa integer, payload text, PRIMARY KEY(pk));"
+                + "ALTER TABLE s1.toast_table ALTER COLUMN payload SET STORAGE EXTERNAL;"
+                + "INSERT INTO s1.toast_table VALUES (1, 0, repeat('x', 10000));");
+
+        startConnector(x -> x.with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "s1.toast_table"));
+        waitForConnectorToStart();
+
+        try (JdbcConnection connection = databaseConnection(); JdbcConnection monitor = databaseConnection()) {
+            // The lock makes the chunk query wait after the window was opened, so the update is
+            // committed inside the window and the query then reads the updated row
+            connection.setAutoCommit(false);
+            connection.executeWithoutCommitting(
+                    "LOCK TABLE s1.toast_table IN ACCESS EXCLUSIVE MODE",
+                    "UPDATE s1.toast_table SET aa = 1 WHERE pk = 1");
+            sendAdHocSnapshotSignal("s1.toast_table");
+            Awaitility.await().atMost(Duration.ofSeconds(TestHelper.waitTimeForRecords() * 10L))
+                    .until(() -> monitor.queryAndMap(
+                            "SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 's1.toast_table'::regclass", ResultSet::next));
+            connection.commit();
+        }
+
+        final String topicName = "test_server.s1.toast_table";
+        final List<SourceRecord> records = consumeRecordsByTopicUntil((cnt, r) -> r.topic().equals(topicName)).recordsForTopic(topicName);
+        assertThat(records).hasSize(1);
+        final Struct value = (Struct) records.get(0).value();
+        assertThat(value.getString(Envelope.FieldName.OPERATION)).isEqualTo(Envelope.Operation.UPDATE.code());
+        assertThat(value.getStruct(Envelope.FieldName.AFTER).getInt32("aa")).isEqualTo(1);
+        assertThat(value.getStruct(Envelope.FieldName.AFTER).getString("payload")).isEqualTo("x".repeat(10000));
     }
 }
