@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.postgresql.PostgresConnectorConfig;
@@ -54,7 +55,7 @@ public class PgOutputMessageDecoderTest {
 
     @Test
     @FixFor("debezium/dbz#3374")
-    void shouldReuseMetadataForAnUnchangedRelationMessageWhenCachingIsEnabled() throws Exception {
+    void shouldReusePrimaryKeyMetadataButRefreshColumnMetadataForAnUnchangedRelationMessageWhenCachingIsEnabled() throws Exception {
         PostgresConnection connection = mockConnection();
         PostgresSchema schema = mock(PostgresSchema.class);
         PostgresConnectorConfig config = connectorConfig(true);
@@ -64,9 +65,9 @@ public class PgOutputMessageDecoderTest {
         decoder.processNotEmptyMessage(relationMessage(42, 4), null, typeRegistry);
         decoder.processNotEmptyMessage(relationMessage(42, 4), null, typeRegistry);
 
-        verify(connection, times(1)).getTableColumnsForDecoder(any(), any());
+        verify(connection, times(2)).getTableColumnsForDecoder(any(), any());
         verify(connection, times(1)).readPrimaryKeyNames(any(), any());
-        verify(schema, times(1)).applySchemaChangesForTable(any(Integer.class), any(Table.class));
+        verify(schema, times(2)).applySchemaChangesForTable(any(Integer.class), any(Table.class));
     }
 
     @Test
@@ -102,6 +103,87 @@ public class PgOutputMessageDecoderTest {
         verify(connection, times(2)).readPrimaryKeyNames(any(), any());
     }
 
+    @Test
+    @FixFor("debezium/dbz#3374")
+    void shouldNotCachePrimaryKeyMetadataForNonDefaultReplicaIdentity() throws Exception {
+        PostgresConnection connection = mockConnection();
+        PostgresSchema schema = mock(PostgresSchema.class);
+        PostgresConnectorConfig config = connectorConfig(true);
+        PgOutputMessageDecoder decoder = new PgOutputMessageDecoder(new MessageDecoderContext(config, schema), connection);
+
+        decoder.processNotEmptyMessage(relationMessage(42, 4, 'f', 1), null, mockTypeRegistry());
+        decoder.processNotEmptyMessage(relationMessage(42, 4, 'f', 1), null, mockTypeRegistry());
+
+        verify(connection, times(2)).readPrimaryKeyNames(any(), any());
+        verify(connection, times(2)).getTableColumnsForDecoder(any(), any());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3374")
+    void shouldNotCachePrimaryKeyMetadataWhenRelationMessageHasNoPrimaryKeyColumns() throws Exception {
+        PostgresConnection connection = mockConnection();
+        PostgresSchema schema = mock(PostgresSchema.class);
+        PostgresConnectorConfig config = connectorConfig(true);
+        PgOutputMessageDecoder decoder = new PgOutputMessageDecoder(new MessageDecoderContext(config, schema), connection);
+
+        decoder.processNotEmptyMessage(relationMessage(42, 4, 'd', 0), null, mockTypeRegistry());
+        decoder.processNotEmptyMessage(relationMessage(42, 4, 'd', 0), null, mockTypeRegistry());
+
+        verify(connection, times(2)).readPrimaryKeyNames(any(), any());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3374")
+    void shouldPreserveCompositePrimaryKeyColumnOrderWhenReusingCachedPrimaryKey() throws Exception {
+        PostgresConnection connection = mockConnection();
+        when(connection.getTableColumnsForDecoder(any(), any())).thenReturn(List.of(
+                Column.editor().name("a").type("int4").create(),
+                Column.editor().name("b").type("int4").create()));
+        when(connection.readPrimaryKeyNames(any(), any())).thenReturn(new ArrayList<>(List.of("b", "a")));
+        PostgresSchema schema = mock(PostgresSchema.class);
+        PostgresConnectorConfig config = connectorConfig(true);
+        PgOutputMessageDecoder decoder = new PgOutputMessageDecoder(new MessageDecoderContext(config, schema), connection);
+
+        decoder.processNotEmptyMessage(compositeKeyRelationMessage(42, 'd'), null, mockTypeRegistry());
+        decoder.processNotEmptyMessage(compositeKeyRelationMessage(42, 'd'), null, mockTypeRegistry());
+
+        ArgumentCaptor<Table> tableCaptor = ArgumentCaptor.forClass(Table.class);
+        verify(connection, times(1)).readPrimaryKeyNames(any(), any());
+        verify(schema, times(2)).applySchemaChangesForTable(any(Integer.class), tableCaptor.capture());
+        assertThat(tableCaptor.getAllValues().get(0).primaryKeyColumnNames()).containsExactly("b", "a");
+        assertThat(tableCaptor.getAllValues().get(1).primaryKeyColumnNames()).containsExactly("b", "a");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3374")
+    void shouldEvictCachedPrimaryKeyWhenReplicaIdentityChangesToNonDefault() throws Exception {
+        PostgresConnection connection = mockConnection();
+        PostgresSchema schema = mock(PostgresSchema.class);
+        PostgresConnectorConfig config = connectorConfig(true);
+        PgOutputMessageDecoder decoder = new PgOutputMessageDecoder(new MessageDecoderContext(config, schema), connection);
+
+        decoder.processNotEmptyMessage(relationMessage(42, 4, 'd', 1), null, mockTypeRegistry());
+        decoder.processNotEmptyMessage(relationMessage(42, 4, 'f', 1), null, mockTypeRegistry());
+        decoder.processNotEmptyMessage(relationMessage(42, 4, 'd', 1), null, mockTypeRegistry());
+
+        verify(connection, times(3)).readPrimaryKeyNames(any(), any());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3374")
+    void shouldNotCachePrimaryKeyMetadataWhenJdbcPrimaryKeyDiffersFromRelationMessage() throws Exception {
+        PostgresConnection connection = mockConnection();
+        when(connection.readPrimaryKeyNames(any(), any())).thenReturn(new ArrayList<>(List.of("other_id")));
+        PostgresSchema schema = mock(PostgresSchema.class);
+        PostgresConnectorConfig config = connectorConfig(true);
+        PgOutputMessageDecoder decoder = new PgOutputMessageDecoder(new MessageDecoderContext(config, schema), connection);
+
+        decoder.processNotEmptyMessage(relationMessage(42, 4, 'd', 1), null, mockTypeRegistry());
+        decoder.processNotEmptyMessage(relationMessage(42, 4, 'd', 1), null, mockTypeRegistry());
+
+        verify(connection, times(2)).readPrimaryKeyNames(any(), any());
+    }
+
     private static PostgresConnectorConfig connectorConfig(boolean cacheEnabled) {
         Configuration config = TestHelper.defaultConfig()
                 .with(PostgresConnectorConfig.PGOUTPUT_RELATION_METADATA_CACHE, cacheEnabled)
@@ -127,17 +209,41 @@ public class PgOutputMessageDecoderTest {
     }
 
     private static ByteBuffer relationMessage(int relationId, int typeModifier) {
+        return relationMessage(relationId, typeModifier, 'd', 1);
+    }
+
+    private static ByteBuffer relationMessage(int relationId, int typeModifier, char replicaIdentity, int columnFlags) {
         ByteBuffer buffer = ByteBuffer.allocate(64);
         buffer.put((byte) 'R');
         buffer.putInt(relationId);
         putString(buffer, "public");
         putString(buffer, "test_table");
-        buffer.put((byte) 'd');
+        buffer.put((byte) replicaIdentity);
         buffer.putShort((short) 1);
-        buffer.put((byte) 1);
+        buffer.put((byte) columnFlags);
         putString(buffer, "id");
         buffer.putInt(23);
         buffer.putInt(typeModifier);
+        buffer.flip();
+        return buffer;
+    }
+
+    private static ByteBuffer compositeKeyRelationMessage(int relationId, char replicaIdentity) {
+        ByteBuffer buffer = ByteBuffer.allocate(128);
+        buffer.put((byte) 'R');
+        buffer.putInt(relationId);
+        putString(buffer, "public");
+        putString(buffer, "test_table");
+        buffer.put((byte) replicaIdentity);
+        buffer.putShort((short) 2);
+        buffer.put((byte) 1);
+        putString(buffer, "a");
+        buffer.putInt(23);
+        buffer.putInt(4);
+        buffer.put((byte) 1);
+        putString(buffer, "b");
+        buffer.putInt(23);
+        buffer.putInt(4);
         buffer.flip();
         return buffer;
     }

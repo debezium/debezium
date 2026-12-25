@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.SnapshotMode;
+import io.debezium.connector.postgresql.connection.ReplicationConnection;
 import io.debezium.connector.postgresql.junit.SkipWhenDecoderPluginNameIsNot;
 import io.debezium.connector.postgresql.junit.SkipWhenDecoderPluginNameIsNot.DecoderPluginName;
 import io.debezium.converters.CloudEventsConverterTest;
@@ -598,6 +599,58 @@ public class IncrementalSnapshotIT extends AbstractIncrementalSnapshotTest<Postg
         final var data = records.recordsForTopic(topicName);
         assertThat(data).hasSize(1);
         assertThat(data.get(0).valueSchema().field("gencol")).isNull();
+    }
+
+    @Test
+    @FixFor({ "debezium/dbz#3374", "debezium/dbz#2952" })
+    @SkipWhenDecoderPluginNameIsNot(value = DecoderPluginName.PGOUTPUT, reason = "The relation metadata cache and publication column lists are specific to pgoutput")
+    @SkipWhenDatabaseVersion(check = LESS_THAN, major = 15, reason = "Publication column lists were introduced in PostgreSQL 15")
+    public void shouldRestorePublicationColumnListAfterIncrementalSnapshotWhenCachingIsEnabled() throws Exception {
+        final String topicName = "test_server.s1.pub_col_list";
+        TestHelper.dropPublication();
+        TestHelper.execute("CREATE TABLE s1.pub_col_list (pk integer PRIMARY KEY, aa text, excluded_col text);" +
+                "CREATE PUBLICATION " + ReplicationConnection.Builder.DEFAULT_PUBLICATION_NAME
+                + " FOR TABLE s1.pub_col_list (pk, aa), s1.debezium_signal;");
+
+        startConnector(x -> x
+                .with(PostgresConnectorConfig.PGOUTPUT_RELATION_METADATA_CACHE, true)
+                .with(PostgresConnectorConfig.PUBLICATION_AUTOCREATE_MODE, PostgresConnectorConfig.AutoCreateMode.DISABLED.getValue())
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "s1.pub_col_list,s1.debezium_signal"));
+        waitForConnectorToStart();
+
+        try (JdbcConnection connection = databaseConnection()) {
+            connection.execute("INSERT INTO s1.pub_col_list (pk, aa, excluded_col) VALUES (1, 'before', 'secret');");
+        }
+
+        final SourceRecord initialRecord = consumeRecord();
+        assertThat(initialRecord.topic()).isEqualTo(topicName);
+        final Schema initialAfterSchema = ((Struct) initialRecord.value()).getStruct("after").schema();
+        assertThat(initialAfterSchema.field("aa")).isNotNull();
+        assertThat(initialAfterSchema.field("excluded_col")).isNull();
+
+        sendAdHocSnapshotSignal("s1.pub_col_list");
+        consumeMixedWithIncrementalSnapshot(
+                1,
+                x -> true,
+                k -> k.getInt32("pk"),
+                record -> ((Struct) record.value()).getStruct("after").getString("aa"),
+                topicName,
+                null);
+
+        // Force PostgreSQL to invalidate its relation cache and resend an unchanged R message for s1.pub_col_list.
+        try (JdbcConnection connection = databaseConnection()) {
+            connection.execute("CREATE SCHEMA unrelated_dbz3374;");
+            connection.execute("INSERT INTO s1.pub_col_list (pk, aa, excluded_col) VALUES (2, 'after', 'secret2');");
+        }
+
+        final SourceRecords records = consumeRecordsByTopicUntil((cnt, r) -> r.topic().equals(topicName));
+        final List<SourceRecord> data = records.recordsForTopic(topicName);
+        assertThat(data).hasSize(1);
+        final Struct after = ((Struct) data.get(0).value()).getStruct("after");
+        assertThat(after.schema().field("aa")).isNotNull();
+        assertThat(after.schema().field("excluded_col")).isNull();
+        assertThat(after.getInt32("pk")).isEqualTo(2);
+        assertThat(after.getString("aa")).isEqualTo("after");
     }
 
     @Test

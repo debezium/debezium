@@ -843,6 +843,59 @@ public class RecordsStreamProducerIT extends AbstractRecordsProducerTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3374")
+    @SkipWhenDecoderPluginNameIsNot(value = SkipWhenDecoderPluginNameIsNot.DecoderPluginName.PGOUTPUT, reason = "The relation metadata cache is specific to pgoutput")
+    void shouldRefreshColumnMetadataForUnchangedRelationMessageWhenCachingIsEnabled() throws Exception {
+        startConnector(config -> config.with(PostgresConnectorConfig.PGOUTPUT_RELATION_METADATA_CACHE, true));
+
+        consumer = testConsumer(1);
+        executeAndWait("INSERT INTO test_table (text) VALUES ('before schema change');");
+        final SourceRecord firstRecord = consumer.remove();
+        final Schema firstAfterSchema = ((Struct) firstRecord.value()).getStruct(Envelope.FieldName.AFTER).schema();
+        assertThat(firstAfterSchema.field("text").schema().isOptional()).isTrue();
+
+        TestHelper.execute("ALTER TABLE test_table ALTER COLUMN text SET NOT NULL;");
+        executeAndWait("INSERT INTO test_table (text) VALUES ('after schema change');");
+
+        final SourceRecord secondRecord = consumer.remove();
+        final Schema secondAfterSchema = ((Struct) secondRecord.value()).getStruct(Envelope.FieldName.AFTER).schema();
+        assertThat(secondAfterSchema.field("text").schema().isOptional()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3374")
+    @SkipWhenDecoderPluginNameIsNot(value = SkipWhenDecoderPluginNameIsNot.DecoderPluginName.PGOUTPUT, reason = "The relation metadata cache is specific to pgoutput")
+    void shouldApplyFreshTableAfterCachedRelationIsRenamedAndRenamedBack() throws Exception {
+        TestHelper.execute("CREATE TABLE swap_a (pk integer PRIMARY KEY, a_text text);" +
+                "CREATE TABLE swap_b (pk integer PRIMARY KEY, b_int integer);");
+
+        startConnector(config -> config
+                .with(PostgresConnectorConfig.PGOUTPUT_RELATION_METADATA_CACHE, true)
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "public.swap_a,public.swap_b"), false);
+
+        consumer = testConsumer(2);
+        executeAndWait("INSERT INTO swap_a (pk, a_text) VALUES (1, 'initial a');" +
+                "INSERT INTO swap_b (pk, b_int) VALUES (1, 10);");
+        consumer.remove();
+        consumer.remove();
+
+        TestHelper.execute("ALTER TABLE swap_a RENAME TO swap_tmp;");
+        TestHelper.execute("ALTER TABLE swap_b RENAME TO swap_a;");
+        consumer.expects(1);
+        executeAndWait("INSERT INTO swap_a (pk, b_int) VALUES (2, 20);");
+        consumer.remove();
+        TestHelper.execute("ALTER TABLE swap_a RENAME TO swap_b;");
+        TestHelper.execute("ALTER TABLE swap_tmp RENAME TO swap_a;");
+
+        consumer.expects(1);
+        executeAndWait("INSERT INTO swap_a (pk, a_text) VALUES (3, 'restored a');");
+        final SourceRecord restoredTableRecord = consumer.remove();
+        final Schema afterSchema = ((Struct) restoredTableRecord.value()).getStruct(Envelope.FieldName.AFTER).schema();
+        assertThat(afterSchema.field("a_text")).isNotNull();
+        assertThat(afterSchema.field("b_int")).isNull();
+    }
+
+    @Test
     @SkipWhenDecoderPluginNameIs(value = PGOUTPUT, reason = "An update on a table with no primary key and default replica throws PSQLException as tables must have a PK")
     public void shouldReceiveChangesForUpdates() throws Exception {
         startConnector();

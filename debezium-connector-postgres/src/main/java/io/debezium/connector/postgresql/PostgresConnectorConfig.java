@@ -1148,9 +1148,8 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
             .withDefault(false)
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
-            .withDescription("Avoids repeated database metadata lookups when pgoutput resends an unchanged relation message. " +
-                    "When enabled, metadata not included in the relation message (such as column defaults, nullability, and comments) " +
-                    "is not refreshed until the relation message changes or the connector restarts.");
+            .withDescription("Reuses the primary-key metadata lookup for repeated unchanged pgoutput relation messages when the table uses default replica identity " +
+                    "and the relation message's identity columns match a database primary key. Column metadata and table comments are still refreshed for every relation message.");
 
     public static final Field XMIN_FETCH_INTERVAL = Field.create("xmin.fetch.interval.ms")
             .withDisplayName("Xmin fetch interval (ms)")
