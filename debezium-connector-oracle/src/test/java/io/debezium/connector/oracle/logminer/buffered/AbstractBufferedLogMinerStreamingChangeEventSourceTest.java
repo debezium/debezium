@@ -28,9 +28,12 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Calendar;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
@@ -135,6 +138,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         final CommitScn commitScn = CommitScn.valueOf((String) null);
         Mockito.when(this.offsetContext.getCommitScn()).thenReturn(commitScn);
         Mockito.when(this.offsetContext.getSnapshotScn()).thenReturn(Scn.valueOf("1"));
+        Mockito.when(this.offsetContext.getTransactionRolledBackChangesHash()).thenReturn(null);
         this.connectionFactory = createOracleConnectionFactory(false);
         this.schema = createOracleDatabaseSchema();
         this.metrics = createMetrics(schema);
@@ -1823,6 +1827,161 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         Mockito.verify(dispatcher, Mockito.times(1)).dispatchDataChangeEvent(any(), any(), any());
     }
 
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testTransactionResumedWithUnsupportedUndoLosesNoChange() throws Exception {
+        // The undone change was emitted before the restart, so event 2 was the first committed change
+        assertThat(resumeTransactionWithUnsupportedUndo(2L, null)).containsExactly(5L, 6L);
+        // It was left out before the restart as well
+        assertThat(resumeTransactionWithUnsupportedUndo(1L, rolledBackAt(0))).containsExactly(6L);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testTransactionResumedWithAnotherUnsupportedUndoLosesNoChange() throws Exception {
+        // Only TEST_TABLE2 has columns of a known type, so only the change of its row is left out
+        final Map<Long, Map<String, ?>> emitted = captureEmitted(storeOffsets(null, null, null));
+        processTransactionWithTwoUnsupportedUndos();
+        assertThat(emitted.keySet()).containsExactly(4L, 6L);
+
+        // The connector stopped after the first event. After the restart it is the other table.
+        final Table unresolvable = schema.tableFor(TableId.parse("ORCLPDB1.DEBEZIUM.TEST_TABLE"));
+        final Table resolvable = schema.tableFor(TableId.parse("ORCLPDB1.DEBEZIUM.TEST_TABLE2"));
+        schema.refresh(resolvable.edit().tableId(unresolvable.id()).create());
+        schema.refresh(unresolvable.edit().tableId(resolvable.id()).create());
+        final OracleOffsetContext resumed = new BufferedLogMinerOracleOffsetContextLoader(new OracleConnectorConfig(getConfig().build()))
+                .load(emitted.get(4L));
+        final Map<Long, Map<String, ?>> emittedAfterRestart = captureEmitted(
+                storeOffsets(resumed.getTransactionId(), resumed.getTransactionSequence(), resumed.getTransactionRolledBackChangesHash()));
+        processTransactionWithTwoUnsupportedUndos();
+        assertThat(emittedAfterRestart.keySet()).containsExactly(2L, 6L);
+    }
+
+    private void processTransactionWithTwoUnsupportedUndos() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getUpdateLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE2", UNSUPPORTED_ROW_ID, "'x'"));
+            source.processEvent(getUnsupportedUndoLogMinerEventRow(3, "TEST_TABLE2", UNSUPPORTED_ROW_ID));
+            source.processEvent(getUpdateLogMinerEventRow(4, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAD", "'x'"));
+            source.processEvent(getUnsupportedUndoLogMinerEventRow(5, "TEST_TABLE", "AAAAAAAAAAAAAAAAAD"));
+            source.processEvent(getUpdateLogMinerEventRow(6, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE2", "AAAAAAAAAAAAAAAAAE", "'x'"));
+            source.processEvent(getCommitLogMinerEventRow(7, TRANSACTION_ID_1));
+        }
+    }
+
+    private LogMinerEventRow getUnsupportedUndoLogMinerEventRow(long scn, String tableName, String rowId) {
+        final LogMinerEventRow undo = getRollbackToSavepointLogMinerEventRow(scn, TRANSACTION_ID_1, Instant.now(), tableName, rowId, "''");
+        Mockito.when(undo.getEventType()).thenReturn(EventType.UNSUPPORTED);
+        return undo;
+    }
+
+    private Set<Long> resumeTransactionWithUnsupportedUndo(Long sequence, Long rolledBackChangesHash) throws Exception {
+        final Map<Long, Map<String, ?>> emitted = captureEmitted(storeOffsets(TRANSACTION_ID_1, sequence, rolledBackChangesHash));
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getUpdateLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE2", UNSUPPORTED_ROW_ID, "'undone'"));
+            final LogMinerEventRow undo = getRollbackToSavepointLogMinerEventRow(3, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE2",
+                    UNSUPPORTED_ROW_ID, "''");
+            Mockito.when(undo.getEventType()).thenReturn(EventType.UNSUPPORTED);
+            source.processEvent(undo);
+            source.processEvent(getUpdateLogMinerEventRow(5, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE2", "AAAAAAAAAAAAAAAAAD", "'x'"));
+            source.processEvent(getUpdateLogMinerEventRow(6, TRANSACTION_ID_1, Instant.now(), "TEST_TABLE2", "AAAAAAAAAAAAAAAAAE", "'x'"));
+            source.processEvent(getCommitLogMinerEventRow(7, TRANSACTION_ID_1));
+        }
+        return emitted.keySet();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testTransactionReadInOnePassAfterRestartLosesNoChange() throws Exception {
+        if (!isTransactionAbandonmentSupported()) {
+            return;
+        }
+
+        refreshAbcTable();
+        final Configuration config = getConfig().with(OracleConnectorConfig.LOG_MINING_BUFFER_REREAD_TRANSACTIONS, false).build();
+        final MinedRow start = startRow(101, XID_1);
+        final MinedRow commit = commitRow(107, XID_1);
+
+        // Read in two passes, so the undone change is emitted
+        final Map<Long, Map<String, ?>> emitted = captureEmitted(storeOffsets(null, null, null));
+        try (var source = getChangeEventSource(config)) {
+            final BufferedStreamingChangeEventSource mock = spyWithMinedSteps(source,
+                    List.of(start, abcUpdate(102)),
+                    List.of(abcUndo(103), abcUpdateOfOtherRow(104), abcUpdateOfOtherRow(105), commit));
+            mock.process(mock.process(Scn.valueOf(100), Scn.valueOf(150)).readStartScn(), Scn.valueOf(150));
+        }
+        assertThat(emitted.keySet()).containsExactly(102L, 104L, 105L);
+        // The next run reads the transaction from its start
+        Mockito.verify(offsetContext).setScn(Scn.valueOf(100));
+
+        // The connector stopped after the second event
+        final OracleOffsetContext resumed = new BufferedLogMinerOracleOffsetContextLoader(new OracleConnectorConfig(config)).load(emitted.get(104L));
+        final Map<Long, Map<String, ?>> emittedAfterRestart = captureEmitted(
+                storeOffsets(resumed.getTransactionId(), resumed.getTransactionSequence(), resumed.getTransactionRolledBackChangesHash()));
+        try (var source = getChangeEventSource(config)) {
+            spyWithMinedSteps(source, List.of(start, abcUpdate(102), abcUndo(103), abcUpdateOfOtherRow(104), abcUpdateOfOtherRow(105), commit))
+                    .process(Scn.valueOf(100), Scn.valueOf(150));
+        }
+        assertThat(emittedAfterRestart.keySet()).containsExactly(104L, 105L);
+    }
+
+    private static MinedRow abcUpdateOfOtherRow(long scn) {
+        return new MinedRow(scn, EventType.UPDATE, XID_1, false,
+                "update \"DEBEZIUM\".\"ABC\" set \"DATA\" = 'x' where \"ID\" = '2' and ROWID = '" + UNSUPPORTED_ROW_ID + "';", null);
+    }
+
+    /**
+     * @return the offsets that each change was emitted with, by the SCN of the change
+     */
+    private Map<Long, Map<String, ?>> captureEmitted(OracleOffsetContext stored) throws Exception {
+        final AtomicReference<Scn> scn = new AtomicReference<>();
+        Mockito.doAnswer(invocation -> {
+            scn.set(invocation.getArgument(0));
+            return null;
+        }).when(offsetContext).setEventScn(any());
+        final Map<Long, Map<String, ?>> emitted = new LinkedHashMap<>();
+        Mockito.doAnswer(invocation -> {
+            emitted.put(scn.get().longValue(), stored.getOffset());
+            return true;
+        }).when(dispatcher).dispatchDataChangeEvent(any(), any(), any());
+        return emitted;
+    }
+
+    /**
+     * @return what the offsets hold when the change at the given position of the transaction was left out
+     */
+    private static Long rolledBackAt(int position) {
+        return UnsupportedUndoRows.hash(BitSet.valueOf(new long[]{ 1L << position }));
+    }
+
+    /**
+     * Makes the offsets hold the last emitted event of a transaction.
+     */
+    private OracleOffsetContext storeOffsets(String transactionId, Long sequence, Long rolledBackChangesHash) {
+        final OracleOffsetContext stored = new BufferedLogMinerOracleOffsetContextLoader(new OracleConnectorConfig(getConfig().build())).load(Map.of());
+        stored.setTransactionId(transactionId);
+        stored.setTransactionSequence(sequence);
+        stored.setTransactionRolledBackChangesHash(rolledBackChangesHash);
+        Mockito.when(offsetContext.getCommitScn()).thenReturn(CommitScn.valueOf((String) null));
+        Mockito.when(offsetContext.getTransactionId()).thenAnswer(invocation -> stored.getTransactionId());
+        Mockito.when(offsetContext.getTransactionSequence()).thenAnswer(invocation -> stored.getTransactionSequence());
+        Mockito.when(offsetContext.getTransactionRolledBackChangesHash()).thenAnswer(invocation -> stored.getTransactionRolledBackChangesHash());
+        Mockito.doAnswer(invocation -> {
+            stored.setTransactionId(invocation.getArgument(0));
+            return null;
+        }).when(offsetContext).setTransactionId(any());
+        Mockito.doAnswer(invocation -> {
+            stored.setTransactionSequence(invocation.getArgument(0));
+            return null;
+        }).when(offsetContext).setTransactionSequence(any());
+        Mockito.doAnswer(invocation -> {
+            stored.setTransactionRolledBackChangesHash(invocation.getArgument(0));
+            return null;
+        }).when(offsetContext).setTransactionRolledBackChangesHash(any());
+        return stored;
+    }
+
     private void refreshAbcTable() {
         schema.refresh(OracleRelationalMetadataFactory.INSTANCE.tableEditor()
                 .tableId(TableId.parse(TestHelper.getDatabaseName() + ".DEBEZIUM.ABC"))
@@ -2900,7 +3059,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         Mockito.when(rs.getBytes(5)).thenAnswer(invocation -> rows.get(index[0]).xid());
         Mockito.when(rs.getString(7)).thenAnswer(invocation -> rows.get(index[0]).eventType() == EventType.COMMIT ? null : "ABC");
         Mockito.when(rs.getString(8)).thenAnswer(invocation -> rows.get(index[0]).eventType() == EventType.COMMIT ? null : "DEBEZIUM");
-        Mockito.when(rs.getString(10)).thenReturn("AAAAAAAAAAAAAAAAAB");
+        Mockito.when(rs.getString(10)).thenAnswer(
+                invocation -> rows.get(index[0]).redoSql().contains(UNSUPPORTED_ROW_ID) ? UNSUPPORTED_ROW_ID : "AAAAAAAAAAAAAAAAAB");
         Mockito.when(rs.getInt(11)).thenAnswer(invocation -> rows.get(index[0]).rollback() ? 1 : 0);
         return rs;
     }

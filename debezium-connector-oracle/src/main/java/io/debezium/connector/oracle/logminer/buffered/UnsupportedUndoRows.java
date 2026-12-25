@@ -89,6 +89,47 @@ final class UnsupportedUndoRows {
     record Definition(TableId tableId, Table table, boolean resolvable) {
     }
 
+    /**
+     * @param accepted the filter that leaves out the changes undone by ordinary undo rows
+     * @param undone the positions of the changes that are left out as well
+     */
+    record Filter(IntPredicate accepted, BitSet undone) implements IntPredicate {
+        @Override
+        public boolean test(int position) {
+            return accepted.test(position) && !undone.get(position);
+        }
+
+        /**
+         * @return identifies the changes left out in addition, {@code null} if there are none
+         */
+        Long rolledBackChangesHash() {
+            return hash(undone);
+        }
+    }
+
+    /**
+     * Identifies the changes that are left out of a transaction. The events are numbered as they are dispatched, so a
+     * number from an earlier run only applies if the same changes were left out. The hash is kept in the offsets, so
+     * the algorithm must not change.
+     *
+     * @param positions the positions of the changes
+     * @return the hash, {@code null} if there are none
+     */
+    static Long hash(BitSet positions) {
+        if (positions.isEmpty()) {
+            return null;
+        }
+        long hash = 0;
+        for (int position = positions.nextSetBit(0); position >= 0; position = positions.nextSetBit(position + 1)) {
+            // The finalizer of SplitMix64, which maps no two values to the same one
+            hash += (position + 1) * 0x9E3779B97F4A7C15L;
+            hash = (hash ^ (hash >>> 30)) * 0xBF58476D1CE4E5B9L;
+            hash = (hash ^ (hash >>> 27)) * 0x94D049BB133111EBL;
+            hash ^= hash >>> 31;
+        }
+        return hash;
+    }
+
     private static final class Row {
         private TableId table;
         private int undoRows;
@@ -174,9 +215,9 @@ final class UnsupportedUndoRows {
      * @param accepted the filter that leaves out the changes undone by ordinary undo rows
      * @return the filter, accepting the positions of the events to supply, never {@code null}
      */
-    IntPredicate filter(String transactionId, OracleEventFormat tx, IntPredicate accepted) {
+    Filter filter(String transactionId, OracleEventFormat tx, IntPredicate accepted) {
         if (rows.isEmpty() || tx == null) {
-            return accepted;
+            return new Filter(accepted, new BitSet());
         }
 
         for (Row row : rows.values()) {
@@ -222,7 +263,7 @@ final class UnsupportedUndoRows {
             LOGGER.warn("Transaction '{}' undoes changes of {} row(s) that cannot be told apart from its other changes, so all of them are "
                     + "emitted, for example of {}. Manual investigation is required.", transactionId, unresolved, example);
         }
-        return position -> accepted.test(position) && !undone.get(position);
+        return new Filter(accepted, undone);
     }
 
     /**

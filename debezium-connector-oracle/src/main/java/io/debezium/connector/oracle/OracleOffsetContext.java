@@ -28,10 +28,14 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
     public static final String SNAPSHOT_PENDING_TRANSACTIONS_KEY = "snapshot_pending_tx";
     public static final String SNAPSHOT_SCN_KEY = "snapshot_scn";
     public static final String WINDOW_ADVANCE_ENABLED_KEY = "window_advance_enabled";
+    public static final String TRANSACTION_ROLLED_BACK_CHANGES_HASH_KEY = "tx_rolled_back_changes_hash";
 
     private final Schema sourceInfoSchema;
 
     private boolean windowAdvanceEnabled;
+
+    // Identifies the rolled back changes that the transaction sequence does not count, null when none were identified
+    private Long transactionRolledBackChangesHash;
 
     private final TransactionContext transactionContext;
     private final IncrementalSnapshotContext<TableId> incrementalSnapshotContext;
@@ -55,12 +59,13 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
                                 Scn snapshotScn, Map<String, Scn> snapshotPendingTransactions, SnapshotType snapshot,
                                 boolean snapshotCompleted, TransactionContext transactionContext,
                                 IncrementalSnapshotContext<TableId> incrementalSnapshotContext,
-                                String transactionId, Long transactionSequence, boolean windowAdvanceEnabled) {
+                                String transactionId, Long transactionSequence, Long transactionRolledBackChangesHash, boolean windowAdvanceEnabled) {
         super(new SourceInfo(connectorConfig), snapshotCompleted);
         sourceInfo.setScn(scn);
         sourceInfo.setScnIndex(scnIndex);
         sourceInfo.setTransactionId(transactionId);
         sourceInfo.setTransactionSequence(transactionSequence);
+        this.transactionRolledBackChangesHash = transactionRolledBackChangesHash;
         this.windowAdvanceEnabled = windowAdvanceEnabled;
         // It is safe to set this value to the supplied SCN, specifically for snapshots.
         // During streaming this value will be updated by the current event handler.
@@ -101,6 +106,7 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
         private Scn snapshotScn;
         private String transactionId;
         private Long transactionSequence;
+        private Long transactionRolledBackChangesHash;
         private CommitScn commitScn = CommitScn.empty();
         private boolean windowAdvanceEnabled;
 
@@ -164,6 +170,11 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
             return this;
         }
 
+        public Builder transactionRolledBackChangesHash(Long transactionRolledBackChangesHash) {
+            this.transactionRolledBackChangesHash = transactionRolledBackChangesHash;
+            return this;
+        }
+
         public Builder commitScn(CommitScn commitScn) {
             this.commitScn = commitScn;
             return this;
@@ -177,7 +188,7 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
         public OracleOffsetContext build() {
             return new OracleOffsetContext(connectorConfig, scn, scnIndex, commitScn, lcrPosition, snapshotScn,
                     snapshotPendingTransactions, snapshot, snapshotCompleted, transactionContext,
-                    incrementalSnapshotContext, transactionId, transactionSequence, windowAdvanceEnabled);
+                    incrementalSnapshotContext, transactionId, transactionSequence, transactionRolledBackChangesHash, windowAdvanceEnabled);
         }
     }
 
@@ -225,6 +236,9 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
             result.put(SourceInfo.TXID_KEY, sourceInfo.getTransactionId());
             if (sourceInfo.getTransactionSequence() != null) {
                 result.put(SourceInfo.TXSEQ_KEY, sourceInfo.getTransactionSequence());
+                if (transactionRolledBackChangesHash != null) {
+                    result.put(TRANSACTION_ROLLED_BACK_CHANGES_HASH_KEY, transactionRolledBackChangesHash);
+                }
             }
         }
 
@@ -302,6 +316,21 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
 
     public Long getTransactionSequence() {
         return sourceInfo.getTransactionSequence();
+    }
+
+    /**
+     * The events of a transaction are numbered as they are emitted, so the {@link #getTransactionSequence() sequence}
+     * only identifies the same event again when the same changes were left out.
+     *
+     * @return a hash of the positions of the rolled back changes that were left out although their undo is not in the redo
+     *         logs in a way LogMiner reports, {@code null} when there are none or the offset is from a version that emitted them
+     */
+    public Long getTransactionRolledBackChangesHash() {
+        return transactionRolledBackChangesHash;
+    }
+
+    public void setTransactionRolledBackChangesHash(Long transactionRolledBackChangesHash) {
+        this.transactionRolledBackChangesHash = transactionRolledBackChangesHash;
     }
 
     public void setSnapshotPendingTransactions(Map<String, Scn> snapshotPendingTransactions) {
@@ -536,6 +565,16 @@ public class OracleOffsetContext extends CommonOffsetContext<SourceInfo> {
      */
     public static Long loadTransactionSequence(Map<String, ?> offset) {
         return readOffsetValue(offset, SourceInfo.TXSEQ_KEY, Long.class);
+    }
+
+    /**
+     * Helper method to read the hash of the changes that the transaction sequence does not count from the offset map.
+     *
+     * @param offset the offset map
+     * @return the hash of the rolled back changes that were left out, {@code null} if there are none
+     */
+    public static Long loadTransactionRolledBackChangesHash(Map<String, ?> offset) {
+        return readOffsetValue(offset, TRANSACTION_ROLLED_BACK_CHANGES_HASH_KEY, Long.class);
     }
 
     /**

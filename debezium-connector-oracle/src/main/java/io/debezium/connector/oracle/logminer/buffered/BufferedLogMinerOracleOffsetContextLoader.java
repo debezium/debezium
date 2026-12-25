@@ -38,6 +38,7 @@ public class BufferedLogMinerOracleOffsetContextLoader implements OffsetContext.
                 .transactionContext(connectorConfig.getTransactionMetadataFactory().getTransactionContext().newTransactionContextFromOffsets(offset))
                 .transactionId(OracleOffsetContext.loadTransactionId(offset))
                 .transactionSequence(OracleOffsetContext.loadTransactionSequence(offset))
+                .transactionRolledBackChangesHash(OracleOffsetContext.loadTransactionRolledBackChangesHash(offset))
                 .incrementalSnapshotContext(SignalBasedIncrementalSnapshotContext.load(offset))
                 .windowAdvanceEnabled(OracleOffsetContext.loadWindowAdvanceEnabled(offset))
                 .build();

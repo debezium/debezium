@@ -33,6 +33,7 @@ import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.OracleConnection;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.OracleDatabaseSchema;
+import io.debezium.connector.oracle.OracleOffsetContext;
 import io.debezium.connector.oracle.OraclePartition;
 import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.jdbc.OracleConnectionFactory;
@@ -623,6 +624,11 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             final boolean skipEvents = isTransactionSkippedAtCommit(transaction);
             dispatchTransactionCommittedEvent = !skipEvents;
             final ZoneOffset databaseOffset = getMetrics().getDatabaseOffset();
+            final UnsupportedUndoRows.Filter filter = transaction.getUnsupportedUndoRows().filter(transactionId,
+                    getTransactionCache().getEventFormat(transaction),
+                    PartialRollbackFilter.forTransaction(getTransactionCache(), transaction, getConfig().isLobEnabled()));
+            final Long rolledBackChangesHash = filter.rolledBackChangesHash();
+            restartTransactionIfNumberedDifferently(transactionId, rolledBackChangesHash);
             StatementGroupCommitConsumer.Handler<LogMinerEvent> delegate = (event, eventTrxId, sequence) -> {
                 // Update SCN in offset context only if processed SCN less than SCN of other transactions
                 if (smallestScn.isNull() || commitScn.compareTo(smallestScn) < 0) {
@@ -650,6 +656,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                 getOffsetContext().setEventCommitScn(row.getScn());
                 getOffsetContext().setTransactionId(transactionId);
                 getOffsetContext().setTransactionSequence(sequence);
+                getOffsetContext().setTransactionRolledBackChangesHash(rolledBackChangesHash);
                 getOffsetContext().setUserName(transaction.getUserName());
                 getOffsetContext().setSourceTime(event.getChangeTime().minusSeconds(databaseOffset.getTotalSeconds()));
                 getOffsetContext().setTableId(event.getTableId());
@@ -682,9 +689,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             try (StatementGroupCommitConsumer commitConsumer = new StatementGroupCommitConsumer(delegate,
                     SequenceSource.DISPATCH_ORDER, getConfig(), getSchema(),
                     (table, column, event) -> reselectLobValue(table, column, event, commitScn))) {
-                getTransactionCache().forEachEventFiltered(transaction,
-                        transaction.getUnsupportedUndoRows().filter(transactionId, getTransactionCache().getEventFormat(transaction),
-                                PartialRollbackFilter.forTransaction(getTransactionCache(), transaction, getConfig().isLobEnabled())),
+                getTransactionCache().forEachEventFiltered(transaction, filter,
                         event -> {
                             if (!getContext().isRunning()) {
                                 return false;
@@ -742,6 +747,20 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         }
 
         updateCommitMetrics(row, Duration.between(start, Instant.now()), numEvents);
+    }
+
+    /**
+     * The events of a transaction are numbered without the changes that are left out. If the run before a restart left
+     * out other ones, the sequence in the offsets can be the one of an event that was not emitted yet.
+     */
+    private void restartTransactionIfNumberedDifferently(String transactionId, Long rolledBackChangesHash) {
+        final OracleOffsetContext offsets = getOffsetContext();
+        if (Objects.equals(offsets.getTransactionId(), transactionId) && offsets.getTransactionSequence() != null
+                && !Objects.equals(offsets.getTransactionRolledBackChangesHash(), rolledBackChangesHash)) {
+            LOGGER.warn("Transaction {} was emitted up to event {} before the restart, but now other rolled back changes are left out, so its events "
+                    + "are numbered differently. It is emitted from its first event again.", transactionId, offsets.getTransactionSequence());
+            offsets.setTransactionSequence(null);
+        }
     }
 
     @Override
