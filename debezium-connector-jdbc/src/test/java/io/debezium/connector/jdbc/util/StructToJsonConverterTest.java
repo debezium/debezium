@@ -70,4 +70,27 @@ class StructToJsonConverterTest {
         assertThat(StructToJsonConverter.structToJsonString(struct))
                 .isEqualTo("{\"profile\":{\"name\":\"Alice\"},\"tags\":[\"a\",\"b\"],\"attributes\":{\"height\":42}}");
     }
+
+    @Test
+    @FixFor("debezium/dbz#3381")
+    @DisplayName("Should serialize null fields with a default as null, also in nested structs")
+    void testSerializesNullFieldsWithDefaultAsNull() {
+        final Schema profileSchema = SchemaBuilder.struct()
+                .field("name", SchemaBuilder.string().optional().defaultValue("unknown").build())
+                .optional()
+                .build();
+        final Schema schema = SchemaBuilder.struct()
+                .field("sku", Schema.STRING_SCHEMA)
+                .field("note", SchemaBuilder.string().optional().defaultValue("dflt").build())
+                .field("code", SchemaBuilder.string().defaultValue("fixed").build())
+                .field("profile", profileSchema)
+                .build();
+        final Struct struct = new Struct(schema)
+                .put("sku", "A")
+                .put("note", null)
+                .put("profile", new Struct(profileSchema).put("name", null));
+
+        assertThat(StructToJsonConverter.structToJsonString(struct))
+                .isEqualTo("{\"sku\":\"A\",\"note\":null,\"code\":\"fixed\",\"profile\":{\"name\":null}}");
+    }
 }
