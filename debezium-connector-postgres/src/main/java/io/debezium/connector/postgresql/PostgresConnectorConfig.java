@@ -1141,6 +1141,17 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
                     "have TOASTed data that are rarely part of these updates. However, it is possible for the in-memory schema to " +
                     "become outdated if TOASTable columns are dropped from the table.");
 
+    public static final Field PGOUTPUT_RELATION_METADATA_CACHE = Field.create("pgoutput.relation.metadata.cache.enabled")
+            .withDisplayName("Cache pgoutput relation metadata")
+            .withGroup(Field.createGroupEntry(Field.Group.CONNECTOR_ADVANCED))
+            .withType(Type.BOOLEAN)
+            .withDefault(false)
+            .withWidth(Width.SHORT)
+            .withImportance(Importance.LOW)
+            .withDescription("Avoids repeated database metadata lookups when pgoutput resends an unchanged relation message. " +
+                    "When enabled, metadata not included in the relation message (such as column defaults, nullability, and comments) " +
+                    "is not refreshed until the relation message changes or the connector restarts.");
+
     public static final Field XMIN_FETCH_INTERVAL = Field.create("xmin.fetch.interval.ms")
             .withDisplayName("Xmin fetch interval (ms)")
             .withType(Type.LONG)
@@ -1402,6 +1413,7 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
     private final HStoreHandlingMode hStoreHandlingMode;
     private final IntervalHandlingMode intervalHandlingMode;
     private final SchemaRefreshMode schemaRefreshMode;
+    private final boolean pgOutputRelationMetadataCacheEnabled;
     private final LsnFlushMode lsnFlushMode;
     private final ReplicaIdentityMapper replicaIdentityMapper;
     private final LsnFlushTimeoutAction lsnFlushTimeoutAction;
@@ -1428,6 +1440,7 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
         this.hStoreHandlingMode = HStoreHandlingMode.parse(hstoreHandlingModeStr);
         this.intervalHandlingMode = IntervalHandlingMode.parse(config.getString(PostgresConnectorConfig.INTERVAL_HANDLING_MODE));
         this.schemaRefreshMode = SchemaRefreshMode.parse(config.getString(SCHEMA_REFRESH_MODE));
+        this.pgOutputRelationMetadataCacheEnabled = config.getBoolean(PGOUTPUT_RELATION_METADATA_CACHE);
         this.lsnFlushMode = resolveLsnFlushMode(config);
         final var replicaIdentityMapping = config.getString(REPLICA_IDENTITY_AUTOSET_VALUES);
         this.replicaIdentityMapper = (replicaIdentityMapping != null) ? new ReplicaIdentityMapper(replicaIdentityMapping) : null;
@@ -1538,6 +1551,10 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
         return SchemaRefreshMode.COLUMNS_DIFF_EXCLUDE_UNCHANGED_TOAST == this.schemaRefreshMode;
     }
 
+    public boolean isPgOutputRelationMetadataCacheEnabled() {
+        return pgOutputRelationMetadataCacheEnabled;
+    }
+
     protected Duration xminFetchInterval() {
         return Duration.ofMillis(getConfig().getLong(PostgresConnectorConfig.XMIN_FETCH_INTERVAL));
     }
@@ -1617,7 +1634,7 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
             .group(Field.Group.CONNECTOR, HSTORE_HANDLING_MODE, BINARY_HANDLING_MODE, SCHEMA_NAME_ADJUSTMENT_MODE, INTERVAL_HANDLING_MODE,
                     LOGICAL_DECODING_MESSAGE_PREFIX_INCLUDE_LIST, LOGICAL_DECODING_MESSAGE_PREFIX_EXCLUDE_LIST, PUBLISH_VIA_PARTITION_ROOT, LSN_FLUSH_MODE,
                     SHOULD_FLUSH_LSN_IN_SOURCE_DB, UNAVAILABLE_VALUE_PLACEHOLDER, SKIPPED_OPERATIONS)
-            .group(Field.Group.CONNECTOR_ADVANCED, SCHEMA_REFRESH_MODE, INCLUDE_UNKNOWN_DATATYPES, SOURCE_INFO_STRUCT_MAKER)
+            .group(Field.Group.CONNECTOR_ADVANCED, SCHEMA_REFRESH_MODE, PGOUTPUT_RELATION_METADATA_CACHE, INCLUDE_UNKNOWN_DATATYPES, SOURCE_INFO_STRUCT_MAKER)
             .group(Field.Group.CONNECTOR_SNAPSHOT, SNAPSHOT_MODE, SNAPSHOT_ISOLATION_MODE, SNAPSHOT_QUERY_MODE, SNAPSHOT_QUERY_MODE_CUSTOM_NAME, SNAPSHOT_LOCKING_MODE,
                     SNAPSHOT_LOCKING_MODE_CUSTOM_NAME, INCREMENTAL_SNAPSHOT_CHUNK_SIZE)
             .excluding(INCLUDE_SCHEMA_CHANGES)
