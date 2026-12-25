@@ -14,10 +14,12 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -51,6 +53,7 @@ import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.pipeline.notification.IncrementalSnapshotNotificationService;
 import io.debezium.pipeline.notification.channels.SinkNotificationChannel;
 import io.debezium.pipeline.signal.actions.snapshotting.StopSnapshot;
+import io.debezium.relational.RelationalSnapshotChangeEventSource;
 import io.debezium.util.Testing;
 import io.strimzi.test.container.StrimziKafkaCluster;
 
@@ -78,6 +81,15 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
 
     protected Optional<String> physicalRowIdentifierSurrogateKey() {
         return Optional.empty();
+    }
+
+    /**
+     * Whether the connector carries a pending incremental snapshot across a startup snapshot when
+     * {@code incremental.snapshot.preserve.state} is enabled. Connectors opt in once their snapshot
+     * source supports it.
+     */
+    protected boolean supportsIncrementalSnapshotStatePreservation() {
+        return false;
     }
 
     protected void sendAdHocSnapshotStopSignal(String... dataCollectionIds) throws SQLException {
@@ -1505,5 +1517,102 @@ public abstract class AbstractIncrementalSnapshotTest<T extends SourceConnector>
         final Duration waitDuration = getWaitDurationInSeconds();
         final Duration timeout = waitDuration.compareTo(defaultTimeout) > 0 ? waitDuration : defaultTimeout;
         waitForStreamingRunning(connector(), server(), getStreamingNamespace(), task(), timeout);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2325")
+    public void preservesPendingIncrementalSnapshotAcrossConfigurationBasedStartupSnapshot() throws Exception {
+        Assumptions.assumeTrue(supportsIncrementalSnapshotStatePreservation(),
+                "The connector does not preserve the incremental snapshot state across a startup snapshot");
+        // Testing.Print.enable();
+
+        populateTable();
+        // The startup pass takes a data snapshot limited to another (empty) table, mirroring the
+        // setups where the startup snapshot does not cover the data a pending incremental snapshot
+        // moves.
+        final Configuration config = config()
+                .with("snapshot.mode", "configuration_based")
+                .with(CommonConnectorConfig.SNAPSHOT_MODE_CONFIGURATION_BASED_SNAPSHOT_SCHEMA, true)
+                .with(CommonConnectorConfig.SNAPSHOT_MODE_CONFIGURATION_BASED_SNAPSHOT_DATA, true)
+                .with(CommonConnectorConfig.SNAPSHOT_MODE_CONFIGURATION_BASED_START_STREAM, true)
+                .with(CommonConnectorConfig.SNAPSHOT_MODE_TABLES, noPKTableName())
+                .with(CommonConnectorConfig.INCREMENTAL_SNAPSHOT_CHUNK_SIZE, 25)
+                .with(CommonConnectorConfig.INCREMENTAL_SNAPSHOT_PRESERVE_STATE, true)
+                .build();
+        final LogInterceptor logInterceptor = new LogInterceptor(RelationalSnapshotChangeEventSource.class);
+        final LogInterceptor chunkInterceptor = new LogInterceptor(AbstractIncrementalSnapshotChangeEventSource.class);
+        start(connectorClass(), config);
+        waitForConnectorToStart();
+
+        waitForAvailableRecords(1, TimeUnit.SECONDS);
+        // the startup data snapshot only covers the empty no-PK table: no data records
+        assertNoRecordsToConsume();
+
+        assertRowsVisibleToTheConnector(ROW_COUNT);
+
+        // The pause follows the execute-snapshot in the same channel, so it is applied however fast the snapshot
+        // is: a pause sent once records are consumed can find a read-only snapshot already finished. Paused, the
+        // snapshot has no chunk in flight and no read transaction left open, which a Db2 connection refuses to
+        // be closed with.
+        sendSnapshotAndPauseSignals();
+
+        // The connector is stopped only once a record whose offset carries the pending snapshot was consumed,
+        // otherwise nothing of it is committed. That record is not necessarily a row of the table: the first
+        // window of a connector that verifies the schema is empty, and only the signal rows are emitted.
+        final String pendingSnapshotKey = AbstractIncrementalSnapshotContext.INCREMENTAL_SNAPSHOT_KEY + "_collections";
+        final Set<Integer> rows = new HashSet<>();
+        final AtomicBoolean pendingSnapshotCommitted = new AtomicBoolean();
+        Awaitility.await().atMost(getWaitDurationInSeconds()).until(() -> {
+            for (SourceRecord record : consumeAvailableRecordsByTopic().allRecordsInOrder()) {
+                if (record.sourceOffset().containsKey(pendingSnapshotKey)) {
+                    pendingSnapshotCommitted.set(true);
+                }
+                if (topicName().equals(record.topic())) {
+                    rows.add(((Struct) record.key()).getInt32(pkFieldName()));
+                }
+            }
+            return chunkInterceptor.containsMessage("incremental snapshotting of table")
+                    || (pendingSnapshotCommitted.get() && chunkInterceptor.containsMessage("Incremental snapshot was paused."));
+        });
+        assertThat(chunkInterceptor.containsMessage("incremental snapshotting of table"))
+                .describedAs("the incremental snapshot finished before the connector was stopped, "
+                        + "so no pending state could be carried across the startup snapshot")
+                .isFalse();
+
+        // The restart runs the configuration-based startup snapshot again, which without the preserve option
+        // discards the pending incremental snapshot.
+        stopConnector();
+        assertConnectorNotRunning();
+        start(connectorClass(), config);
+        waitForConnectorToStart();
+        // A resume signalled while the startup snapshot is still running would fall before the position
+        // the streaming starts from, and would be lost.
+        waitForStreamingRunning();
+        sendResumeSignal();
+
+        consumeRecordsByTopicUntil((consumed, record) -> {
+            if (topicName().equals(record.topic())) {
+                rows.add(((Struct) record.key()).getInt32(pkFieldName()));
+            }
+            return rows.size() >= ROW_COUNT;
+        });
+        for (int i = 0; i < ROW_COUNT; i++) {
+            assertThat(rows).contains(i + 1);
+        }
+        assertThat(logInterceptor.containsMessage("Preserving the pending incremental snapshot"))
+                .describedAs("the restarted connector should have carried the pending incremental snapshot over the startup snapshot")
+                .isTrue();
+    }
+
+    private void assertRowsVisibleToTheConnector(int expected) throws SQLException {
+        try (JdbcConnection connection = databaseConnection()) {
+            final long rows = connection.queryAndMap("SELECT COUNT(*) FROM " + tableName(), rs -> {
+                rs.next();
+                return rs.getLong(1);
+            });
+            assertThat(rows)
+                    .describedAs("the table must be populated before the incremental snapshot is signalled")
+                    .isEqualTo(expected);
+        }
     }
 }
