@@ -79,7 +79,7 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
     }
 
     private void cleanup() {
-        for (String table : new String[]{ "dbz_keep", "dbz_new_1" }) {
+        for (String table : new String[]{ "dbz_keep", "dbz_new_1", "dbz_tmp_renamed" }) {
             try {
                 connection.execute("DROP TABLE " + table + " PURGE");
             }
@@ -122,6 +122,85 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
     }
 
     /**
+     * The recycle bin has only the last name of the table, which is not captured, but the changes are from the time
+     * when the table was captured. The connector must not skip them, so it stops.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Filter.class, names = { "EXCLUDE_LIST", "INCLUDE_LIST_WITH_LOOKAHEAD", "SCHEMA_INCLUDE_LIST_AND_TABLE_EXCLUDE_LIST" })
+    @FixFor("debezium/dbz#3364")
+    public void shouldNotSkipChangesOfCapturedTableRenamedToExcludedNameAndDropped(Filter filter) throws Exception {
+        verifyRenamed(filter, false);
+    }
+
+    /**
+     * Once the connector read the rename the table is no longer captured, so its changes must not stop the connector.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Filter.class, names = { "EXCLUDE_LIST", "INCLUDE_LIST_WITH_LOOKAHEAD", "SCHEMA_INCLUDE_LIST_AND_TABLE_EXCLUDE_LIST" })
+    @FixFor("debezium/dbz#3364")
+    public void shouldSkipChangesOfRenamedTableDroppedAfterTheRenameWasRead(Filter filter) throws Exception {
+        verifyRenamed(filter, true);
+    }
+
+    private void verifyRenamed(Filter filter, boolean renameRead) throws Exception {
+        connection.execute("CREATE TABLE dbz_new_1 (id numeric(9,0) primary key, data varchar2(50))");
+        TestHelper.streamTable(connection, "dbz_new_1");
+
+        final Configuration config = getConfig(filter);
+        start(OracleConnector.class, config);
+        assertConnectorIsRunning();
+        waitForStreamingRunning(TestHelper.CONNECTOR_NAME, TestHelper.SERVER_NAME);
+
+        if (renameRead) {
+            connection.execute("ALTER TABLE dbz_new_1 RENAME TO dbz_tmp_renamed");
+        }
+        // The change of the other table is after the rename, so the rename was read once it arrives
+        connection.execute("INSERT INTO dbz_keep VALUES (1, 'before')");
+        connection.execute("COMMIT");
+        assertThat(waitForKeepRecords(1)).hasSize(1);
+        stopConnector();
+
+        connection.execute("INSERT INTO " + (renameRead ? "dbz_tmp_renamed" : "dbz_new_1") + " VALUES (1, 'x')");
+        connection.execute("COMMIT");
+        if (!renameRead) {
+            connection.execute("ALTER TABLE dbz_new_1 RENAME TO dbz_tmp_renamed");
+        }
+        connection.execute("DROP TABLE dbz_tmp_renamed");
+        connection.execute("INSERT INTO dbz_keep VALUES (2, 'after-drop')");
+        connection.execute("COMMIT");
+
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        start(OracleConnector.class, config);
+        if (renameRead) {
+            assertThat(waitForKeepRecords(1)).hasSize(1);
+            assertConnectorIsRunning();
+            assertThat(logInterceptor.containsWarnMessage("Skipping changes of table")).isTrue();
+        }
+        else {
+            final long deadline = System.currentTimeMillis() + 90_000;
+            while (System.currentTimeMillis() < deadline && isRunning()) {
+                Thread.sleep(500);
+            }
+            assertThat(isRunning()).isFalse();
+            assertThat(logInterceptor.containsWarnMessage("Skipping changes of table")).isFalse();
+        }
+    }
+
+    private List<SourceRecord> waitForKeepRecords(int count) throws Exception {
+        final List<SourceRecord> records = new ArrayList<>();
+        final long deadline = System.currentTimeMillis() + 90_000;
+        while (System.currentTimeMillis() < deadline && records.size() < count) {
+            consumeAvailableRecords(record -> {
+                if (record.topic().endsWith("DBZ_KEEP")) {
+                    records.add(record);
+                }
+            });
+            Thread.sleep(500);
+        }
+        return records;
+    }
+
+    /**
      * The connector must stop when the filter accepts the name of the dropped table: the names are
      * {@code BIN$...} for the recycle bin, and {@code UNKNOWN.OBJ# <id>} for a purged table, which only a filter
      * without a restriction of the schema accepts.
@@ -144,7 +223,7 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
         }
     }
 
-    private void verify(Filter filter, boolean purge, boolean tableReadBeforeItWasDropped) throws Exception {
+    private static Configuration getConfig(Filter filter) {
         Configuration.Builder builder = TestHelper.defaultConfig();
         switch (filter) {
             case EXCLUDE_LIST -> builder = builder.with(OracleConnectorConfig.TABLE_EXCLUDE_LIST, "DEBEZIUM\\.DBZ_TMP_.*");
@@ -159,7 +238,11 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
                     .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.(DBZ_KEEP|DBZ_NEW_.*)")
                     .with(OracleConnectorConfig.LOG_MINING_QUERY_FILTER_MODE, "regex");
         }
-        final Configuration config = builder.build();
+        return builder.build();
+    }
+
+    private void verify(Filter filter, boolean purge, boolean tableReadBeforeItWasDropped) throws Exception {
+        final Configuration config = getConfig(filter);
         final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
 
         start(OracleConnector.class, config);
