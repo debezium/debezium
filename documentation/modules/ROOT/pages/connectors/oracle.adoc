@@ -538,6 +538,16 @@ endif::community[]
 
 include::{partialsdir}/modules/all-connectors/con-connector-blocking-snapshot.adoc[leveloffset=+3]
 
+When the connector uses the buffered LogMiner adapter, a blocking snapshot reads tables as of the position up to which streaming has processed the redo logs, rather than as of the offset SCN.
+Long-running transactions hold back the offset SCN, but changes that are committed after it, and that the connector streams before the snapshot, are visible to the snapshot.
+Transactions that are still in progress when the snapshot starts are not visible to the snapshot, and the connector streams their changes when they commit.
+
+The snapshot cannot start until streaming has caught up with the changes that the connector already emitted.
+For example, after the connector restarts, it reads the redo logs again from the offset SCN, and it can take some time before it reaches the last commit that it emitted before the restart.
+In that case, the connector accepts the signal, but defers the snapshot, and logs a message that begins with `The blocking snapshot is deferred until streaming has caught up`.
+If the snapshot remains deferred, the connector logs a warning every 5 minutes.
+The snapshot starts as soon as streaming has caught up.
+
 // Type: procedure
 // ModuleID: debezium-oracle-using-the-drop-transaction-signal-to-abandon-stale-transactions
 // Title: Using the drop-transaction signal to abandon stale transactions

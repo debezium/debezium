@@ -88,6 +88,27 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     private Scn lastProcessedScn = Scn.NULL;
     private Scn lastLoggedWindowAdvanceScn = Scn.NULL;
 
+    /**
+     * The SCN up to which the last mining iteration processed every event. Every transaction that
+     * committed at or before it has been emitted or is otherwise handled.
+     */
+    private Scn processedUpToScn = Scn.NULL;
+
+    /**
+     * How often a deferred blocking snapshot is logged again while streaming catches up.
+     */
+    private static final Duration BLOCKING_SNAPSHOT_DEFERRAL_LOG_INTERVAL = Duration.ofMinutes(5);
+
+    /**
+     * When the requested blocking snapshot was first deferred, or {@code null} when none is deferred.
+     */
+    private Instant blockingSnapshotDeferredSince = null;
+
+    /**
+     * When the deferral of the requested blocking snapshot was last logged.
+     */
+    private Instant blockingSnapshotDeferralLoggedAt = null;
+
     private final Map<String, DeferredTransaction> deferredTransactions = new HashMap<>();
 
     // The mining pass in progress, which a pass that fails part-way discards
@@ -234,10 +255,128 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                 pauseBetweenMiningSessions();
 
                 if (getContext().isPaused()) {
-                    executeBlockingSnapshot();
+                    executeBlockingSnapshotAtProcessedPosition();
                 }
             }
         }
+    }
+
+    /**
+     * Pauses streaming for a blocking snapshot. The snapshot reads tables as of the SCN from
+     * {@link #resolveBlockingSnapshotScn(Scn, Scn, Scn, Scn)}, rather than as of the offset SCN, which
+     * in-progress transactions hold back. Changes committed between the two have already been emitted
+     * by streaming, so reading as of the offset SCN would leave them out of the snapshot. The offset
+     * SCN itself is not changed, as it is the position that streaming must restart from to rebuild
+     * the in-progress transactions.
+     * <p>
+     * When no SCN can be resolved yet, the pause is deferred to the end of a later iteration.
+     *
+     * @throws InterruptedException if the thread is interrupted
+     */
+    private void executeBlockingSnapshotAtProcessedPosition() throws InterruptedException {
+        final Scn offsetScn = getOffsetContext().getScn();
+        final Scn maxCheckpointScn = getOffsetContext().getCommitScn().getMaxCheckpointScn();
+        final Scn initialSnapshotScn = getOffsetContext().getSnapshotScn();
+        final Scn snapshotScn = resolveBlockingSnapshotScn(processedUpToScn, offsetScn, maxCheckpointScn, initialSnapshotScn);
+        if (snapshotScn.isNull()) {
+            logBlockingSnapshotDeferral(getBlockingSnapshotCatchUpScn(maxCheckpointScn, initialSnapshotScn), offsetScn);
+            return;
+        }
+        blockingSnapshotDeferredSince = null;
+        blockingSnapshotDeferralLoggedAt = null;
+        LOGGER.info("The blocking snapshot reads tables as of SCN {} (processed position SCN {}, offset SCN {}).",
+                snapshotScn, processedUpToScn, offsetScn);
+        getOffsetContext().setBlockingSnapshotScn(snapshotScn);
+        try {
+            executeBlockingSnapshot();
+        }
+        finally {
+            getOffsetContext().setBlockingSnapshotScn(null);
+        }
+    }
+
+    /**
+     * Logs that the requested blocking snapshot is deferred: at INFO when the deferral starts, then at
+     * WARN every {@link #BLOCKING_SNAPSHOT_DEFERRAL_LOG_INTERVAL} while it lasts.
+     *
+     * @param catchUpScn the SCN that streaming must reach before the snapshot can run
+     * @param offsetScn the offset SCN
+     */
+    private void logBlockingSnapshotDeferral(Scn catchUpScn, Scn offsetScn) {
+        final Instant now = Instant.now();
+        if (blockingSnapshotDeferredSince == null) {
+            blockingSnapshotDeferredSince = now;
+            blockingSnapshotDeferralLoggedAt = now;
+            LOGGER.info("The blocking snapshot is deferred until streaming has caught up to SCN {} " +
+                    "(processed position SCN {}, offset SCN {}).", catchUpScn, processedUpToScn, offsetScn);
+        }
+        else if (Duration.between(blockingSnapshotDeferralLoggedAt, now).compareTo(BLOCKING_SNAPSHOT_DEFERRAL_LOG_INTERVAL) >= 0) {
+            blockingSnapshotDeferralLoggedAt = now;
+            LOGGER.warn("The blocking snapshot is still deferred after {} minutes, until streaming has caught up to SCN {} " +
+                    "(processed position SCN {}, offset SCN {}).",
+                    Duration.between(blockingSnapshotDeferredSince, now).toMinutes(), catchUpScn, processedUpToScn, offsetScn);
+        }
+    }
+
+    /**
+     * Resolves the SCN that a blocking snapshot reads tables at: the position that streaming has
+     * processed, or the offset SCN while no mining iteration has processed rows yet, once that
+     * position has caught up to {@link #getBlockingSnapshotCatchUpScn(Scn, Scn)}.
+     * <p>
+     * Every commit at or below the processed position has been processed in the current run: either
+     * emitted, or skipped because it was emitted before a restart or is part of the initial snapshot.
+     * So no commit at or below the snapshot SCN is emitted after the snapshot. Every commit at or
+     * below the offset SCN has been emitted, provided the offset SCN is at or above the highest
+     * checkpoint SCN.
+     * <p>
+     * Below the catch-up SCN, streaming skips commits that a snapshot at that position would leave
+     * out. After a restart, streaming reads again from the offset SCN, and while it catches up, its
+     * position is below commits that it emitted before the restart. After an initial snapshot that
+     * captured in-progress transactions, streaming starts below the initial snapshot SCN and skips
+     * the commits below it, which the initial snapshot contains. In both cases the blocking snapshot
+     * waits until streaming has caught up. In normal running the processed position is always at or
+     * above the catch-up SCN.
+     *
+     * @param processedUpToScn the position streaming has processed, may be {@link Scn#NULL}
+     * @param offsetScn the offset SCN, may be {@link Scn#NULL}
+     * @param maxCheckpointScn the highest checkpoint SCN across all redo threads in the offsets, may be {@link Scn#NULL}
+     * @param initialSnapshotScn the SCN of the initial snapshot in the offsets, may be {@link Scn#NULL}
+     * @return the snapshot SCN, or {@link Scn#NULL} when the snapshot must wait
+     */
+    @VisibleForTesting
+    static Scn resolveBlockingSnapshotScn(Scn processedUpToScn, Scn offsetScn, Scn maxCheckpointScn, Scn initialSnapshotScn) {
+        final Scn position = isKnown(processedUpToScn) ? processedUpToScn : offsetScn;
+        if (!isKnown(position)) {
+            return Scn.NULL;
+        }
+        final Scn catchUpScn = getBlockingSnapshotCatchUpScn(maxCheckpointScn, initialSnapshotScn);
+        if (!catchUpScn.isNull() && position.compareTo(catchUpScn) < 0) {
+            return Scn.NULL;
+        }
+        return position;
+    }
+
+    /**
+     * Returns the SCN that streaming must reach before a blocking snapshot can read tables: the higher
+     * of the highest checkpoint SCN and the initial snapshot SCN.
+     *
+     * @param maxCheckpointScn the highest checkpoint SCN across all redo threads in the offsets, may be {@link Scn#NULL}
+     * @param initialSnapshotScn the SCN of the initial snapshot in the offsets, may be {@link Scn#NULL}
+     * @return the catch-up SCN, or {@link Scn#NULL} when neither is known
+     */
+    @VisibleForTesting
+    static Scn getBlockingSnapshotCatchUpScn(Scn maxCheckpointScn, Scn initialSnapshotScn) {
+        if (!isKnown(maxCheckpointScn)) {
+            return isKnown(initialSnapshotScn) ? initialSnapshotScn : Scn.NULL;
+        }
+        if (!isKnown(initialSnapshotScn)) {
+            return maxCheckpointScn;
+        }
+        return maxCheckpointScn.compareTo(initialSnapshotScn) >= 0 ? maxCheckpointScn : initialSnapshotScn;
+    }
+
+    private static boolean isKnown(Scn scn) {
+        return scn != null && !scn.isNull();
     }
 
     @Override
@@ -902,6 +1041,9 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         if (!getBatchMetrics().hasJdbcRows()) {
             // When no rows are processed, don't advance the SCN
+            // Nothing was read, so processedUpToScn keeps the previous iteration's value. The start
+            // SCN is not used, as with LOB support it is the mining session start, which can be
+            // before commits that streaming has already emitted.
             return new ProcessResult(getLogMinerContext().getCurrentSessionStartScn(), startScn);
         }
 
@@ -929,6 +1071,9 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             // should start at this SCN position.
             endScn = lastProcessedScn;
         }
+
+        // The query read every event with an SCN in (startScn, endScn]
+        processedUpToScn = endScn;
 
         getMetrics().setOldestScnDetails(minCacheScn, minCacheScnChangeTime);
 
