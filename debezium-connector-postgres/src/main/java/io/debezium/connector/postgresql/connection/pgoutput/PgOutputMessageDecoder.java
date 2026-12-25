@@ -19,6 +19,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -71,6 +72,7 @@ public class PgOutputMessageDecoder extends AbstractMessageDecoder {
 
     private final MessageDecoderContext decoderContext;
     private final PostgresConnection connection;
+    private final Map<Integer, CachedPrimaryKey> relationPrimaryKeyCache = new HashMap<>();
 
     private Instant commitTimestamp;
 
@@ -78,6 +80,18 @@ public class PgOutputMessageDecoder extends AbstractMessageDecoder {
      * Will be null for a non-transactional decoding message
      */
     private Long transactionId;
+
+    private record RelationColumn(byte flags, String name, int typeOid, int typeModifier) {
+    }
+
+    private record RelationMessage(int relationId, String schemaName, String tableName, int replicaIdentityId, List<RelationColumn> columns) {
+        private TableId tableId() {
+            return new TableId(null, schemaName, tableName);
+        }
+    }
+
+    private record CachedPrimaryKey(RelationMessage message, List<String> primaryKeyColumns) {
+    }
 
     public enum MessageType {
         RELATION,
@@ -331,14 +345,21 @@ public class PgOutputMessageDecoder extends AbstractMessageDecoder {
      * @param typeRegistry The postgres type registry
      */
     private void handleRelationMessage(ByteBuffer buffer, TypeRegistry typeRegistry) throws SQLException {
-        int relationId = buffer.getInt();
-        String schemaName = readString(buffer);
-        String tableName = readString(buffer);
-        int replicaIdentityId = buffer.get();
-        short columnCount = buffer.getShort();
+        RelationMessage relationMessage = readRelationMessage(buffer);
+        int relationId = relationMessage.relationId();
+        String schemaName = relationMessage.schemaName();
+        String tableName = relationMessage.tableName();
+        short columnCount = (short) relationMessage.columns().size();
 
-        LOGGER.trace("Event: {}, RelationId: {}, Replica Identity: {}, Columns: {}", MessageType.RELATION, relationId, replicaIdentityId, columnCount);
+        LOGGER.trace("Event: {}, RelationId: {}, Replica Identity: {}, Columns: {}", MessageType.RELATION, relationId, relationMessage.replicaIdentityId(), columnCount);
         LOGGER.trace("Schema: '{}', Table: '{}'", schemaName, tableName);
+
+        CachedPrimaryKey cachedPrimaryKey = decoderContext.getConfig().isPgOutputRelationMetadataCacheEnabled()
+                ? relationPrimaryKeyCache.get(relationId)
+                : null;
+        boolean useCachedPrimaryKey = cachedPrimaryKey != null
+                && cachedPrimaryKey.message().equals(relationMessage)
+                && relationMessage.replicaIdentityId() == 'd';
 
         // Perform several out-of-bands database metadata queries
         Map<String, Optional<String>> columnDefaults;
@@ -348,7 +369,7 @@ public class PgOutputMessageDecoder extends AbstractMessageDecoder {
         List<String> primaryKeyColumns;
 
         final DatabaseMetaData databaseMetadata = connection.connection().getMetaData();
-        final TableId tableId = new TableId(null, schemaName, tableName);
+        final TableId tableId = relationMessage.tableId();
 
         final List<io.debezium.relational.Column> readColumns = connection.getTableColumnsForDecoder(
                 tableId, decoderContext.getConfig().getColumnFilter());
@@ -362,21 +383,38 @@ public class PgOutputMessageDecoder extends AbstractMessageDecoder {
         columnComments = readColumns.stream()
                 .filter(column -> column.comment() != null)
                 .collect(toMap(io.debezium.relational.Column::name, io.debezium.relational.Column::comment));
-        primaryKeyColumns = connection.readPrimaryKeyNames(databaseMetadata, tableId);
+        boolean hasPrimaryKey = false;
+        if (useCachedPrimaryKey) {
+            primaryKeyColumns = new ArrayList<>(cachedPrimaryKey.primaryKeyColumns());
+        }
+        else {
+            primaryKeyColumns = connection.readPrimaryKeyNames(databaseMetadata, tableId);
+            hasPrimaryKey = primaryKeyColumns != null && !primaryKeyColumns.isEmpty();
+        }
         if (primaryKeyColumns == null || primaryKeyColumns.isEmpty()) {
             LOGGER.warn("Primary keys are not defined for table '{}', defaulting to unique indices", tableName);
             primaryKeyColumns = connection.readTableUniqueIndices(databaseMetadata, tableId);
         }
 
+        boolean cachePrimaryKey = false;
+        List<String> cachedPrimaryKeyCandidate = null;
+        if (decoderContext.getConfig().isPgOutputRelationMetadataCacheEnabled() && !useCachedPrimaryKey) {
+            if (hasPrimaryKey && relationMessage.replicaIdentityId() == 'd'
+                    && !primaryKeyColumns.contains(null)
+                    && new HashSet<>(primaryKeyColumns).equals(new HashSet<>(relationIdentityColumns(relationMessage)))) {
+                cachePrimaryKey = true;
+                cachedPrimaryKeyCandidate = List.copyOf(primaryKeyColumns);
+            }
+        }
+
         List<ColumnMetaData> columns = new ArrayList<>();
         Set<String> columnNames = new HashSet<>();
         Set<String> seenLowercaseColumnNames = new HashSet<>();
-        for (short i = 0; i < columnCount; ++i) {
-            byte flags = buffer.get();
+        for (RelationColumn relationColumn : relationMessage.columns()) {
+            String columnName = relationColumn.name();
             // pgoutput sends column names unquoted
-            String columnName = readString(buffer);
-            int columnType = buffer.getInt();
-            int attypmod = buffer.getInt();
+            int columnType = relationColumn.typeOid();
+            int attypmod = relationColumn.typeModifier();
 
             if (!seenLowercaseColumnNames.add(columnName.toLowerCase())) {
                 throw new DebeziumException(
@@ -424,8 +462,42 @@ public class PgOutputMessageDecoder extends AbstractMessageDecoder {
         // to reflect the actual primary key state at time `t0`.
         primaryKeyColumns.retainAll(columnNames);
 
+        if (decoderContext.getConfig().isPgOutputRelationMetadataCacheEnabled() && !useCachedPrimaryKey) {
+            if (cachePrimaryKey) {
+                relationPrimaryKeyCache.put(relationId, new CachedPrimaryKey(relationMessage, cachedPrimaryKeyCandidate));
+            }
+            else {
+                relationPrimaryKeyCache.remove(relationId);
+            }
+        }
+
         Table table = resolveRelationFromMetadata(new PgOutputRelationMetaData(relationId, schemaName, tableName, tableComment, columns, primaryKeyColumns));
         decoderContext.getSchema().applySchemaChangesForTable(relationId, table);
+    }
+
+    private static List<String> relationIdentityColumns(RelationMessage relationMessage) {
+        return relationMessage.columns().stream()
+                .filter(column -> (column.flags() & 1) != 0)
+                .map(RelationColumn::name)
+                .toList();
+    }
+
+    private static RelationMessage readRelationMessage(ByteBuffer buffer) {
+        int relationId = buffer.getInt();
+        String schemaName = readString(buffer);
+        String tableName = readString(buffer);
+        int replicaIdentityId = buffer.get();
+        short columnCount = buffer.getShort();
+
+        List<RelationColumn> columns = new ArrayList<>(columnCount);
+        for (short i = 0; i < columnCount; ++i) {
+            byte flags = buffer.get();
+            String columnName = readString(buffer);
+            int columnType = buffer.getInt();
+            int attypmod = buffer.getInt();
+            columns.add(new RelationColumn(flags, columnName, columnType, attypmod));
+        }
+        return new RelationMessage(relationId, schemaName, tableName, replicaIdentityId, List.copyOf(columns));
     }
 
     private boolean isColumnInPrimaryKey(String schemaName, String tableName, String columnName, List<String> primaryKeyColumns) {
