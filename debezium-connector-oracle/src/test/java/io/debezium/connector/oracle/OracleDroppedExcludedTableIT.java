@@ -24,9 +24,11 @@ import org.junit.jupiter.params.provider.EnumSource;
 import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.junit.SkipWhenAdapterNameIsNot;
 import io.debezium.connector.oracle.junit.SkipWhenLogMiningStrategyIs;
+import io.debezium.connector.oracle.logminer.AbstractLogMinerStreamingChangeEventSource;
 import io.debezium.connector.oracle.util.TestHelper;
 import io.debezium.doc.FixFor;
 import io.debezium.embedded.async.AbstractAsyncEngineConnectorTest;
+import io.debezium.junit.logging.LogInterceptor;
 
 /**
  * Tests that changes of a table that is not captured, which was dropped before the connector mined its redo
@@ -56,6 +58,22 @@ public class OracleDroppedExcludedTableIT extends AbstractAsyncEngineConnectorTe
         /** An include list that names the captured table only. */
         EXPLICIT_INCLUDE_LIST
     }
+
+    /** How the rows of the dropped table are stored, which decides what object id LogMiner reports for them */
+    enum Shape {
+        HEAP(""),
+        RANGE(" PARTITION BY RANGE (id) (PARTITION p1 VALUES LESS THAN (100), PARTITION p2 VALUES LESS THAN (MAXVALUE))"),
+        IOT_OVERFLOW(" ORGANIZATION INDEX INCLUDING id OVERFLOW");
+
+        private final String clause;
+
+        Shape(String clause) {
+            this.clause = clause;
+        }
+    }
+
+    private static final String STOP_MESSAGE = "Oracle LogMiner is unable to re-construct the SQL for '";
+    private static final String LOOKUP_FAILED_MESSAGE = "Cannot find the original table of";
 
     private static OracleConnection connection;
 
@@ -105,28 +123,36 @@ public class OracleDroppedExcludedTableIT extends AbstractAsyncEngineConnectorTe
     @EnumSource(Filter.class)
     @FixFor("debezium/dbz#3364")
     public void shouldSkipTableInRecycleBin(Filter filter) throws Exception {
-        verify(filter, false, false);
+        verify(filter, Shape.HEAP, false, false);
     }
 
     @ParameterizedTest
     @EnumSource(Filter.class)
     @FixFor("debezium/dbz#3364")
     public void shouldSkipTableInRecycleBinWithLob(Filter filter) throws Exception {
-        verify(filter, false, true);
+        verify(filter, Shape.HEAP, false, true);
     }
 
     @ParameterizedTest
     @EnumSource(Filter.class)
     @FixFor("debezium/dbz#3364")
     public void shouldSkipTableDroppedWithPurge(Filter filter) throws Exception {
-        verify(filter, true, false);
+        verify(filter, Shape.HEAP, true, false);
     }
 
     @ParameterizedTest
     @EnumSource(Filter.class)
     @FixFor("debezium/dbz#3364")
     public void shouldSkipTableDroppedWithPurgeWithLob(Filter filter) throws Exception {
-        verify(filter, true, true);
+        verify(filter, Shape.HEAP, true, true);
+    }
+
+    /** The filters do not depend on how the table is stored, so one filter that accepts the recycle bin name is enough. */
+    @ParameterizedTest
+    @EnumSource(value = Shape.class, names = { "RANGE", "IOT_OVERFLOW" })
+    @FixFor("debezium/dbz#3364")
+    public void shouldSkipPartitionedOrIndexOrganizedTableInRecycleBin(Shape shape) throws Exception {
+        verify(Filter.EXCLUDE_LIST, shape, false, false);
     }
 
     private boolean isRunning() {
@@ -139,7 +165,7 @@ public class OracleDroppedExcludedTableIT extends AbstractAsyncEngineConnectorTe
         }
     }
 
-    private void verify(Filter filter, boolean purge, boolean blob) throws Exception {
+    private void verify(Filter filter, Shape shape, boolean purge, boolean blob) throws Exception {
         Configuration.Builder builder = TestHelper.defaultConfig();
         switch (filter) {
             case EXCLUDE_LIST -> builder = builder.with(OracleConnectorConfig.TABLE_EXCLUDE_LIST, "DEBEZIUM\\.DBZ_TMP_.*");
@@ -170,7 +196,7 @@ public class OracleDroppedExcludedTableIT extends AbstractAsyncEngineConnectorTe
 
         // While the connector is down, the table that is not captured is changed, committed and dropped
         final String lob = blob ? ", content blob" : "";
-        connection.execute("CREATE TABLE dbz_tmp_drop1 (id numeric(9,0) primary key, data varchar2(50)" + lob + ")");
+        connection.execute("CREATE TABLE dbz_tmp_drop1 (id numeric(9,0) primary key, data varchar2(50)" + lob + ")" + shape.clause);
         TestHelper.streamTable(connection, "dbz_tmp_drop1");
         if (blob) {
             connection.execute("INSERT INTO dbz_tmp_drop1 (id, data, content) VALUES (1, 'x', EMPTY_BLOB())");
@@ -187,6 +213,7 @@ public class OracleDroppedExcludedTableIT extends AbstractAsyncEngineConnectorTe
         connection.execute("INSERT INTO dbz_keep VALUES (3, 'after-drop')");
         connection.execute("COMMIT");
 
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
         start(OracleConnector.class, config);
         assertConnectorIsRunning();
 
@@ -198,6 +225,7 @@ public class OracleDroppedExcludedTableIT extends AbstractAsyncEngineConnectorTe
                 Thread.sleep(500);
             }
             assertThat(isRunning()).isFalse();
+            assertThat(logInterceptor.containsErrorMessage(STOP_MESSAGE)).isTrue();
             return;
         }
 
@@ -215,5 +243,9 @@ public class OracleDroppedExcludedTableIT extends AbstractAsyncEngineConnectorTe
         assertThat(((Struct) keep.get(0).value()).getStruct("after").get("ID")).isEqualTo(2);
         assertThat(all.stream().filter(r -> r.topic().endsWith("DBZ_TMP_DROP1"))).isEmpty();
         assertConnectorIsRunning();
+        assertThat(logInterceptor.containsWarnMessage(LOOKUP_FAILED_MESSAGE)).isFalse();
+        // The include list that names the captured table does not accept the recycle bin name, so nothing is looked up
+        assertThat(logInterceptor.getLogEntriesThatContainsMessage("Skipping changes of table"))
+                .hasSize(purge || filter == Filter.EXPLICIT_INCLUDE_LIST ? 0 : 1);
     }
 }

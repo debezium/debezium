@@ -55,6 +55,9 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
     private static final String RANGE_HASH_SUBPARTITIONS = " PARTITION BY RANGE (id) SUBPARTITION BY HASH (id) SUBPARTITIONS 2 "
             + "(PARTITION p1 VALUES LESS THAN (100), PARTITION p2 VALUES LESS THAN (MAXVALUE))";
 
+    private static final String STOP_MESSAGE = "Oracle LogMiner is unable to re-construct the SQL for '";
+    private static final String LOOKUP_FAILED_MESSAGE = "Cannot find the original table of";
+
     private static OracleConnection connection;
 
     @BeforeAll
@@ -205,8 +208,12 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
                 Thread.sleep(500);
             }
             assertThat(isRunning()).isFalse();
+            // it stopped because of the dictionary mismatch
+            assertThat(logInterceptor.containsErrorMessage(STOP_MESSAGE)).isTrue();
             assertThat(logInterceptor.containsWarnMessage("Skipping changes of table")).isFalse();
         }
+        // a failed lookup in the recycle bin would stop the connector too
+        assertThat(logInterceptor.containsWarnMessage(LOOKUP_FAILED_MESSAGE)).isFalse();
     }
 
     private List<SourceRecord> waitForKeepRecords(int count) throws Exception {
@@ -320,8 +327,10 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
 
         // Whatever the connector does, it must not skip a captured table and say that the table is not captured
         assertThat(skipWarning).as("warning that the captured table is skipped").isFalse();
+        assertThat(logInterceptor.containsWarnMessage(LOOKUP_FAILED_MESSAGE)).as("failed lookup in the recycle bin").isFalse();
         if (expectConnectorToStop(filter, purge)) {
             assertThat(running).as("connector is running").isFalse();
+            assertThat(logInterceptor.containsErrorMessage(STOP_MESSAGE)).as("stopped because of the dictionary mismatch").isTrue();
         }
         else {
             // The changes are lost without a failure: they are not mined at all, or filtered out as the name of an
