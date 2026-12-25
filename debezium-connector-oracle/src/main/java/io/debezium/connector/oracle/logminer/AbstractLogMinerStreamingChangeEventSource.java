@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -413,7 +414,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         return OracleConnectorConfig.LogMiningStrategy.CATALOG_IN_REDO.equals(connectorConfig.getLogMiningStrategy());
     }
 
-    private static final int MAX_RECYCLE_BIN_CACHE_SIZE = 1000;
+    private static final int DROPPED_TABLE_CACHE_SIZE = 10_000;
 
     /**
      * What the recycle bin knows about a dropped table.
@@ -425,31 +426,16 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     public record RecycleBinTable(TableId originalTableId, Long objectId) {
     }
 
-    /** Tables of recycle bin names that were already resolved, the oldest entry is evicted first */
-    private final Map<String, RecycleBinTable> recycleBinTables = new LinkedHashMap<>() {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, RecycleBinTable> eldest) {
-            return size() > MAX_RECYCLE_BIN_CACHE_SIZE;
-        }
-    };
+    /** Tables of recycle bin names that were already resolved */
+    private final LRUCacheMap<String, RecycleBinTable> recycleBinTables = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
 
     /** Recycle bin names whose skipped changes were already warned about */
-    private final Map<String, Boolean> warnedRecycleBinNames = new LinkedHashMap<>() {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
-            return size() > MAX_RECYCLE_BIN_CACHE_SIZE;
-        }
-    };
+    private final LRUCacheMap<String, Boolean> warnedRecycleBinNames = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
 
     private static final long RECYCLE_BIN_RETRY_MS = 60_000L;
 
     /** Recycle bin names for which the lookup found nothing or failed, with the time when it is repeated */
-    private final Map<String, Long> recycleBinRetryTimes = new LinkedHashMap<>() {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
-            return size() > MAX_RECYCLE_BIN_CACHE_SIZE;
-        }
-    };
+    private final LRUCacheMap<String, Long> recycleBinRetryTimes = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
 
     protected boolean isDictionaryMismatchPossible() {
         return connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible();
@@ -1665,7 +1651,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      */
     private void logSkippedRecycleBinTable(LogMinerEventRow event, RecycleBinTable recycleBinTable) {
         final String name = event.getTableId().table();
-        if (warnedRecycleBinNames.putIfAbsent(name, Boolean.TRUE) == null) {
+        if (warnedRecycleBinNames.get(name) == null) {
+            warnedRecycleBinNames.put(name, Boolean.TRUE);
             LOGGER.warn("Skipping changes of table '{}', which is in the recycle bin as '{}' and does not match filters.",
                     recycleBinTable.originalTableId(), name);
         }
@@ -1690,11 +1677,18 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             return false;
         }
         final Table table = getSchema().tableFor(tableId);
-        if (table == null) {
-            return false;
-        }
+        return table != null && Objects.equals(getRecordedObjectId(table), objectId);
+    }
+
+    /**
+     * Get the object id that is recorded with a table.
+     *
+     * @param table the table, should not be {@code null}
+     * @return the object id, or {@code null} if it is not known
+     */
+    private static Long getRecordedObjectId(Table table) {
         final Attribute attribute = table.attributeWithName(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID);
-        return attribute != null && attribute.asLong() == objectId;
+        return attribute == null || attribute.value() == null ? null : attribute.asLong();
     }
 
     /**
@@ -1731,7 +1725,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         catch (SQLException e) {
             // the warning is logged once for the name until the lookup is repeated
             recycleBinRetryTimes.put(name, now + RECYCLE_BIN_RETRY_MS);
-            LOGGER.warn("Cannot find the original table of '{}' in the recycle bin, the changes are not skipped.", recycleBinTableId, e);
+            LOGGER.warn("Cannot find the original table of '{}' in the recycle bin, the lookup is repeated after {} seconds.",
+                    recycleBinTableId, RECYCLE_BIN_RETRY_MS / 1000, e);
             closeLobReselectConnection();
             return null;
         }
