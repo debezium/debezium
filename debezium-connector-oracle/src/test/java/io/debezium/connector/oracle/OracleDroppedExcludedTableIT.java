@@ -8,12 +8,14 @@ package io.debezium.connector.oracle;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -220,10 +222,10 @@ public class OracleDroppedExcludedTableIT extends AbstractAsyncEngineConnectorTe
         if (purge && (filter == Filter.EXCLUDE_LIST || filter == Filter.EXCLUDE_LIST_REGEX_QUERY_FILTER)) {
             // A table dropped with PURGE is reported as UNKNOWN.OBJ# <id>, which says nothing about the table.
             // With these filters the name is accepted, and the connector stops, as it did before.
-            final long stopDeadline = System.currentTimeMillis() + 90_000;
-            while (System.currentTimeMillis() < stopDeadline && isRunning()) {
-                Thread.sleep(500);
-            }
+            Awaitility.await()
+                    .atMost(Duration.ofSeconds(90))
+                    .pollInSameThread()
+                    .until(() -> !isRunning());
             assertThat(isRunning()).isFalse();
             assertThat(logInterceptor.containsErrorMessage(STOP_MESSAGE)).isTrue();
             return;
@@ -232,12 +234,13 @@ public class OracleDroppedExcludedTableIT extends AbstractAsyncEngineConnectorTe
         // Wait for the two changes of the captured table, which are the last ones in the redo log. Other records
         // (for example schema changes) are not counted, they are not what this test is about.
         final List<SourceRecord> all = new ArrayList<>();
-        final long deadline = System.currentTimeMillis() + 90_000;
-        while (System.currentTimeMillis() < deadline
-                && all.stream().filter(r -> r.topic().endsWith("DBZ_KEEP")).count() < 2) {
-            consumeAvailableRecords(all::add);
-            Thread.sleep(500);
-        }
+        Awaitility.await()
+                .atMost(Duration.ofSeconds(90))
+                .pollInSameThread()
+                .until(() -> {
+                    consumeAvailableRecords(all::add);
+                    return all.stream().filter(r -> r.topic().endsWith("DBZ_KEEP")).count() >= 2 || !isRunning();
+                });
         final List<SourceRecord> keep = all.stream().filter(r -> r.topic().endsWith("DBZ_KEEP")).toList();
         assertThat(keep).hasSize(2);
         assertThat(((Struct) keep.get(0).value()).getStruct("after").get("ID")).isEqualTo(2);
