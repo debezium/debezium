@@ -159,6 +159,7 @@ final class UnsupportedUndoRows {
         if (tooManyRows) {
             return;
         }
+
         final String rowId = event.getRowId();
         if (definition == null || rowId == null || rowId.length() != 18 || rowId.endsWith(RowIdCodec.EMPTY_ROW_ID_SUFFIX)) {
             // A change of an unknown row can be the one that a later row undoes
@@ -169,6 +170,7 @@ final class UnsupportedUndoRows {
         }
         else {
             final RowIdCodec.Packed key = RowIdCodec.encode(rowId);
+
             Row row = rows.get(key);
             if (row == null) {
                 if (rows.size() >= MAX_ROWS) {
@@ -179,9 +181,11 @@ final class UnsupportedUndoRows {
                             + "may be emitted. Manual investigation is required.", event.getTransactionId(), MAX_ROWS);
                     return;
                 }
+
                 row = new Row();
                 rows.put(key, row);
             }
+
             row.table = definition.tableId();
             if (event.isRollbackFlag()) {
                 row.undoRows++;
@@ -224,15 +228,18 @@ final class UnsupportedUndoRows {
             row.bufferedChanges = 0;
             row.emitted = false;
         }
+
         final Set<TableId> tablesWithoutRowIds = new HashSet<>();
         for (int id = 0; id < tx.count(); id++) {
             if (tx.isRollback(id) || PartialRollbackFilter.isInternal(tx.eventType(id))) {
                 continue;
             }
+
             if (tx.hasEmptyRowLocation(id)) {
                 tablesWithoutRowIds.add(tx.tableId(id));
                 continue;
             }
+
             final Row row = rows.get(tx.rowId(id));
             if (row != null) {
                 // A change that an ordinary undo has already left out counts as well
@@ -250,6 +257,7 @@ final class UnsupportedUndoRows {
             if (row.undoRows == 0 || !row.emitted) {
                 continue;
             }
+
             if (!incomplete && row.undoRows == 1 && row.changes == 0 && row.bufferedChanges == 1 && row.change < row.undoPosition
                     && tx.eventType(row.change) == EventType.UPDATE && row.table.equals(tx.tableId(row.change))
                     && !tablesWithoutRowIds.contains(row.table) && !unresolvableTables.contains(row.table)) {
@@ -263,6 +271,7 @@ final class UnsupportedUndoRows {
             LOGGER.warn("Transaction '{}' undoes changes of {} row(s) that cannot be told apart from its other changes, so all of them are "
                     + "emitted, for example of {}. Manual investigation is required.", transactionId, unresolved, example);
         }
+
         return new Filter(accepted, undone);
     }
 
