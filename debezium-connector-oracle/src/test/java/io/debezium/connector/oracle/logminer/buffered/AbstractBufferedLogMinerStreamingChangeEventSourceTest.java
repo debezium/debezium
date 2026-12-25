@@ -2033,6 +2033,75 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
 
     @Test
     @FixFor("debezium/dbz#3364")
+    void shouldAskTheRecycleBinOncePerNameWhenThereAreManyNames() throws Exception {
+        final int names = 5_000;
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            final AtomicReference<TableId> tableId = new AtomicReference<>();
+            final LogMinerEventRow row = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L);
+            Mockito.when(row.getTableId()).thenAnswer(invocation -> tableId.get());
+            for (int round = 0; round < 2; round++) {
+                for (int i = 0; i < names; i++) {
+                    tableId.set(addRecycleBinTable(source, i));
+                    source.processEvent(row);
+                }
+            }
+
+            assertThat(source.recycleBinQueries).isEqualTo(names);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Skipping changes of table")).hasSize(names);
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldNotEvictRecycleBinNameThatIsStillUsed() throws Exception {
+        // one more than the number of names that are kept, not counting the used one
+        final int names = 10_001;
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            final AtomicReference<TableId> tableId = new AtomicReference<>();
+            final LogMinerEventRow row = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L);
+            Mockito.when(row.getTableId()).thenAnswer(invocation -> tableId.get());
+            for (int i = 1; i <= names; i++) {
+                tableId.set(addRecycleBinTable(source, i));
+                source.processEvent(row);
+                if (i % 1_000 == 0) {
+                    tableId.set(addRecycleBinTable(source, 0));
+                    source.processEvent(row);
+                }
+            }
+            tableId.set(addRecycleBinTable(source, 0));
+            source.processEvent(row);
+
+            assertThat(source.recycleBinQueries).isEqualTo(names + 1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldNotFailWhenTheObjectIdOfCapturedTableHasNoValue() throws Exception {
+        refreshTableWithObjectId("DBZ_KEEP", 250290L);
+        final TableId tableId = TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KEEP");
+        schema.getTables().overwriteTable(schema.tableFor(tableId).edit().removeAttribute(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID)
+                .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).create()).create());
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // the table is not known by the object id, so the original name decides
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+        }
+    }
+
+    private TableId addRecycleBinTable(BufferedStreamingChangeEventSource source, int number) {
+        final String name = String.format("BIN$%022d==$0", number);
+        source.recycleBin.put(name, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_" + number));
+        return new TableId(CATALOG_NAME, "DEBEZIUM", name);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
     void shouldNotSkipChangeOfCapturedTableThatWasRenamedToExcludedNameAndDropped() throws Exception {
         refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
         final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
