@@ -29,6 +29,19 @@ public interface OracleColumn extends Column {
      */
     int octetLength();
 
+    /**
+     * Get the column's position in the row data, which Oracle reports as {@code SEGMENT_COLUMN_ID} and which
+     * LogMiner uses for the {@code COL n} name of a column when its data dictionary cannot describe a row.
+     * <p>
+     * The position differs from {@link #position()} when the table has hidden columns, such as the one Oracle
+     * adds for a column added with a default value or a column set unused, and after a column is made
+     * invisible and then visible again. A virtual column has no position in the row data and reports {@code 0}.
+     *
+     * @return the position, {@code 0} for a virtual column, or {@link Column#UNSET_INT_VALUE} when it is not
+     *         known, for example for a column restored from schema history written by an older connector version
+     */
+    int segmentColumnId();
+
     @Override
     OracleColumnEditor edit();
 }

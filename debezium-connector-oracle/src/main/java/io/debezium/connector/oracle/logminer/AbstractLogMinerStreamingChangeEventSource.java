@@ -9,6 +9,7 @@ import java.math.BigInteger;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.sql.Types;
 import java.text.DecimalFormat;
 import java.time.Duration;
@@ -64,6 +65,7 @@ import io.debezium.connector.oracle.logminer.logwriter.CommitLogWriterFlushStrat
 import io.debezium.connector.oracle.logminer.logwriter.LogWriterFlushStrategy;
 import io.debezium.connector.oracle.logminer.logwriter.RacCommitLogWriterFlushStrategy;
 import io.debezium.connector.oracle.logminer.logwriter.ReadOnlyLogWriterFlushStrategy;
+import io.debezium.connector.oracle.logminer.parser.ColumnDictionaryChangeParser;
 import io.debezium.connector.oracle.logminer.parser.DmlParserException;
 import io.debezium.connector.oracle.logminer.parser.ExtendedStringParser;
 import io.debezium.connector.oracle.logminer.parser.ExtendedStringWriteParser;
@@ -110,6 +112,9 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
     private static final int MINING_START_RETRIES = 5;
     private static final int MINING_PASS_ATTEMPTS = 5;
+    private static final int TABLE_DEFINITION_READ_ATTEMPTS = 3;
+    private static final String COLUMN_DICTIONARY_SCHEMA = "SYS";
+    private static final String COLUMN_DICTIONARY_TABLE = "COL$";
 
     // The errors raised when a mined log changes after the logs were collected, which a new mining session resolves
     private static final Set<Integer> MINING_PASS_LOG_ERRORS = Set.of(
@@ -135,6 +140,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     private final LogMinerSessionContext sessionContext;
     private final LogMinerDmlParser dmlParser;
     private final LogMinerColumnResolverDmlParser reconstructColumnDmlParser;
+    private final ColumnDictionaryChangeParser columnDictionaryChangeParser;
     private final SelectLobParser selectLobParser;
     private final ExtendedStringParser extendedStringParser;
     private final XmlBeginParser xmlBeginParser;
@@ -181,6 +187,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                 connectorConfig.getLogMiningPathToDictionary());
         this.dmlParser = new LogMinerDmlParser(connectorConfig);
         this.reconstructColumnDmlParser = new LogMinerColumnResolverDmlParser(connectorConfig);
+        this.columnDictionaryChangeParser = new ColumnDictionaryChangeParser(connectorConfig);
         this.selectLobParser = new SelectLobParser();
         this.extendedStringParser = new ExtendedStringParser();
         this.xmlBeginParser = new XmlBeginParser();
@@ -1448,6 +1455,18 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * @throws InterruptedException if the thread is interrupted
      */
     protected void dispatchSchemaChangeEventInternal(LogMinerEventRow event) throws InterruptedException {
+        dispatchSchemaChangeEventInternal(event, null);
+    }
+
+    /**
+     * Dispatches a schema change event along with the changes to {@code SYS.COL$} of its transaction, see
+     * {@link ColumnDictionaryChanges}.
+     *
+     * @param event the schema change, should not be {@code null}
+     * @param columnDictionaryChanges the changes to {@code SYS.COL$} of the transaction, may be {@code null}
+     * @throws InterruptedException if the thread is interrupted
+     */
+    protected void dispatchSchemaChangeEventInternal(LogMinerEventRow event, ColumnDictionaryChanges columnDictionaryChanges) throws InterruptedException {
         final TableId tableId = event.getTableId();
 
         getOffsetContext().setEventScn(event.getScn()); // todo: check if this breaks unbuffered
@@ -1456,7 +1475,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         getOffsetContext().setRowId("");
         getOffsetContext().setTransactionSequence(event.getTransactionSequence());
 
-        dispatchSchemaChangeEvent(tableId, event.getObjectId(), event.getRedoSql(), event.getChangeTime(), () -> handleTruncateEvent(event));
+        dispatchSchemaChangeEvent(tableId, event.getObjectId(), event.getRedoSql(), event.getChangeTime(), () -> handleTruncateEvent(event),
+                columnDictionaryChanges);
     }
 
     /**
@@ -1472,6 +1492,29 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     protected void dispatchSchemaChangeEvent(TableId tableId, long objectId, String ddl, Instant changeTime,
                                              TruncateReceiver truncateReceiver)
             throws InterruptedException {
+        dispatchSchemaChangeEvent(tableId, objectId, ddl, changeTime, truncateReceiver, (ColumnDictionaryChanges) null);
+    }
+
+    /**
+     * Dispatches a schema change event with the current offsets, along with the changes to {@code SYS.COL$} of its
+     * transaction, which keep the row data positions of the table's columns, see {@link ColumnDictionaryChanges}.
+     *
+     * @param tableId the changed table, should not be {@code null}
+     * @param objectId the object identifier of the changed table
+     * @param ddl the DDL statement, should not be {@code null}
+     * @param changeTime the time of the change, should not be {@code null}
+     * @param truncateReceiver called when the DDL statement truncates the table, should not be {@code null}
+     * @param columnDictionaryChanges the changes to {@code SYS.COL$} of the transaction, may be {@code null}
+     * @throws InterruptedException if the thread is interrupted
+     */
+    protected void dispatchSchemaChangeEvent(TableId tableId, long objectId, String ddl, Instant changeTime,
+                                             TruncateReceiver truncateReceiver, ColumnDictionaryChanges columnDictionaryChanges)
+            throws InterruptedException {
+        final Table before = getSchema().tableFor(tableId);
+        final Map<String, Integer> segmentColumnIds = columnDictionaryChanges != null
+                ? columnDictionaryChanges.applyTo(objectId, before)
+                : null;
+
         getEventDispatcher().dispatchSchemaChangeEvent(
                 getPartition(),
                 getOffsetContext(),
@@ -1490,7 +1533,14 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                         getSchema(),
                         changeTime,
                         getMetrics(),
-                        truncateReceiver));
+                        truncateReceiver,
+                        segmentColumnIds));
+
+        if (segmentColumnIds != null && before == getSchema().tableFor(tableId)) {
+            // The DDL did not change the table, which is then the same instance, for example because it could not be
+            // parsed and is skipped
+            columnDictionaryChanges.markNotApplied(objectId);
+        }
 
         if (isDictionaryMismatchPossible()) {
             // Remove table from the column-based parser cache
@@ -1499,6 +1549,58 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         }
 
         getBatchMetrics().schemaChangeObserved();
+    }
+
+    /**
+     * Returns whether a row is a change to {@code SYS.COL$}, see {@link ColumnDictionaryChanges}.
+     *
+     * @param tableId the table of the row, may be {@code null}
+     * @return true if the row changes {@code SYS.COL$}, false otherwise
+     */
+    protected static boolean isColumnDictionaryChange(TableId tableId) {
+        return tableId != null && COLUMN_DICTIONARY_SCHEMA.equals(tableId.schema()) && COLUMN_DICTIONARY_TABLE.equals(tableId.table());
+    }
+
+    /**
+     * Adds a change to {@code SYS.COL$} to the changes of its transaction. A change that cannot be parsed is
+     * handled like a DDL statement that cannot be parsed: it fails the connector, unless unparseable DDL statements
+     * are skipped, in which case the changes of the transaction are {@link ColumnDictionaryChanges#markIncomplete()
+     * incomplete}.
+     *
+     * @param changes the changes of the transaction, should not be {@code null}
+     * @param redoSql the redo SQL of the change, should not be {@code null}
+     */
+    protected void addColumnDictionaryChange(ColumnDictionaryChanges changes, String redoSql) {
+        try {
+            changes.add(columnDictionaryChangeParser.parse(redoSql));
+        }
+        catch (DmlParserException e) {
+            if (!getSchema().skipUnparseableDdlStatements()) {
+                throw new DebeziumException("Failed to parse a change to SYS.COL$, which the connector reads to keep the column positions "
+                        + "of tables current. To continue, skip unparseable DDL statements and take a recovery snapshot afterwards: "
+                        + Loggings.maybeRedactSensitiveData(redoSql), e);
+            }
+            LOGGER.warn("Ignoring unparsable change to SYS.COL$, the column positions of the tables its transaction changes are cleared "
+                    + "where they cannot be told from the DDL, take a recovery snapshot to restore them: {}",
+                    Loggings.maybeRedactSensitiveData(redoSql), e);
+            getMetrics().incrementWarningCount();
+            changes.markIncomplete();
+        }
+    }
+
+    /**
+     * Clears the row data positions of the tables that changes to {@code SYS.COL$} renumbered without a schema change
+     * of the table being applied with them, such as a DDL made by an excluded user or one that could not be parsed.
+     *
+     * @param changes the changes of the committed transaction, should not be {@code null}
+     */
+    protected void clearSegmentColumnIdsChangedWithoutSchemaChange(ColumnDictionaryChanges changes) {
+        for (Long objectId : changes.getObjectIdsChangedWithoutSchemaChange()) {
+            final TableId tableId = getSchema().getTableIdByObjectId(objectId, null);
+            if (tableId != null) {
+                getSchema().clearSegmentColumnIds(getPartition(), getOffsetContext(), tableId);
+            }
+        }
     }
 
     /**
@@ -1553,6 +1655,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      */
     protected boolean isNonSchemaChangeEventSkipped(LogMinerEventRow event) {
         final TableId tableId = event.getTableId();
+        if (isColumnDictionaryChange(tableId)) {
+            // Kept with the schema changes of its transaction, see ColumnDictionaryChanges
+            return false;
+        }
         if (tableId != null && !EventType.DDL.equals(event.getEventType()) && !tableFilter.isIncluded(tableId)) {
             if (isNonIncludedTableSkipped(event)) {
                 LOGGER.debug("Skipping change associated with table '{}' which does not match filters.", tableId);
@@ -1983,7 +2089,9 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             }
 
             getBatchMetrics().tableMetadataQueryObserved();
-            final String tableDdl = connection.getTableMetadataDdl(tableId);
+            final TableDefinition definition = readTableDefinition(connection, tableId);
+            final String tableDdl = definition.ddl();
+            final Map<String, Integer> segmentColumnIds = definition.segmentColumnIds();
 
             final Long objectId = connection.getTableObjectId(tableId);
             final Long dataObjectId = connection.getTableDataObjectId(tableId);
@@ -2005,7 +2113,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                             getSchema(),
                             Instant.now(),
                             getMetrics(),
-                            null));
+                            null,
+                            segmentColumnIds));
 
             return getSchema().tableFor(tableId);
         }
@@ -2014,6 +2123,43 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             getMetrics().incrementWarningCount();
             return null;
         }
+    }
+
+    /**
+     * The DDL of a table and the row data positions of its columns, read together.
+     *
+     * @param ddl the DDL, never {@code null}
+     * @param segmentColumnIds the positions by column name, {@code null} if they could not be read along with the DDL
+     */
+    private record TableDefinition(String ddl, Map<String, Integer> segmentColumnIds) {
+    }
+
+    /**
+     * Reads the DDL of a table and the row data positions of its columns, see
+     * {@link io.debezium.connector.oracle.relational.OracleColumn#segmentColumnId()}. Both are read at the current
+     * time and are only used together when the table's last DDL time is the same before and after, which shows that
+     * no DDL changed the table in between; otherwise they are read again. The time has a granularity of a second, so
+     * it cannot tell apart two DDL changes made within the same second as the reads.
+     *
+     * @param connection the connection to read with, should not be {@code null}
+     * @param tableId the table, should not be {@code null}
+     * @return the DDL, with the positions when they could be read along with it
+     * @throws SQLException if a database exception occurred
+     * @throws NonRelationalTableException if the table is not a relational table
+     */
+    private TableDefinition readTableDefinition(OracleConnection connection, TableId tableId) throws SQLException, NonRelationalTableException {
+        String ddl = null;
+        for (int attempt = 1; attempt <= TABLE_DEFINITION_READ_ATTEMPTS; attempt++) {
+            final Timestamp before = connection.getTableLastDdlTime(tableId);
+            ddl = connection.getTableMetadataDdl(tableId);
+            final Map<String, Integer> segmentColumnIds = connection.getSegmentColumnIds(tableId);
+            if (before != null && before.equals(connection.getTableLastDdlTime(tableId)) && !segmentColumnIds.isEmpty()) {
+                return new TableDefinition(ddl, segmentColumnIds);
+            }
+        }
+        LOGGER.warn("The column positions of table '{}' could not be read along with its DDL, so LogMiner rows that it cannot "
+                + "describe are mapped to the table's columns by their order.", tableId);
+        return new TableDefinition(ddl, null);
     }
 
     /**

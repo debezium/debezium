@@ -36,6 +36,14 @@ public abstract class AbstractLogMinerQueryBuilder implements LogMinerQueryBuild
     private static final String UNKNOWN_SCHEMA_NAME = "UNKNOWN";
     private static final String UNKNOWN_TABLE_NAME_PREFIX = "OBJ#";
 
+    /**
+     * The changes to {@code SYS.COL$}, which track the row data positions of the columns of a table through its schema
+     * changes, see {@link io.debezium.connector.oracle.relational.OracleColumn#segmentColumnId()}. They are mined
+     * whatever the schema, table, user and client filters are, because the table, the user making the change and
+     * the schema of {@code SYS.COL$} do not tell whether the change is for a captured table.
+     */
+    protected static final String COLUMN_DICTIONARY_PREDICATE = "(SEG_OWNER = 'SYS' AND TABLE_NAME = 'COL$' AND OPERATION_CODE IN (1,2,3))";
+
     public static final Integer IN_CLAUSE_MAX_ELEMENTS = 1000;
 
     protected final OracleConnectorConfig connectorConfig;

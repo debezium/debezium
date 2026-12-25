@@ -42,7 +42,7 @@ public class BufferedLogMinerQueryBuilder extends AbstractLogMinerQueryBuilder {
             query.append(" AND ").append(multiTenantPredicate);
         }
 
-        query.append(" AND ");
+        query.append(" AND ((");
         if (!connectorConfig.storeOnlyCapturedTables()) {
             query.append("((");
         }
@@ -78,6 +78,8 @@ public class BufferedLogMinerQueryBuilder extends AbstractLogMinerQueryBuilder {
         if (!connectorConfig.storeOnlyCapturedTables()) {
             query.append(")").append(getDdlPredicate()).append(")");
         }
+
+        query.append(") OR ").append(COLUMN_DICTIONARY_PREDICATE).append(")");
 
         return query.toString();
     }
