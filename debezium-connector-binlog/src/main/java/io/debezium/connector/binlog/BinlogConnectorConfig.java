@@ -9,6 +9,7 @@ import java.sql.Types;
 import java.time.Duration;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.source.SourceConnector;
@@ -24,6 +25,7 @@ import io.debezium.config.Field.ValidationOutput;
 import io.debezium.connector.binlog.gtid.GtidSet;
 import io.debezium.connector.binlog.gtid.GtidSetFactory;
 import io.debezium.connector.binlog.history.BinlogMetadataSchemaHistory;
+import io.debezium.connector.binlog.jdbc.LowerCaseTableNames;
 import io.debezium.jdbc.JdbcValueConverters.BigIntUnsignedMode;
 import io.debezium.jdbc.TemporalPrecisionMode;
 import io.debezium.relational.ColumnFilterMode;
@@ -34,6 +36,7 @@ import io.debezium.relational.Tables;
 import io.debezium.relational.history.SchemaHistory;
 import io.debezium.relational.history.SchemaHistoryListener;
 import io.debezium.schema.DefaultTopicNamingStrategy;
+import io.debezium.spi.schema.DataCollectionId;
 import io.debezium.util.Collect;
 import io.debezium.util.Strings;
 
@@ -759,6 +762,7 @@ public abstract class BinlogConnectorConfig extends HistorizedRelationalDatabase
     private final boolean readOnlyConnection;
     private final boolean ignoreGtidOnRecovery;
     private final boolean resolveLikeTableSchema;
+    private Set<TableId> caseInsensitiveSignalTableIds = Set.of();
 
     /**
      * Create a binlog-based connector configuration.
@@ -792,6 +796,26 @@ public abstract class BinlogConnectorConfig extends HistorizedRelationalDatabase
     @Override
     public boolean supportsOperationFiltering() {
         return true;
+    }
+
+    /**
+     * Initializes signal collection matching with the server's identifier rules. Called during task startup,
+     * after reading the server setting and before signals are processed.
+     *
+     * @param lowerCaseTableNames the server setting; may not be null
+     */
+    public void setLowerCaseTableNames(LowerCaseTableNames lowerCaseTableNames) {
+        caseInsensitiveSignalTableIds = lowerCaseTableNames.isCaseInsensitive()
+                ? getSignalingDataCollectionTableIds().stream().map(id -> id.lookupKey(true)).collect(Collectors.toUnmodifiableSet())
+                : Set.of();
+    }
+
+    @Override
+    public boolean isSignalDataCollection(DataCollectionId dataCollectionId) {
+        if (caseInsensitiveSignalTableIds.isEmpty()) {
+            return super.isSignalDataCollection(dataCollectionId);
+        }
+        return dataCollectionId instanceof TableId tableId && caseInsensitiveSignalTableIds.contains(tableId.lookupKey(true));
     }
 
     @Override

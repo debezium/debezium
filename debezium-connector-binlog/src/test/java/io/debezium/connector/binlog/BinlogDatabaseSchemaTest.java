@@ -29,6 +29,7 @@ import com.github.shyiko.mysql.binlog.event.TableMapEventMetadata;
 import io.debezium.DebeziumException;
 import io.debezium.config.Configuration;
 import io.debezium.connector.binlog.jdbc.BinlogSystemVariables;
+import io.debezium.connector.binlog.jdbc.LowerCaseTableNames;
 import io.debezium.connector.binlog.util.TestHelper;
 import io.debezium.connector.binlog.util.UniqueDatabase;
 import io.debezium.data.EnumeratedValues;
@@ -74,7 +75,11 @@ public abstract class BinlogDatabaseSchemaTest<C extends BinlogConnectorConfig, 
 
     protected abstract C getConnectorConfig(Configuration config);
 
-    protected abstract S getSchema(Configuration config);
+    protected abstract S getSchema(Configuration config, LowerCaseTableNames lowerCaseTableNames);
+
+    protected S getSchema(Configuration config) {
+        return getSchema(config, LowerCaseTableNames.CASE_SENSITIVE);
+    }
 
     @Test
     void shouldRejectMissingBinlogMetadataKey() {
@@ -164,6 +169,51 @@ public abstract class BinlogDatabaseSchemaTest<C extends BinlogConnectorConfig, 
         assertThat(schema.registerTableFromBinlogMetadata(metadataKeyTableMap())).isTrue();
         assertThat(schema.schemaFor(METADATA_KEY_TABLE_ID).keySchema().fields())
                 .extracting(Field::name).containsExactly("candidate");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    void shouldPreserveDeclaredTableIdWhenRebuildingFromLowercaseBinlogMetadata() {
+        schema = getSchema(metadataKeyConfig().build(), LowerCaseTableNames.CASE_INSENSITIVE);
+        schema.refresh(metadataKeyTable().edit().setPrimaryKeyNames("id").create());
+        final var metadata = metadataKeyTableMap();
+        final var binlogId = METADATA_KEY_TABLE_ID.toLowercase();
+        metadata.setTable(binlogId.table());
+
+        assertThat(schema.registerTableFromBinlogMetadata(metadata)).isTrue();
+        assertTableId(binlogId, METADATA_KEY_TABLE_ID);
+        assertThat(schema.assignTableNumber(42, binlogId)).isTrue();
+        assertThat(schema.getTableId(42)).isEqualTo(METADATA_KEY_TABLE_ID);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    void shouldUseServerNameForUnknownTableInBinlogMetadata() {
+        schema = getSchema(metadataKeyConfig().build(), LowerCaseTableNames.STORED_IN_LOWERCASE);
+        assertThat(schema.registerTableFromBinlogMetadata(metadataKeyTableMap())).isTrue();
+        assertTableId(METADATA_KEY_TABLE_ID, METADATA_KEY_TABLE_ID.toLowercase());
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    void shouldInvalidateLowercaseBinlogMetadataAfterMixedCaseDdl() {
+        final var config = metadataKeyConfig().build();
+        schema = getSchema(config, LowerCaseTableNames.CASE_INSENSITIVE);
+        schema.initializeStorage();
+        schema.refresh(metadataKeyTable().edit().setPrimaryKeyNames("id").create());
+        final var metadata = metadataKeyTableMap();
+        metadata.setTable(METADATA_KEY_TABLE_ID.toLowercase().table());
+        assertThat(schema.registerTableFromBinlogMetadata(metadata)).isTrue();
+
+        final var partition = initializePartition(connectorConfig, config);
+        final var offset = initializeOffset(connectorConfig);
+        offset.setBinlogStartPoint("binlog.001", 400);
+        schema.parseStreamingDdl(partition, "ALTER TABLE metadataKeys ADD COLUMN extra INT", METADATA_KEY_TABLE_ID.catalog(), offset, Instant.now())
+                .forEach(schema::applySchemaChange);
+        assertThat(schema.tableFor(METADATA_KEY_TABLE_ID).columnWithName("extra")).isNotNull();
+
+        assertThat(schema.registerTableFromBinlogMetadata(metadata)).isTrue();
+        assertThat(schema.tableFor(METADATA_KEY_TABLE_ID).columnWithName("extra")).isNull();
     }
 
     @Test
@@ -693,6 +743,131 @@ public abstract class BinlogDatabaseSchemaTest<C extends BinlogConnectorConfig, 
 
         assertTableIncluded("connector_test.customers");
         assertTableIncluded("connector_test.products");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    public void shouldKeepNamesAsWrittenWithCaseSensitiveTableNames() throws InterruptedException {
+        final var partitionAndOffset = applyMixedCaseDdl(LowerCaseTableNames.CASE_SENSITIVE);
+
+        assertThat(schema.tableFor(new TableId("MyDb", null, "Qualified")).id()).isEqualTo(new TableId("MyDb", null, "Qualified"));
+        assertThat(schema.tableFor(new TableId("mydb", null, "qualified"))).isNull();
+        assertRecoveredTableIds(LowerCaseTableNames.CASE_SENSITIVE, partitionAndOffset, new TableId("MyDb", null, "Qualified"));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    public void shouldUseLowercaseNamesWhenTableNamesAreStoredInLowercase() throws InterruptedException {
+        final var partitionAndOffset = applyMixedCaseDdl(LowerCaseTableNames.STORED_IN_LOWERCASE);
+
+        assertTableId(new TableId("MYDB", null, "QUALIFIED"), new TableId("mydb", null, "qualified"));
+        assertTableId(new TableId("MyDb", null, "Unqualified"), new TableId("mydb", null, "unqualified"));
+        assertTableIncluded("mydb.qualified");
+        assertThat(schema.assignTableNumber(1, new TableId("mydb", null, "qualified"))).isTrue();
+        assertThat(schema.getTableId(1)).isEqualTo(new TableId("mydb", null, "qualified"));
+        assertThat(schema.capturedTablesAsStringArray()).contains("mydb.qualified", "mydb.unqualified");
+        assertRecoveredTableIds(LowerCaseTableNames.STORED_IN_LOWERCASE, partitionAndOffset,
+                new TableId("mydb", null, "qualified"), new TableId("mydb", null, "unqualified"));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    public void shouldUseNamesAsCreatedWhenTableNamesAreCaseInsensitive() throws InterruptedException {
+        final var partitionAndOffset = applyMixedCaseDdl(LowerCaseTableNames.CASE_INSENSITIVE);
+
+        // TABLE_MAP events use lowercase names, and MySQL records the session database in lowercase
+        assertTableId(new TableId("mydb", null, "qualified"), new TableId("MyDb", null, "Qualified"));
+        assertTableId(new TableId("mydb", null, "unqualified"), new TableId("MyDb", null, "Unqualified"));
+        assertTableIncluded("MyDb.Qualified");
+        assertThat(schema.assignTableNumber(1, new TableId("mydb", null, "qualified"))).isTrue();
+        assertThat(schema.getTableId(1)).isEqualTo(new TableId("MyDb", null, "Qualified"));
+        assertThat(schema.capturedTablesAsStringArray()).contains("MyDb.Qualified", "MyDb.Unqualified");
+        assertRecoveredTableIds(LowerCaseTableNames.CASE_INSENSITIVE, partitionAndOffset,
+                new TableId("MyDb", null, "Qualified"), new TableId("MyDb", null, "Unqualified"));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    void shouldDiscardTablesAndSchemasWhenDroppingMixedCaseDatabase() {
+        final var offsets = applyMixedCaseDdl(LowerCaseTableNames.CASE_INSENSITIVE);
+        final var partition = offsets.getTheOnlyPartition();
+        final var offset = offsets.getTheOnlyOffset();
+        final var dropped = new TableId("MyDb", null, "Qualified");
+        final var retained = new TableId("OtherDb", null, "Qualified");
+        schema.parseStreamingDdl(partition, "CREATE TABLE OtherDb.Qualified (id INT PRIMARY KEY)", null, offset, Instant.now())
+                .forEach(schema::applySchemaChange);
+        assertTableId(dropped, dropped);
+        final var otherSchema = schema.schemaFor(retained);
+
+        schema.parseStreamingDdl(partition, "DROP DATABASE MyDb", null, offset, Instant.now()).forEach(schema::applySchemaChange);
+
+        assertThat(schema.tableFor(dropped)).isNull();
+        assertThat(schema.schemaFor(dropped)).isNull();
+        assertThat(schema.assignTableNumber(42, dropped.toLowercase())).isFalse();
+        assertThat(schema.tableIds()).containsExactly(retained.lookupKey(true));
+        assertThat(schema.schemaFor(retained)).isSameAs(otherSchema);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#125")
+    void shouldKeepTheServerNameOfAnEmptyDatabaseAfterRecovery() throws InterruptedException {
+        final var config = DATABASE.defaultConfigWithoutDatabaseFilter().build();
+        schema = getSchema(config, LowerCaseTableNames.CASE_INSENSITIVE);
+        schema.initializeStorage();
+        final var partition = initializePartition(connectorConfig, config);
+        final var offset = initializeOffset(connectorConfig);
+        offset.setBinlogStartPoint("binlog.001", 400);
+        schema.parseStreamingDdl(partition, "CREATE DATABASE MyDb", null, offset, Instant.now()).forEach(schema::applySchemaChange);
+        schema.close();
+
+        schema = getSchema(config, LowerCaseTableNames.CASE_INSENSITIVE);
+        schema.initializeDatabaseNames(() -> List.of("MyDb"));
+        schema.recover(Offsets.of(partition, offset));
+        schema.parseStreamingDdl(partition, "CREATE TABLE Member (id INT PRIMARY KEY)", "mydb", offset, Instant.now())
+                .forEach(schema::applySchemaChange);
+
+        assertTableId(new TableId("mydb", null, "member"), new TableId("MyDb", null, "Member"));
+    }
+
+    /**
+     * Applies DDL that names a database and tables with mixed case, the way the statements are recorded in the binlog.
+     */
+    private Offsets<P, O> applyMixedCaseDdl(LowerCaseTableNames lowerCaseTableNames) {
+        final Configuration config = DATABASE.defaultConfigWithoutDatabaseFilter().build();
+        schema = getSchema(config, lowerCaseTableNames);
+        schema.initializeStorage();
+        final P partition = initializePartition(connectorConfig, config);
+        final O offset = initializeOffset(connectorConfig);
+        offset.setBinlogStartPoint("binlog.001", 400);
+
+        final String sessionDatabase = lowerCaseTableNames == LowerCaseTableNames.CASE_SENSITIVE ? "MyDb" : "mydb";
+        schema.parseStreamingDdl(partition, "CREATE DATABASE MyDb", null, offset, Instant.now()).forEach(schema::applySchemaChange);
+        schema.parseStreamingDdl(partition, "CREATE TABLE MyDb.Qualified (id INT PRIMARY KEY)", null, offset, Instant.now())
+                .forEach(schema::applySchemaChange);
+        schema.parseStreamingDdl(partition, "CREATE TABLE Unqualified (id INT PRIMARY KEY)", sessionDatabase, offset, Instant.now())
+                .forEach(schema::applySchemaChange);
+        return Offsets.of(partition, offset);
+    }
+
+    private void assertTableId(TableId lookupId, TableId expectedId) {
+        final Table table = schema.tableFor(lookupId);
+        assertThat(table).isNotNull();
+        assertThat(table.id()).isEqualTo(expectedId);
+        assertThat(schema.schemaFor(lookupId).id()).isEqualTo(expectedId);
+    }
+
+    private void assertRecoveredTableIds(LowerCaseTableNames lowerCaseTableNames, Offsets<P, O> offsets, TableId... expectedIds)
+            throws InterruptedException {
+        // Close the schema first, so that the recovered schema can register its metrics under the same name
+        schema.close();
+        try (S recovered = getSchema(DATABASE.defaultConfigWithoutDatabaseFilter().build(), lowerCaseTableNames)) {
+            recovered.recover(offsets);
+            for (TableId expectedId : expectedIds) {
+                final Table table = recovered.tableFor(expectedId);
+                assertThat(table).isNotNull();
+                assertThat(table.id()).isEqualTo(expectedId);
+            }
+        }
     }
 
     protected void assertTableSchemaComments(String tableName, String column, String comments) {

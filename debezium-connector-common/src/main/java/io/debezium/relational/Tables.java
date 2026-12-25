@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -203,6 +204,7 @@ public final class Tables {
     private final TableIds changes;
     private final boolean tableIdCaseInsensitive;
     private final RelationalMetadataFactory metadataFactory;
+    private final Consumer<TableId> onDatabaseTableRemoved;
 
     /**
      * Create an empty set of definitions.
@@ -222,6 +224,7 @@ public final class Tables {
     public Tables(boolean tableIdCaseInsensitive, RelationalMetadataFactory metadataFactory) {
         this.tableIdCaseInsensitive = tableIdCaseInsensitive;
         this.metadataFactory = Objects.requireNonNull(metadataFactory, "metadataFactory");
+        this.onDatabaseTableRemoved = null;
         TableMappingStorage<Table> storage = new ConcurrentMapTableMappingStorage<>();
         storage.configure(null, tableIdCaseInsensitive, TableMappingStorage.Type.TABLES);
         this.tablesByTableId = new TablesById(storage);
@@ -235,6 +238,11 @@ public final class Tables {
      * @param config - connector configuration for creating storage instances and the metadata factory
      */
     public Tables(boolean tableIdCaseInsensitive, RelationalDatabaseConnectorConfig config) {
+        this(tableIdCaseInsensitive, config, null);
+    }
+
+    Tables(boolean tableIdCaseInsensitive, RelationalDatabaseConnectorConfig config, Consumer<TableId> onDatabaseTableRemoved) {
+        this.onDatabaseTableRemoved = onDatabaseTableRemoved;
         this.tableIdCaseInsensitive = tableIdCaseInsensitive;
         this.metadataFactory = config.getRelationalMetadataFactory();
         this.tablesByTableId = new TablesById(config.createTableStorage(tableIdCaseInsensitive));
@@ -359,25 +367,24 @@ public final class Tables {
         });
     }
 
-    public void removeTablesForDatabase(String schemaName) {
-        removeTablesForDatabase(schemaName, null);
+    public void removeTablesForDatabase(String catalogName) {
+        removeTablesForDatabase(catalogName, null);
     }
 
     public void removeTablesForDatabase(String catalogName, String schemaName) {
+        final String catalogKey = TableId.catalogLookupKey(catalogName, tableIdCaseInsensitive);
         lock.write(() -> {
-            // Collect table IDs to remove
-            final List<TableId> toRemove = new java.util.ArrayList<>();
-            tablesByTableId.storage.forEach((tableId, table) -> {
-                final boolean equalCatalog = Objects.equals(catalogName, tableId.catalog());
-                final boolean equalSchema = Objects.equals(schemaName, tableId.schema());
-
-                if (equalSchema && equalCatalog) {
-                    toRemove.add(tableId);
+            final List<TableId> toRemove = tablesByTableId.ids().stream()
+                    .filter(id -> Objects.equals(catalogKey, id.catalog()) && Objects.equals(schemaName, id.schema()))
+                    .toList();
+            for (TableId id : toRemove) {
+                tablesByTableId.remove(id);
+                changes.add(id);
+                // DROP DATABASE does not emit an individual DROP TABLE event for each cached schema.
+                if (onDatabaseTableRemoved != null) {
+                    onDatabaseTableRemoved.accept(id);
                 }
-            });
-
-            // Remove collected table IDs from storage
-            toRemove.forEach(tablesByTableId.storage::remove);
+            }
         });
     }
 
@@ -652,7 +659,7 @@ public final class Tables {
         }
 
         public void add(TableId tableId) {
-            values.add(toLowerCaseIfNeeded(tableId));
+            values.add(tableId.lookupKey(tableIdCaseInsensitive));
         }
 
         public Set<TableId> toSet() {
@@ -661,10 +668,6 @@ public final class Tables {
 
         public void clear() {
             values.clear();
-        }
-
-        private TableId toLowerCaseIfNeeded(TableId tableId) {
-            return tableIdCaseInsensitive ? tableId.toLowercase() : tableId;
         }
     }
 }
