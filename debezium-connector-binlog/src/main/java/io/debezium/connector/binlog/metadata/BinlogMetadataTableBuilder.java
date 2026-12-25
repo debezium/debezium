@@ -8,6 +8,7 @@ package io.debezium.connector.binlog.metadata;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -98,7 +99,7 @@ public class BinlogMetadataTableBuilder {
         final List<String[]> setValues = eventMetadata.getSetStrValues();
         final List<Integer> geometryTypes = eventMetadata.getGeometryTypes();
         final List<Integer> vectorDimensions = eventMetadata.getVectorDimensionality();
-        final List<Integer> simplePk = eventMetadata.getSimplePrimaryKeys();
+        final Collection<Integer> primaryKey = primaryKeyColumnIndexes(eventMetadata);
 
         final int columnCount = columnTypes.length;
         final int[] collationPerColumn = resolveColumnCollations(columnTypes, eventMetadata);
@@ -114,7 +115,8 @@ public class BinlogMetadataTableBuilder {
             final ColumnEditor column = Column.editor()
                     .name(names.get(i))
                     .position(i + 1)
-                    .optional(nullability != null && nullability.get(i));
+                    // MariaDB marks a primary key nullable on the right side of a LEFT JOIN in a multi-table UPDATE
+                    .optional(!primaryKey.contains(i) && nullability != null && nullability.get(i));
 
             if (columnType == null) {
                 column.type("UNKNOWN").jdbcType(Types.OTHER);
@@ -164,30 +166,25 @@ public class BinlogMetadataTableBuilder {
             table.addColumn(column.create());
         }
 
-        if (simplePk != null && !simplePk.isEmpty()) {
-            final List<String> pkNames = new ArrayList<>(simplePk.size());
-            for (Integer columnIndex : simplePk) {
-                pkNames.add(names.get(columnIndex));
-            }
-            table.setPrimaryKeyNames(pkNames);
-        }
-        else {
-            // When any key part uses a prefix, e.g. PRIMARY KEY (`code`(5)), the server writes
-            // PRIMARY_KEY_WITH_PREFIX instead of SIMPLE_PRIMARY_KEY (either/or; see
-            // Table_map_log_event::init_primary_key_field() in MySQL sql/log_event.cc). The map keeps
-            // the key part order and the prefix length is irrelevant here: the relational model tracks
-            // key column names only, exactly like the DDL parser does for a prefixed key.
-            final Map<Integer, Integer> prefixPk = eventMetadata.getPrimaryKeysWithPrefix();
-            if (prefixPk != null && !prefixPk.isEmpty()) {
-                final List<String> pkNames = new ArrayList<>(prefixPk.size());
-                for (Integer columnIndex : prefixPk.keySet()) {
-                    pkNames.add(names.get(columnIndex));
-                }
-                table.setPrimaryKeyNames(pkNames);
-            }
+        if (!primaryKey.isEmpty()) {
+            table.setPrimaryKeyNames(primaryKey.stream().map(names::get).toList());
         }
 
         return table.create();
+    }
+
+    private Collection<Integer> primaryKeyColumnIndexes(TableMapEventMetadata eventMetadata) {
+        final List<Integer> simplePk = eventMetadata.getSimplePrimaryKeys();
+        if (simplePk != null && !simplePk.isEmpty()) {
+            return simplePk;
+        }
+        // When any key part uses a prefix, e.g. PRIMARY KEY (`code`(5)), the server writes
+        // PRIMARY_KEY_WITH_PREFIX instead of SIMPLE_PRIMARY_KEY (either/or; see
+        // Table_map_log_event::init_primary_key_field() in MySQL sql/log_event.cc). The map keeps
+        // the key part order and the prefix length is irrelevant here: the relational model tracks
+        // key column names only, exactly like the DDL parser does for a prefixed key.
+        final Map<Integer, Integer> prefixPk = eventMetadata.getPrimaryKeysWithPrefix();
+        return prefixPk != null ? prefixPk.keySet() : List.of();
     }
 
     private void numericType(ColumnEditor column, String baseName, int jdbcType, boolean unsigned) {

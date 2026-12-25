@@ -340,6 +340,20 @@ class BinlogMetadataTableBuilderTest {
     }
 
     @Test
+    void shouldKeepPrimaryKeyColumnsRequiredWhenTableMapMarksThemNullable() {
+        // MariaDB writes such a map for the right side of a LEFT JOIN in a multi-table UPDATE
+        final TableMapEventData data = typesDemoTableMap();
+        final BitSet nullability = new BitSet();
+        nullability.set(0, 18);
+        data.setColumnNullability(nullability);
+
+        final Table table = builder.build(TableId.parse("test.types_demo"), data);
+
+        assertThat(table.primaryKeyColumns()).extracting(Column::isOptional).containsExactly(false, false);
+        assertThat(table.columnWithName("big_u").isOptional()).isTrue();
+    }
+
+    @Test
     void shouldReconstructPrefixedPrimaryKey() {
         // When any key part uses a prefix, the server writes PRIMARY_KEY_WITH_PREFIX instead of
         // SIMPLE_PRIMARY_KEY (see Table_map_log_event::init_primary_key_field() in sql/log_event.cc).
