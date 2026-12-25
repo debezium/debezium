@@ -62,7 +62,9 @@ public class TableImpl implements Table {
     protected TableImpl(TableId id, List<Column> sortedColumns, List<String> pkColumnNames, String defaultCharsetName, String comment,
                         List<Attribute> attributes) {
         this.id = Interner.intern(id);
-        this.columnDefs = Interner.intern(Collections.unmodifiableList(sortedColumns));
+        final List<Column> columns = Collections.unmodifiableList(sortedColumns);
+        final List<Column> pooledColumns = Interner.intern(columns);
+        this.columnDefs = sameColumnNames(pooledColumns, columns) ? pooledColumns : columns;
         this.pkColumnNames = pkColumnNames == null ? Collections.emptyList() : Interner.intern(Collections.unmodifiableList(pkColumnNames));
         Map<String, Column> defsByName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         for (Column def : this.columnDefs) {
@@ -72,10 +74,40 @@ public class TableImpl implements Table {
                         this.id, shadowed.name(), def.name(), def.name());
             }
         }
-        this.columnsByName = Interner.intern(Collections.unmodifiableMap(defsByName));
+        this.columnsByName = internColumnLookup(Collections.unmodifiableMap(defsByName));
         this.defaultCharsetName = Interner.intern(defaultCharsetName);
         this.comment = Interner.intern(comment);
         this.attributes = attributes == null ? null : Interner.intern(Collections.unmodifiableList(attributes));
+    }
+
+    static boolean sameColumnNames(List<Column> first, List<Column> second) {
+        if (first == second) {
+            return true;
+        }
+        if (first.size() != second.size()) {
+            return false;
+        }
+        for (int i = 0; i < first.size(); i++) {
+            if (!first.get(i).name().equals(second.get(i).name())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Map<String, Column> internColumnLookup(Map<String, Column> lookup) {
+        final Map<String, Column> pooled = Interner.intern(lookup);
+        if (pooled == lookup) {
+            return lookup;
+        }
+        // The case-insensitive map comparator and Column.equals can both disregard spelling.
+        for (Map.Entry<String, Column> entry : lookup.entrySet()) {
+            final Column pooledColumn = pooled.get(entry.getKey());
+            if (pooledColumn == null || !entry.getValue().name().equals(pooledColumn.name())) {
+                return lookup;
+            }
+        }
+        return pooled;
     }
 
     private static List<Column> columnsWithTableCharset(TableEditor editor) {

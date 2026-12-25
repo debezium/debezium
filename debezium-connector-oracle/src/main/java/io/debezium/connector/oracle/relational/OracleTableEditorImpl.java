@@ -6,7 +6,6 @@
 package io.debezium.connector.oracle.relational;
 
 import io.debezium.relational.TableEditorImpl;
-import io.debezium.util.Interner;
 
 /**
  * The {@link OracleTableEditor} implementation.
@@ -18,6 +17,6 @@ final class OracleTableEditorImpl extends TableEditorImpl implements OracleTable
     @Override
     public OracleTable create() {
         checkCreatable();
-        return Interner.intern(new OracleTableImpl(this));
+        return internKeepingColumnNames(new OracleTableImpl(this));
     }
 }
