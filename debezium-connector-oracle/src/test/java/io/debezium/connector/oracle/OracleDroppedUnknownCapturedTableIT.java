@@ -8,11 +8,13 @@ package io.debezium.connector.oracle;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.kafka.connect.source.SourceRecord;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -203,10 +205,10 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
             assertThat(logInterceptor.containsWarnMessage("Skipping changes of table")).isTrue();
         }
         else {
-            final long deadline = System.currentTimeMillis() + 90_000;
-            while (System.currentTimeMillis() < deadline && isRunning()) {
-                Thread.sleep(500);
-            }
+            Awaitility.await()
+                    .atMost(Duration.ofSeconds(90))
+                    .pollInSameThread()
+                    .until(() -> !isRunning());
             assertThat(isRunning()).isFalse();
             // it stopped because of the dictionary mismatch
             assertThat(logInterceptor.containsErrorMessage(STOP_MESSAGE)).isTrue();
@@ -218,15 +220,17 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
 
     private List<SourceRecord> waitForKeepRecords(int count) throws Exception {
         final List<SourceRecord> records = new ArrayList<>();
-        final long deadline = System.currentTimeMillis() + 90_000;
-        while (System.currentTimeMillis() < deadline && records.size() < count) {
-            consumeAvailableRecords(record -> {
-                if (record.topic().endsWith("DBZ_KEEP")) {
-                    records.add(record);
-                }
-            });
-            Thread.sleep(500);
-        }
+        Awaitility.await()
+                .atMost(Duration.ofSeconds(90))
+                .pollInSameThread()
+                .until(() -> {
+                    consumeAvailableRecords(record -> {
+                        if (record.topic().endsWith("DBZ_KEEP")) {
+                            records.add(record);
+                        }
+                    });
+                    return records.size() >= count || !isRunning();
+                });
         return records;
     }
 
@@ -309,14 +313,14 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
 
         // The row of dbz_keep is the last change in the redo log, so everything before it was processed when it arrives
         final List<SourceRecord> all = new ArrayList<>();
-        final long deadline = System.currentTimeMillis() + 90_000;
-        while (System.currentTimeMillis() < deadline) {
-            consumeAvailableRecords(all::add);
-            if (all.stream().anyMatch(r -> r.topic().endsWith("DBZ_KEEP")) || !isRunning()) {
-                break;
-            }
-            Thread.sleep(500);
-        }
+        Awaitility.await()
+                .atMost(Duration.ofSeconds(90))
+                .pollInSameThread()
+                .until(() -> {
+                    consumeAvailableRecords(all::add);
+                    return all.stream().anyMatch(r -> r.topic().endsWith("DBZ_KEEP")) || !isRunning();
+                });
+        // Nothing announces that no more records come, so give an unexpected one some time to arrive
         Thread.sleep(3_000);
         consumeAvailableRecords(all::add);
 

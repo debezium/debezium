@@ -122,10 +122,19 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     private static final int MAXIMUM_NAME_LENGTH = 30;
     private static final Long SMALL_REDO_LOG_WARNING = 524_288_000L;
 
+    /** Parts of a recycle bin name: the prefix, the end of the encoded unique identifier and the version of the name */
+    private static final String RECYCLE_BIN_NAME_PREFIX = "BIN$";
+    private static final String RECYCLE_BIN_NAME_SUFFIX = "==$0";
+    private static final int RECYCLE_BIN_NAME_LENGTH = 30;
+
+    /** How many names of dropped tables are remembered, each one saves a query or repeated warnings */
+    private static final int DROPPED_TABLE_CACHE_SIZE = 10_000;
+    private static final long RECYCLE_BIN_RETRY_MS = 60_000L;
+
     private final OracleConnectorConfig connectorConfig;
     private final OracleConnectionFactory connectionFactory;
     private final OracleConnection streamingConnection;
-    private OracleConnection lobReselectConnection;
+    private OracleConnection lookupConnection;
     // private final OracleConnection jdbcConnection;
     private final EventDispatcher<OraclePartition, TableId> dispatcher;
     private final ErrorHandler errorHandler;
@@ -145,6 +154,15 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     private final List<String> archiveDestinationNames;
     private final LogMinerColumnIndexes columnIndexes;
     private final OffsetActivityMonitorService offsetActivityMonitorService;
+
+    /** Tables of recycle bin names that were already resolved */
+    private final LRUCacheMap<String, RecycleBinTable> recycleBinTables = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
+
+    /** Recycle bin names whose skipped changes were already warned about */
+    private final LRUCacheMap<String, Boolean> warnedRecycleBinNames = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
+
+    /** Recycle bin names for which the lookup found nothing or failed, with the time when it is repeated */
+    private final LRUCacheMap<String, Long> recycleBinRetryTimes = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
 
     private int incompleteMiningPasses = 0;
     private boolean miningPassIncomplete = false;
@@ -251,7 +269,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             errorHandler.setProducerThrowable(throwable);
         }
         finally {
-            closeLobReselectConnection();
+            closeLookupConnection();
             LOGGER.info("Streaming metrics at shutdown: {}", metrics);
             LOGGER.info("Offsets as shutdown: {}", offsetContext);
         }
@@ -275,7 +293,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         final String rowId = RowIdCodec.decode(event.getRowId());
         final Object[] value = { OracleValueConverters.UNAVAILABLE_VALUE };
         try {
-            final boolean found = getLobReselectConnection().reselectColumnsByRowId(table, List.of(column.name()), rowId, commitScn,
+            final boolean found = getLookupConnection().reselectColumnsByRowId(table, List.of(column.name()), rowId, commitScn,
                     rs -> value[0] = column.jdbcType() == Types.BLOB ? rs.getBytes(1) : rs.getString(1));
             if (!found) {
                 LOGGER.warn("Cannot reselect column '{}' of table '{}', the row {} does not exist at SCN {}; emitting unavailable value.",
@@ -289,30 +307,30 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         return value[0];
     }
 
-    private OracleConnection getLobReselectConnection() throws SQLException {
+    private OracleConnection getLookupConnection() throws SQLException {
         // The streaming connection is busy with the mining session, and is not in the pluggable database.
         // This connection also serves the recycle bin lookups.
-        if (lobReselectConnection == null) {
-            lobReselectConnection = new OracleConnection(getConfig(), false);
+        if (lookupConnection == null) {
+            lookupConnection = new OracleConnection(getConfig(), false);
         }
-        if (!lobReselectConnection.isConnected()) {
-            lobReselectConnection.connection();
+        if (!lookupConnection.isConnected()) {
+            lookupConnection.connection();
             if (isUsingPluggableDatabase()) {
-                lobReselectConnection.setSessionToPdb(getConfig().getPdbName());
+                lookupConnection.setSessionToPdb(getConfig().getPdbName());
             }
         }
-        return lobReselectConnection;
+        return lookupConnection;
     }
 
-    private void closeLobReselectConnection() {
-        if (lobReselectConnection != null) {
+    private void closeLookupConnection() {
+        if (lookupConnection != null) {
             try {
-                lobReselectConnection.close();
+                lookupConnection.close();
             }
             catch (SQLException e) {
-                LOGGER.warn("Failed to close the connection used to reselect LOB values.", e);
+                LOGGER.warn("Failed to close the connection used for LOB values and recycle bin lookups.", e);
             }
-            lobReselectConnection = null;
+            lookupConnection = null;
         }
     }
 
@@ -413,29 +431,6 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     protected boolean isUsingCatalogInRedoStrategy() {
         return OracleConnectorConfig.LogMiningStrategy.CATALOG_IN_REDO.equals(connectorConfig.getLogMiningStrategy());
     }
-
-    private static final int DROPPED_TABLE_CACHE_SIZE = 10_000;
-
-    /**
-     * What the recycle bin knows about a dropped table.
-     *
-     * @param originalTableId the name that the table had when it was dropped
-     * @param objectId the object id of the table, {@code null} if it is not known
-     */
-    @VisibleForTesting
-    public record RecycleBinTable(TableId originalTableId, Long objectId) {
-    }
-
-    /** Tables of recycle bin names that were already resolved */
-    private final LRUCacheMap<String, RecycleBinTable> recycleBinTables = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
-
-    /** Recycle bin names whose skipped changes were already warned about */
-    private final LRUCacheMap<String, Boolean> warnedRecycleBinNames = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
-
-    private static final long RECYCLE_BIN_RETRY_MS = 60_000L;
-
-    /** Recycle bin names for which the lookup found nothing or failed, with the time when it is repeated */
-    private final LRUCacheMap<String, Long> recycleBinRetryTimes = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
 
     protected boolean isDictionaryMismatchPossible() {
         return connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible();
@@ -1573,6 +1568,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
     /**
      * Checks whether any event that isn't a schema change is skipped.
+     * <p>
+     * A change of a dropped table may need a lookup in the recycle bin.
      *
      * @param event the event, should not be {@code null}
      * @return true if the event should be skipped, false otherwise
@@ -1676,6 +1673,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         if (tableId == null || !tableFilter.isIncluded(tableId)) {
             return false;
         }
+
         final Table table = getSchema().tableFor(tableId);
         return table != null && Objects.equals(getRecordedObjectId(table), objectId);
     }
@@ -1692,6 +1690,16 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     }
 
     /**
+     * What the recycle bin knows about a dropped table.
+     *
+     * @param originalTableId the name that the table had when it was dropped
+     * @param objectId the object id of the table, {@code null} if it is not known
+     */
+    @VisibleForTesting
+    public record RecycleBinTable(TableId originalTableId, Long objectId) {
+    }
+
+    /**
      * Get the table of a recycle bin name.
      *
      * @param recycleBinTableId the table id with the recycle bin name, should not be {@code null}
@@ -1703,6 +1711,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         if (cached != null) {
             return cached;
         }
+
         final long now = getClock().currentTimeInMillis();
         final Long retryTime = recycleBinRetryTimes.get(name);
         if (retryTime != null) {
@@ -1711,6 +1720,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             }
             recycleBinRetryTimes.remove(name);
         }
+
         try {
             final RecycleBinTable table = queryRecycleBinTable(recycleBinTableId);
             if (table == null) {
@@ -1727,15 +1737,17 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             recycleBinRetryTimes.put(name, now + RECYCLE_BIN_RETRY_MS);
             LOGGER.warn("Cannot find the original table of '{}' in the recycle bin, the lookup is repeated after {} seconds.",
                     recycleBinTableId, RECYCLE_BIN_RETRY_MS / 1000, e);
-            closeLobReselectConnection();
+            closeLookupConnection();
             return null;
         }
     }
 
     /**
      * Queries the recycle bin for the table of a recycle bin name, with the connection that is also used to reselect
-     * LOB values, which is not the connection that is mining. {@code BASE_OBJECT} is the object id of the table, also
-     * for a partitioned one.
+     * LOB values, which is not the connection that is mining.
+     * <p>
+     * {@code BASE_OBJECT} is the object id of the table, also for a partitioned one. This was observed on Oracle 19.3
+     * and 23.26, it is not documented by Oracle.
      *
      * @param recycleBinTableId the table id with the recycle bin name, should not be {@code null}
      * @return the table, or {@code null} if the name is not in the recycle bin
@@ -1743,7 +1755,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      */
     @VisibleForTesting
     protected RecycleBinTable queryRecycleBinTable(TableId recycleBinTableId) throws SQLException {
-        return getLobReselectConnection().prepareQueryAndMap(
+        return getLookupConnection().prepareQueryAndMap(
                 "SELECT OWNER, ORIGINAL_NAME, BASE_OBJECT FROM DBA_RECYCLEBIN WHERE OBJECT_NAME=? AND OWNER=? AND TYPE='TABLE'",
                 ps -> {
                     ps.setString(1, recycleBinTableId.table());
@@ -1759,8 +1771,14 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                 });
     }
 
+    /**
+     * Check whether a name is one that Oracle gives to a table in the recycle bin, {@code BIN$<unique id>==$<version>}.
+     * Only the version {@code 0} is recognized, any other name is handled as a usual table name.
+     */
     private static boolean isRecycleBinName(String tableName) {
-        return tableName.startsWith("BIN$") && tableName.endsWith("==$0") && tableName.length() == 30;
+        return tableName.startsWith(RECYCLE_BIN_NAME_PREFIX)
+                && tableName.endsWith(RECYCLE_BIN_NAME_SUFFIX)
+                && tableName.length() == RECYCLE_BIN_NAME_LENGTH;
     }
 
     /**
