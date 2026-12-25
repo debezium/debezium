@@ -83,6 +83,7 @@ import io.debezium.pipeline.monitor.OffsetActivityMonitor;
 import io.debezium.pipeline.monitor.OffsetActivityMonitorService;
 import io.debezium.pipeline.source.snapshot.incremental.SignalBasedIncrementalSnapshotContext;
 import io.debezium.pipeline.source.spi.StreamingChangeEventSource;
+import io.debezium.relational.Attribute;
 import io.debezium.relational.Column;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
@@ -1599,6 +1600,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * so the filters can be applied to it. The change is skipped only if the filters exclude the original table.
      * In every other case, including a table that is no longer in the recycle bin, nothing changes.
      * <p>
+     * The recycle bin has only the last name of the table. A captured table that was renamed to a name that the
+     * filters exclude, and then dropped, has changes from the time when it was captured. As long as the connector has
+     * not read the rename, its schema has the table with the object id of the change, and the change is not skipped.
+     * <p>
      * Tables that were dropped with {@code PURGE} are reported as {@code OBJ# <id>}, which says nothing about
      * the table, so they are not handled here. Strategies that handle a dictionary mismatch resolve these changes
      * on their own.
@@ -1611,6 +1616,12 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             return false;
         }
 
+        if (isCapturedTableObjectId(event.getObjectId())) {
+            LOGGER.debug("Not skipping change of '{}' with object id {}, which is the object id of a captured table.",
+                    event.getTableId().table(), event.getObjectId());
+            return false;
+        }
+
         final TableId originalTableId = getRecycleBinOriginalTableId(event.getTableId());
         if (originalTableId == null || tableFilter.isIncluded(originalTableId)) {
             return false;
@@ -1619,6 +1630,28 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         LOGGER.debug("Skipping change of table '{}' that is in the recycle bin as '{}' and does not match filters.",
                 originalTableId, event.getTableId().table());
         return true;
+    }
+
+    /**
+     * Check whether an object id is the one of a table that the connector captures.
+     * <p>
+     * Only a table that is still in the schema with this object id counts. The lookup by object id is cached and can
+     * return a table that was renamed or created again since. A table without a recorded object id is not found.
+     *
+     * @param objectId the object id
+     * @return true if a captured table has the object id, false if there is none or it is not known
+     */
+    private boolean isCapturedTableObjectId(long objectId) {
+        final TableId tableId = getSchema().getTableIdByObjectId(objectId, null);
+        if (tableId == null || !tableFilter.isIncluded(tableId)) {
+            return false;
+        }
+        final Table table = getSchema().tableFor(tableId);
+        if (table == null) {
+            return false;
+        }
+        final Attribute attribute = table.attributeWithName(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID);
+        return attribute != null && attribute.asLong() == objectId;
     }
 
     /**

@@ -80,8 +80,10 @@ import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.pipeline.DataChangeEvent;
 import io.debezium.pipeline.EventDispatcher;
 import io.debezium.pipeline.source.spi.ChangeEventSource.ChangeEventSourceContext;
+import io.debezium.relational.Attribute;
 import io.debezium.relational.CustomConverterRegistry;
 import io.debezium.relational.Table;
+import io.debezium.relational.TableEditor;
 import io.debezium.relational.TableId;
 import io.debezium.schema.SchemaNameAdjuster;
 import io.debezium.schema.SchemaTopicNamingStrategy;
@@ -2031,6 +2033,87 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
 
     @Test
     @FixFor("debezium/dbz#3364")
+    void shouldNotSkipChangeOfCapturedTableThatWasRenamedToExcludedNameAndDropped() throws Exception {
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // the rename was not read yet, so the change is from the time when the table was captured
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+            assertThat(source.recycleBinQueries).isEqualTo(0);
+            assertThat(logInterceptor.containsWarnMessage("Skipping changes of table")).isFalse();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangeOfRenamedTableOnceTheRenameWasRead() throws Exception {
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
+        schema.getTables().removeTable(new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_BEFORE_RENAME"));
+        assertThat(schema.getTableIdByObjectId(250290L, null)).isNotNull();
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // the object id is still cached for the old name, but the table is no longer captured
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangeOfRenamedTableWhenTheOldNameIsAnotherTable() throws Exception {
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250291L);
+        assertThat(schema.getTableIdByObjectId(250290L, null)).isNotNull();
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // the table with the old name was created again and is another object
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangeOfExcludedTableThatIsInTheSchema() throws Exception {
+        refreshTableWithObjectId("DBZ_TMP_1", 250290L);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // the schema can also have tables that are not captured
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangeOfRenamedTableWithoutRecordedObjectId() throws Exception {
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", null);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // without an object id the last name of the table decides
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
     void shouldNotSkipChangeOfPurgedTable() throws Exception {
         try (var source = getChangeEventSource(getExcludeListConfig().build())) {
             // the name of a purged table says nothing about the table, so nothing is skipped
@@ -2381,6 +2464,17 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     private static final String RECYCLE_BIN_NAME = "BIN$AbCdEfGhIjKlMnOpQrStUw==$0";
+
+    private void refreshTableWithObjectId(String tableName, Long objectId) {
+        final TableEditor editor = OracleRelationalMetadataFactory.INSTANCE.tableEditor()
+                .tableId(new TableId(CATALOG_NAME, "DEBEZIUM", tableName))
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("ID").type("VARCHAR2(50)").create())
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("DATA").type("VARCHAR2(50)").create());
+        if (objectId != null) {
+            editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create());
+        }
+        schema.refresh(editor.create());
+    }
 
     private Configuration.Builder getExcludeListConfig() {
         return getConfig().with(OracleConnectorConfig.TABLE_EXCLUDE_LIST, "DEBEZIUM\\.DBZ_TMP_.*");
