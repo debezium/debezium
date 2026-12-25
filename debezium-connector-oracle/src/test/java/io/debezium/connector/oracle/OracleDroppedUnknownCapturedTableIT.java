@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.junit.SkipWhenAdapterNameIsNot;
@@ -48,6 +49,11 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
         INCLUDE_PATTERN_QUERY_FILTER_NONE,
         INCLUDE_PATTERN_QUERY_FILTER_REGEX
     }
+
+    private static final String RANGE_PARTITIONS = " PARTITION BY RANGE (id) "
+            + "(PARTITION p1 VALUES LESS THAN (100), PARTITION p2 VALUES LESS THAN (MAXVALUE))";
+    private static final String RANGE_HASH_SUBPARTITIONS = " PARTITION BY RANGE (id) SUBPARTITION BY HASH (id) SUBPARTITIONS 2 "
+            + "(PARTITION p1 VALUES LESS THAN (100), PARTITION p2 VALUES LESS THAN (MAXVALUE))";
 
     private static OracleConnection connection;
 
@@ -129,7 +135,7 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
     @EnumSource(value = Filter.class, names = { "EXCLUDE_LIST", "INCLUDE_LIST_WITH_LOOKAHEAD", "SCHEMA_INCLUDE_LIST_AND_TABLE_EXCLUDE_LIST" })
     @FixFor("debezium/dbz#3364")
     public void shouldNotSkipChangesOfCapturedTableRenamedToExcludedNameAndDropped(Filter filter) throws Exception {
-        verifyRenamed(filter, false);
+        verifyRenamed(filter, "", false);
     }
 
     /**
@@ -139,11 +145,28 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
     @EnumSource(value = Filter.class, names = { "EXCLUDE_LIST", "INCLUDE_LIST_WITH_LOOKAHEAD", "SCHEMA_INCLUDE_LIST_AND_TABLE_EXCLUDE_LIST" })
     @FixFor("debezium/dbz#3364")
     public void shouldSkipChangesOfRenamedTableDroppedAfterTheRenameWasRead(Filter filter) throws Exception {
-        verifyRenamed(filter, true);
+        verifyRenamed(filter, "", true);
     }
 
-    private void verifyRenamed(Filter filter, boolean renameRead) throws Exception {
-        connection.execute("CREATE TABLE dbz_new_1 (id numeric(9,0) primary key, data varchar2(50))");
+    /**
+     * The changes of a partitioned table have the object ids of its partitions or subpartitions.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { RANGE_PARTITIONS, RANGE_HASH_SUBPARTITIONS })
+    @FixFor("debezium/dbz#3364")
+    public void shouldNotSkipChangesOfPartitionedTableRenamedToExcludedNameAndDropped(String partitions) throws Exception {
+        verifyRenamed(Filter.EXCLUDE_LIST, partitions, false);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { RANGE_PARTITIONS, RANGE_HASH_SUBPARTITIONS })
+    @FixFor("debezium/dbz#3364")
+    public void shouldSkipChangesOfRenamedPartitionedTableDroppedAfterTheRenameWasRead(String partitions) throws Exception {
+        verifyRenamed(Filter.EXCLUDE_LIST, partitions, true);
+    }
+
+    private void verifyRenamed(Filter filter, String partitions, boolean renameRead) throws Exception {
+        connection.execute("CREATE TABLE dbz_new_1 (id numeric(9,0) primary key, data varchar2(50))" + partitions);
         TestHelper.streamTable(connection, "dbz_new_1");
 
         final Configuration config = getConfig(filter);

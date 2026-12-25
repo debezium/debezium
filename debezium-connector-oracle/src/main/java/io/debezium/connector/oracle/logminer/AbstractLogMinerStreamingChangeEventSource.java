@@ -415,10 +415,28 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
     private static final int MAX_RECYCLE_BIN_CACHE_SIZE = 1000;
 
-    /** Original tables of recycle bin names that were already resolved, the oldest entry is evicted first */
-    private final Map<String, TableId> recycleBinTableIds = new LinkedHashMap<>() {
+    /**
+     * What the recycle bin knows about a dropped table.
+     *
+     * @param originalTableId the name that the table had when it was dropped
+     * @param objectId the object id of the table, {@code null} if it is not known
+     */
+    @VisibleForTesting
+    public record RecycleBinTable(TableId originalTableId, Long objectId) {
+    }
+
+    /** Tables of recycle bin names that were already resolved, the oldest entry is evicted first */
+    private final Map<String, RecycleBinTable> recycleBinTables = new LinkedHashMap<>() {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, TableId> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<String, RecycleBinTable> eldest) {
+            return size() > MAX_RECYCLE_BIN_CACHE_SIZE;
+        }
+    };
+
+    /** Recycle bin names whose skipped changes were already warned about */
+    private final Map<String, Boolean> warnedRecycleBinNames = new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
             return size() > MAX_RECYCLE_BIN_CACHE_SIZE;
         }
     };
@@ -1603,6 +1621,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * The recycle bin has only the last name of the table. A captured table that was renamed to a name that the
      * filters exclude, and then dropped, has changes from the time when it was captured. As long as the connector has
      * not read the rename, its schema has the table with the object id of the change, and the change is not skipped.
+     * A change of a partitioned table has the object id of the partition or subpartition, which the schema does not know,
+     * so the object id of the table that the recycle bin reports is checked too.
      * <p>
      * Tables that were dropped with {@code PURGE} are reported as {@code OBJ# <id>}, which says nothing about
      * the table, so they are not handled here. Strategies that handle a dictionary mismatch resolve these changes
@@ -1622,14 +1642,37 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             return false;
         }
 
-        final TableId originalTableId = getRecycleBinOriginalTableId(event.getTableId());
-        if (originalTableId == null || tableFilter.isIncluded(originalTableId)) {
+        final RecycleBinTable recycleBinTable = getRecycleBinTable(event.getTableId());
+        if (recycleBinTable == null || tableFilter.isIncluded(recycleBinTable.originalTableId())) {
             return false;
         }
 
-        LOGGER.debug("Skipping change of table '{}' that is in the recycle bin as '{}' and does not match filters.",
-                originalTableId, event.getTableId().table());
+        if (recycleBinTable.objectId() != null && isCapturedTableObjectId(recycleBinTable.objectId())) {
+            LOGGER.debug("Not skipping change of '{}' with object id {}, it belongs to the captured table with object id {}.",
+                    event.getTableId().table(), event.getObjectId(), recycleBinTable.objectId());
+            return false;
+        }
+
+        logSkippedRecycleBinTable(event, recycleBinTable);
         return true;
+    }
+
+    /**
+     * Logs that a change is skipped because the filters exclude the original table, with one warning for each table.
+     *
+     * @param event the event, should not be {@code null}
+     * @param recycleBinTable the table in the recycle bin, should not be {@code null}
+     */
+    private void logSkippedRecycleBinTable(LogMinerEventRow event, RecycleBinTable recycleBinTable) {
+        final String name = event.getTableId().table();
+        if (warnedRecycleBinNames.putIfAbsent(name, Boolean.TRUE) == null) {
+            LOGGER.warn("Skipping changes of table '{}', which is in the recycle bin as '{}' and does not match filters.",
+                    recycleBinTable.originalTableId(), name);
+        }
+        else {
+            LOGGER.debug("Skipping change of table '{}' that is in the recycle bin as '{}' and does not match filters.",
+                    recycleBinTable.originalTableId(), name);
+        }
     }
 
     /**
@@ -1655,14 +1698,14 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     }
 
     /**
-     * Get the original table of a recycle bin name.
+     * Get the table of a recycle bin name.
      *
      * @param recycleBinTableId the table id with the recycle bin name, should not be {@code null}
-     * @return the original table id, or {@code null} if the name is not in the recycle bin or cannot be resolved
+     * @return the table, or {@code null} if the name is not in the recycle bin or cannot be resolved
      */
-    private TableId getRecycleBinOriginalTableId(TableId recycleBinTableId) {
+    private RecycleBinTable getRecycleBinTable(TableId recycleBinTableId) {
         final String name = recycleBinTableId.table();
-        final TableId cached = recycleBinTableIds.get(name);
+        final RecycleBinTable cached = recycleBinTables.get(name);
         if (cached != null) {
             return cached;
         }
@@ -1675,19 +1718,15 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             recycleBinRetryTimes.remove(name);
         }
         try {
-            final TableId original = queryRecycleBinOriginalTable(recycleBinTableId);
-            if (original == null) {
+            final RecycleBinTable table = queryRecycleBinTable(recycleBinTableId);
+            if (table == null) {
                 // not in the recycle bin (any more), ask again later rather than for every row
                 recycleBinRetryTimes.put(name, now + RECYCLE_BIN_RETRY_MS);
             }
             else {
-                recycleBinTableIds.put(name, original);
-                if (!tableFilter.isIncluded(original)) {
-                    LOGGER.warn("Skipping changes of table '{}', which is in the recycle bin as '{}' and does not match filters.",
-                            original, name);
-                }
+                recycleBinTables.put(name, table);
             }
-            return original;
+            return table;
         }
         catch (SQLException e) {
             // the warning is logged once for the name until the lookup is repeated
@@ -1699,22 +1738,30 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     }
 
     /**
-     * Queries the recycle bin for the original table of a recycle bin name, with the connection that is also used
-     * to reselect LOB values, which is not the connection that is mining.
+     * Queries the recycle bin for the table of a recycle bin name, with the connection that is also used to reselect
+     * LOB values, which is not the connection that is mining. {@code BASE_OBJECT} is the object id of the table, also
+     * for a partitioned one.
      *
      * @param recycleBinTableId the table id with the recycle bin name, should not be {@code null}
-     * @return the original table id, or {@code null} if the name is not in the recycle bin
+     * @return the table, or {@code null} if the name is not in the recycle bin
      * @throws SQLException if a database exception occurred
      */
     @VisibleForTesting
-    protected TableId queryRecycleBinOriginalTable(TableId recycleBinTableId) throws SQLException {
+    protected RecycleBinTable queryRecycleBinTable(TableId recycleBinTableId) throws SQLException {
         return getLobReselectConnection().prepareQueryAndMap(
-                "SELECT OWNER, ORIGINAL_NAME FROM DBA_RECYCLEBIN WHERE OBJECT_NAME=? AND OWNER=? AND TYPE='TABLE'",
+                "SELECT OWNER, ORIGINAL_NAME, BASE_OBJECT FROM DBA_RECYCLEBIN WHERE OBJECT_NAME=? AND OWNER=? AND TYPE='TABLE'",
                 ps -> {
                     ps.setString(1, recycleBinTableId.table());
                     ps.setString(2, recycleBinTableId.schema());
                 },
-                rs -> rs.next() ? new TableId(recycleBinTableId.catalog(), rs.getString(1), rs.getString(2)) : null);
+                rs -> {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    final long objectId = rs.getLong(3);
+                    return new RecycleBinTable(new TableId(recycleBinTableId.catalog(), rs.getString(1), rs.getString(2)),
+                            objectId > 0 ? objectId : null);
+                });
     }
 
     private static boolean isRecycleBinName(String tableName) {
