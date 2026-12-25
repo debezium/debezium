@@ -169,6 +169,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         this.connectorConfig = connectorConfig;
         this.connectionFactory = connectionFactory;
         this.primaryObjectLookups = new LRUCacheMap<>(connectorConfig.getObjectIdToTableIdCacheSize());
+        this.excludedTableObjectIds = new LRUCacheMap<>(connectorConfig.getObjectIdToTableIdCacheSize());
+        this.warnedExcludedObjectIds = new LRUCacheMap<>(connectorConfig.getObjectIdToTableIdCacheSize());
         this.streamingConnection = connectionFactory.streamingConnectionFactory().mainConnection();
         this.dispatcher = dispatcher;
         this.errorHandler = errorHandler;
@@ -288,7 +290,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     }
 
     private OracleConnection getLobReselectConnection() throws SQLException {
-        // The streaming connection is busy with the mining session, and is not in the pluggable database
+        // The streaming connection is busy with the mining session, and is not in the pluggable database.
+        // This connection also serves the recycle bin lookups.
         if (lobReselectConnection == null) {
             lobReselectConnection = new OracleConnection(getConfig(), false);
         }
@@ -409,6 +412,52 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     @Deprecated
     protected boolean isUsingCatalogInRedoStrategy() {
         return OracleConnectorConfig.LogMiningStrategy.CATALOG_IN_REDO.equals(connectorConfig.getLogMiningStrategy());
+    }
+
+    private static final int MAX_RECYCLE_BIN_CACHE_SIZE = 1000;
+
+    /** Original tables of recycle bin names that were already resolved, the oldest entry is evicted first */
+    private final Map<String, TableId> recycleBinTableIds = new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, TableId> eldest) {
+            return size() > MAX_RECYCLE_BIN_CACHE_SIZE;
+        }
+    };
+
+    private static final long RECYCLE_BIN_RETRY_MS = 60_000L;
+
+    /** Recycle bin names for which the lookup found nothing or failed, with the time when it is repeated */
+    private final Map<String, Long> recycleBinRetryTimes = new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+            return size() > MAX_RECYCLE_BIN_CACHE_SIZE;
+        }
+    };
+
+    /**
+     * Tables that were created or dropped and are not captured, by object id, as far as the connector has seen
+     * their DDL. LogMiner reports the changes of such a table, once it is purged, as {@code OBJ# <id>}.
+     */
+    private final LRUCacheMap<Long, TableId> excludedTableObjectIds;
+
+    /** Object ids of excluded tables for which the skipped changes were already warned about */
+    private final LRUCacheMap<Long, Boolean> warnedExcludedObjectIds;
+
+    /**
+     * Whether changes of tables dropped before their redo was mined are recovered, see
+     * {@link OracleConnectorConfig#LOG_MINING_DROPPED_TABLE_RECOVERY}.
+     */
+    protected boolean isDroppedTableRecovery() {
+        return connectorConfig.isLogMiningDroppedTableRecovery();
+    }
+
+    /**
+     * Whether a dictionary mismatch (STATUS=2) of the given event is expected and handled, which is the case
+     * when the strategy allows the dictionary to drift from the redo and, with the dropped table recovery, for
+     * changes of a dropped table (named {@code OBJ# <id>} or {@code BIN$...}).
+     */
+    protected boolean isDictionaryMismatchTolerated(LogMinerEventRow event) {
+        return isDictionaryMismatchPossible() || (isDroppedTableRecovery() && isObjectIdName(event.getTableName()));
     }
 
     protected boolean isDictionaryMismatchPossible() {
@@ -816,7 +865,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         // be backward compatible, only trigger this behavior if there is an error reason when
         // STATUS=2 in the INFO column.
         if (event.hasErrorStatus() && !Strings.isNullOrBlank(event.getInfo())) {
-            if (!isDictionaryMismatchPossible() || !isTableKnown(event.getTableId())) {
+            if (!isDictionaryMismatchTolerated(event) || !isTableKnown(event.getTableId())) {
                 // Fail-fast: The SQL_REDO column is not valid and cannot be parsed
                 notifyEventProcessingFailure(event, null);
                 return;
@@ -856,6 +905,15 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             final TableId tableId = event.getTableId();
             final Table table = getSchema().tableFor(tableId);
             if (table == null) {
+                return;
+            }
+
+            if (isDroppedTableRecovery() && event.hasErrorStatus() && !Strings.isNullOrBlank(event.getInfo())) {
+                // LogMiner reports the redo of a LOB locator it cannot reconstruct (the dictionary version of the
+                // object is not available, e.g. the table was dropped or altered) as "Dictionary Version Mismatch",
+                // which carries neither the row nor the column, so the LOB value cannot be read. Never emit the row
+                // without its LOB content silently.
+                notifyUnreadableLobFailure(event);
                 return;
             }
 
@@ -1492,7 +1550,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                         getMetrics(),
                         truncateReceiver));
 
-        if (isDictionaryMismatchPossible()) {
+        if (isDictionaryMismatchPossible() || isDroppedTableRecovery()) {
             // Remove table from the column-based parser cache
             // It will be refreshed on the next DML event that requires special parsing
             reconstructColumnDmlParser.removeTableFromCache(tableId);
@@ -1553,13 +1611,179 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      */
     protected boolean isNonSchemaChangeEventSkipped(LogMinerEventRow event) {
         final TableId tableId = event.getTableId();
-        if (tableId != null && !EventType.DDL.equals(event.getEventType()) && !tableFilter.isIncluded(tableId)) {
-            if (isNonIncludedTableSkipped(event)) {
-                LOGGER.debug("Skipping change associated with table '{}' which does not match filters.", tableId);
+        if (tableId != null && !EventType.DDL.equals(event.getEventType())) {
+            if (isDroppedTableRecovery() && !isDictionaryMismatchPossible() && isObjectIdName(tableId.table())) {
+                return isDroppedObjectSkippedWithRecovery(event);
+            }
+            if (!tableFilter.isIncluded(tableId)) {
+                if (isNonIncludedTableSkipped(event)) {
+                    LOGGER.debug("Skipping change associated with table '{}' which does not match filters.", tableId);
+                    return true;
+                }
+            }
+            else if (isDroppedObjectSkipped(event)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Resolves a change of a dropped table, named {@code OBJ# <id>} (purged) or {@code BIN$...} (recycle bin),
+     * with the dropped table recovery, for a strategy that does not tolerate a dictionary mismatch otherwise.
+     * <p>
+     * The object id of the row names the table if the connector registered the table, either from the snapshot
+     * or from the {@code CREATE TABLE} it read from the redo. The change then continues under the name of the
+     * table, and is skipped if the filters do not capture it. A change of a table the connector read the DDL of
+     * but does not capture is skipped with a warning. A change of a recycle bin table that is unknown by object id
+     * is decided by the original name in the recycle bin. Anything else cannot be told apart from a captured
+     * table that is lost, so it is handled as an unresolvable object according to the failure handling mode.
+     *
+     * @param event the event, should not be {@code null}
+     * @return true if the event should be skipped, false otherwise
+     */
+    private boolean isDroppedObjectSkippedWithRecovery(LogMinerEventRow event) {
+        final TableId resolvedTableId = getSchema().getTableIdByObjectId(event.getObjectId(), null);
+        if (resolvedTableId != null) {
+            event.setTableId(resolvedTableId);
+            return !tableFilter.isIncluded(resolvedTableId);
+        }
+
+        final TableId excludedTableId = excludedTableObjectIds.get(event.getObjectId());
+        if (excludedTableId != null) {
+            if (warnedExcludedObjectIds.get(event.getObjectId()) == null) {
+                warnedExcludedObjectIds.put(event.getObjectId(), Boolean.TRUE);
+                LOGGER.warn("Skipping changes of table '{}' (object id {}), which was dropped and does not match filters.",
+                        excludedTableId, event.getObjectId());
+            }
+            return true;
+        }
+
+        if (isRecycleBinName(event.getTableId().table())) {
+            final TableId originalTableId = getRecycleBinOriginalTableId(event.getTableId());
+            if (originalTableId != null && !tableFilter.isIncluded(originalTableId)) {
+                return true;
+            }
+        }
+
+        notifyUnresolvableObjectFailure(event);
+        return true;
+    }
+
+    /**
+     * Learns the object id of a table that is not captured from its DDL, so that the changes of the table can be
+     * recognized after it is dropped and purged.
+     *
+     * @param event the DDL event, should not be {@code null}
+     */
+    private void registerExcludedTableObjectId(LogMinerEventRow event) {
+        final TableId tableId = event.getTableId();
+        if (isDroppedTableRecovery() && tableId != null && !isObjectIdName(tableId.table()) && event.getObjectId() > 0) {
+            final String ddl = event.getRedoSql();
+            if (ddl != null && ddl.stripLeading().regionMatches(true, 0, "create", 0, 6)) {
+                excludedTableObjectIds.put(event.getObjectId(), tableId);
+            }
+        }
+    }
+
+    /**
+     * Check whether a change of a table in the recycle bin is for a table that the connector does not capture.
+     * <p>
+     * Once a table is dropped, LogMiner no longer reports its changes under the table name but as
+     * {@code BIN$...} (the table is in the recycle bin), with a dictionary mismatch status. A filter that accepts
+     * everything but an explicit exclusion (an exclude list, a negative lookahead or an include list of a whole
+     * schema) accepts that name, so the change would reach the point where a dictionary mismatch stops the
+     * connector, even if the table was never captured. The recycle bin keeps the original name of the table,
+     * so the filters can be applied to it. The change is skipped only if the filters exclude the original table.
+     * In every other case, including a table that is no longer in the recycle bin, nothing changes.
+     * <p>
+     * Tables that were dropped with {@code PURGE} are reported as {@code OBJ# <id>}, which says nothing about
+     * the table, so they are not handled here. Strategies that handle a dictionary mismatch resolve these changes
+     * on their own.
+     *
+     * @param event the event, should not be {@code null}
+     * @return true if the event should be skipped, false otherwise
+     */
+    private boolean isDroppedObjectSkipped(LogMinerEventRow event) {
+        if (isDictionaryMismatchPossible() || !isRecycleBinName(event.getTableId().table())) {
+            return false;
+        }
+
+        final TableId originalTableId = getRecycleBinOriginalTableId(event.getTableId());
+        if (originalTableId == null || tableFilter.isIncluded(originalTableId)) {
+            return false;
+        }
+
+        LOGGER.debug("Skipping change of table '{}' that is in the recycle bin as '{}' and does not match filters.",
+                originalTableId, event.getTableId().table());
+        return true;
+    }
+
+    /**
+     * Get the original table of a recycle bin name.
+     *
+     * @param recycleBinTableId the table id with the recycle bin name, should not be {@code null}
+     * @return the original table id, or {@code null} if the name is not in the recycle bin or cannot be resolved
+     */
+    private TableId getRecycleBinOriginalTableId(TableId recycleBinTableId) {
+        final String name = recycleBinTableId.table();
+        final TableId cached = recycleBinTableIds.get(name);
+        if (cached != null) {
+            return cached;
+        }
+        final long now = getClock().currentTimeInMillis();
+        final Long retryTime = recycleBinRetryTimes.get(name);
+        if (retryTime != null) {
+            if (now < retryTime) {
+                return null;
+            }
+            recycleBinRetryTimes.remove(name);
+        }
+        try {
+            final TableId original = queryRecycleBinOriginalTable(recycleBinTableId);
+            if (original == null) {
+                // not in the recycle bin (any more), ask again later rather than for every row
+                recycleBinRetryTimes.put(name, now + RECYCLE_BIN_RETRY_MS);
+            }
+            else {
+                recycleBinTableIds.put(name, original);
+                if (!tableFilter.isIncluded(original)) {
+                    LOGGER.warn("Skipping changes of table '{}', which is in the recycle bin as '{}' and does not match filters.",
+                            original, name);
+                }
+            }
+            return original;
+        }
+        catch (SQLException e) {
+            // the warning is logged once for the name until the lookup is repeated
+            recycleBinRetryTimes.put(name, now + RECYCLE_BIN_RETRY_MS);
+            LOGGER.warn("Cannot find the original table of '{}' in the recycle bin, the changes are not skipped.", recycleBinTableId, e);
+            closeLobReselectConnection();
+            return null;
+        }
+    }
+
+    /**
+     * Queries the recycle bin for the original table of a recycle bin name, with the connection that is also used
+     * to reselect LOB values, which is not the connection that is mining.
+     *
+     * @param recycleBinTableId the table id with the recycle bin name, should not be {@code null}
+     * @return the original table id, or {@code null} if the name is not in the recycle bin
+     * @throws SQLException if a database exception occurred
+     */
+    @VisibleForTesting
+    protected TableId queryRecycleBinOriginalTable(TableId recycleBinTableId) throws SQLException {
+        return getLobReselectConnection().prepareQueryAndMap(
+                "SELECT OWNER, ORIGINAL_NAME FROM DBA_RECYCLEBIN WHERE OBJECT_NAME=? AND OWNER=? AND TYPE='TABLE'",
+                ps -> {
+                    ps.setString(1, recycleBinTableId.table());
+                    ps.setString(2, recycleBinTableId.schema());
+                },
+                rs -> rs.next() ? new TableId(recycleBinTableId.catalog(), rs.getString(1), rs.getString(2)) : null);
+    }
+
+    private static boolean isRecycleBinName(String tableName) {
+        return tableName.startsWith("BIN$") && tableName.endsWith("==$0") && tableName.length() == 30;
     }
 
     /**
@@ -1570,6 +1794,9 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      */
     protected boolean isSchemaChangeEventSkipped(LogMinerEventRow event) {
         final TableId tableId = event.getTableId();
+        if (tableId != null && !tableFilter.isIncluded(tableId)) {
+            registerExcludedTableObjectId(event);
+        }
         final boolean skipEvent = getConfig().getLogMiningSchemaChangesUsernameExcludes().stream()
                 .anyMatch(name -> name.equalsIgnoreCase(event.getUserName()));
 
@@ -1617,7 +1844,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         try {
             try {
                 final LogMinerDmlParser parser;
-                if (event.hasErrorStatus() && !Strings.isNullOrBlank(event.getInfo()) && isDictionaryMismatchPossible()) {
+                if (event.hasErrorStatus() && !Strings.isNullOrBlank(event.getInfo()) && isDictionaryMismatchTolerated(event)) {
                     parser = reconstructColumnDmlParser;
                 }
                 else {
@@ -1701,6 +1928,35 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                     "An {} event with SCN {} cannot be parsed. This event will be ignored and skipped.",
                     event.getEventType(),
                     event.getScn());
+        }
+    }
+
+    /**
+     * Handle the LOB content of a captured table that LogMiner cannot reconstruct because the table was dropped
+     * before its redo was mined. The event processing failure handling mode decides, by default the connector stops.
+     *
+     * @param event the event, should not be {@code null}
+     */
+    protected void notifyUnreadableLobFailure(LogMinerEventRow event) {
+        final String message = String.format(
+                "LogMiner cannot read the LOB value of table '%s' (object id %s) in the %s event with SCN %s: %s. "
+                        + "The table was probably dropped before its redo was mined, so its LOB content is not available.",
+                event.getTableId(),
+                event.getObjectId(),
+                event.getEventType(),
+                event.getScn(),
+                event.getInfo());
+
+        switch (getConfig().getEventProcessingFailureHandlingMode()) {
+            case FAIL -> {
+                Loggings.logErrorAndTraceRecord(LOGGER, event, message);
+                throw new DebeziumException(message);
+            }
+            case WARN -> {
+                Loggings.logWarningAndTraceRecord(LOGGER, event, message + " The LOB content is missing in the emitted event.");
+                getMetrics().incrementWarningCount();
+            }
+            default -> Loggings.logDebugAndTraceRecord(LOGGER, event, message + " The LOB content is missing in the emitted event.");
         }
     }
 
@@ -1952,12 +2208,18 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * @return true if the table lookup should be done by object identifier, false otherwise
      */
     private boolean isTableLookupByObjectIdRequired(LogMinerEventRow event) {
-        final String tableName = event.getTableId().table();
+        return isObjectIdName(event.getTableId().table());
+    }
+
+    private boolean isObjectIdName(String tableName) {
+        if (tableName == null) {
+            return false;
+        }
         if (tableName.startsWith("OBJ# ")) {
             // This is a table that has been dropped and purged
             return true;
         }
-        else if (tableName.startsWith("BIN$") && tableName.endsWith("==$0") && tableName.length() == 30) {
+        else if (isRecycleBinName(tableName)) {
             // This is a table that has been dropped, but not yet purged from the RECYCLEBIN
             return true;
         }

@@ -5445,6 +5445,19 @@ ifdef::community[]
 This configuration is ignored when using the XStream or OpenLogReplicator adapters.
 endif::community[]
 
+|[[oracle-property-log-mining-dropped-table-recovery]]<<oracle-property-log-mining-dropped-table-recovery, `+log.mining.dropped.table.recovery+`>>
+|`false`
+|Specifies whether changes of a table that was dropped, to the recycle bin or purged, before the connector mined its redo are resolved instead of being lost or stopping the connector.
+LogMiner reports such changes with the name `OBJ# <id>` or `BIN$...` and a dictionary mismatch status.
+When set to `true`, the connector also fetches these rows, and resolves the table by its object id, which the connector registers from the snapshot or from the `CREATE TABLE` statement that it reads from the redo.
+Changes of a table that the connector does not capture are skipped with a warning.
+A change that cannot be attributed to a table, and the value of a LOB column that LogMiner cannot read, are handled according to `event.processing.failure.handling.mode`: the connector stops by default and never skips them silently.
+The `hybrid` and `dictionary_from_file` strategies always fetch the `OBJ#` rows, for them the property adds the recycle bin rows and the handling of unresolved objects described here.
+When set to `false` (the default), the `online_catalog` and `redo_log_catalog` strategies do not fetch rows of a table that is dropped before its redo is mined, so changes of a captured table are not emitted, and a dropped table that is not captured can stop the connector.
+Note that when set to `true`, a captured table that is dropped while the connector is down is no longer silently skipped on restart: a change that the connector cannot read stops it, which differs from the behavior documented in DBZ-4842.
+When the DDL of a table is executed by a user listed in `log.mining.schema.changes.username.exclude.list`, such as `SYS`, the connector does not read it, so it cannot resolve the changes of that table after it is dropped.
+The connector also reads the `CREATE TABLE` statements of tables it does not capture, when `schema.history.internal.store.only.captured.tables.ddl` is `true`, to recognize them later.
+
 |[[oracle-property-lob-enabled]]<<oracle-property-lob-enabled, `+lob.enabled+`>>
 |`false`
 |Controls whether or not large object (CLOB or BLOB) column values are emitted in change events.
