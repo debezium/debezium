@@ -81,6 +81,12 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
     }
 
     public void setDatabaseIncarnation(String databaseIncarnation) {
+        if (!Objects.equals(this.databaseIncarnation, databaseIncarnation)) {
+            // The cached lookups were made without preferring the tables of this incarnation
+            objectIdToTableId.keySet().clear();
+            unknownObjectIds.keySet().clear();
+            lastObjectTableIdLookup = null;
+        }
         this.databaseIncarnation = databaseIncarnation;
     }
 
@@ -484,7 +490,10 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
     private void buildAndRegisterTableObjectIdReferences(Table table) {
         final Attribute attribute = table.attributeWithName(ATTRIBUTE_OBJECT_ID);
         if (attribute != null) {
-            objectIdToTableId.put(attribute.asLong(), table.id());
+            // A table of another incarnation can have the object id of a current one, the lookup chooses between them
+            if (databaseIncarnation == null || isOfCurrentIncarnation(table)) {
+                objectIdToTableId.put(attribute.asLong(), table.id());
+            }
             unknownObjectIds.remove(attribute.asLong());
             // The last lookup may have recorded this object id as unknown before the table was registered,
             // so it must not keep answering for it.
@@ -546,7 +555,13 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
         return (long) column.length() * getMaxBytesPerChar(characterSet) > MAX_STANDARD_STRING_BYTES;
     }
 
+    private boolean isOfCurrentIncarnation(Table table) {
+        final Attribute attribute = table.attributeWithName(ATTRIBUTE_OBJECT_ID_INCARNATION);
+        return attribute != null && databaseIncarnation.equals(attribute.asString());
+    }
+
     private TableId tableObjectIdToTableId(Long tableObjectId, Long dataObjectId) {
+        TableId ofOtherIncarnation = null;
         for (TableId tableId : tableIds()) {
             final Table table = tableFor(tableId);
             final Attribute attribute = table.attributeWithName(ATTRIBUTE_OBJECT_ID);
@@ -558,9 +573,18 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
                         continue;
                     }
                 }
+                if (databaseIncarnation != null && !isOfCurrentIncarnation(table)) {
+                    // Used only when no table of the current incarnation has the object id
+                    ofOtherIncarnation = table.id();
+                    continue;
+                }
                 LOGGER.debug("Table lookup for object {} resolved to '{}'", tableObjectId, table.id());
                 return table.id();
             }
+        }
+        if (ofOtherIncarnation != null) {
+            LOGGER.debug("Table lookup for object {} resolved to '{}' of another incarnation", tableObjectId, ofOtherIncarnation);
+            return ofOtherIncarnation;
         }
         // A non-null placeholder must be inserted for non-existing value to avoid the expensive
         // look-up across the table schemas in future calls, so inserting explicitly non-existing

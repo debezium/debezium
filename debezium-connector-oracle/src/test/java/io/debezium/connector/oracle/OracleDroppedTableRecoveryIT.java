@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.StandardOpenOption;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -1020,6 +1021,29 @@ public class OracleDroppedTableRecoveryIT extends AbstractAsyncEngineConnectorTe
 
         final AtomicReference<String> completion = new AtomicReference<>();
         assertThat(runAndCollect(config(true, false).build(), completion)).containsExactly("c:id=3 data=a3 extra=null");
+        assertThat(completion.get()).isNull();
+    }
+
+    /** As after RESETLOGS: the history also has a lost table with the object id of the captured one */
+    @Test
+    @FixFor("debezium/dbz#3365")
+    public void shouldRecoverTableWhenTableOfAnotherIncarnationHasTheSameObjectId() throws Exception {
+        this.filter = Filter.SCHEMA_REGEX;
+        prepare(PLAIN_TABLE, true, false);
+        final List<String> history = java.nio.file.Files.readAllLines(TestHelper.SCHEMA_HISTORY_PATH);
+        final String recorded = history.stream()
+                .filter(line -> line.contains("DBZ_CAP") && line.contains("OBJECT_ID_INCARNATION"))
+                .reduce((first, second) -> second)
+                .orElseThrow();
+        // appended as the last record, so it is the one that was registered last
+        java.nio.file.Files.writeString(TestHelper.SCHEMA_HISTORY_PATH, recorded.replace("DBZ_CAP", "DBZ_LOST")
+                .replaceAll("(\"name\":\"OBJECT_ID_INCARNATION\",\"value\":\")[^\"]+", "$11:2000-01-01 00:00:00")
+                + System.lineSeparator(), StandardOpenOption.APPEND);
+        changeAndDrop(true);
+
+        final AtomicReference<String> completion = new AtomicReference<>();
+        assertThat(runAndCollect(config(true, false).build(), completion))
+                .containsExactly("c:id=2 data=a2", "u:id=1 data=u1", "c:id=3 data=a3", "u:id=2 data=u2", "d:id=3 data=a3");
         assertThat(completion.get()).isNull();
     }
 

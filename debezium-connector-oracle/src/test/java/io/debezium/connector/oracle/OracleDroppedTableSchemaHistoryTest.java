@@ -69,6 +69,7 @@ public class OracleDroppedTableSchemaHistoryTest {
     private OraclePartition partition;
     private String tableIncludeList = "DEBEZIUM\\..*";
     private String miningStrategy = "online_catalog";
+    private int objectIdCacheSize = 256;
 
     @AfterEach
     void after() {
@@ -496,6 +497,104 @@ public class OracleDroppedTableSchemaHistoryTest {
                 .isNull();
     }
 
+    /** After RESETLOGS a new table can get the object id of a table that was lost and is still in the history */
+    @ParameterizedTest
+    @CsvSource({ "DBZ_A,DBZ_B,true", "DBZ_A,DBZ_B,false", "DBZ_B,DBZ_A,true", "DBZ_B,DBZ_A,false" })
+    @FixFor("debezium/dbz#3365")
+    public void shouldResolveObjectIdToTableOfCurrentIncarnation(String lost, String current, boolean lostFirst) throws Exception {
+        final OracleDatabaseSchema schema = createSchema("logminer", true);
+        final Table lostTable = tableOfIncarnation(lost, "100:2026-01-01 10:00:00");
+        final Table currentTable = tableOfIncarnation(current, "200:2026-01-02 10:00:00");
+        for (Table table : lostFirst ? List.of(lostTable, currentTable) : List.of(currentTable, lostTable)) {
+            schema.applySchemaChange(event(SchemaChangeEvent.SchemaChangeEventType.CREATE, table, 50, 60L));
+        }
+
+        final OracleDatabaseSchema recovered = recover(true, 300);
+        // looked up before the incarnation is known, the result must not be kept
+        recovered.getTableIdByObjectId(1L, null);
+        recovered.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        assertThat(recovered.getTableIdByObjectId(1L, null)).isEqualTo(currentTable.id());
+
+        // marking the lost table does not make it the table of the object id, now or after a restart
+        recovered.recordUnknownColumnOrder(partition, offsetContext(300, null), lostTable.id());
+        assertThat(recovered.getTableIdByObjectId(1L, null)).isEqualTo(currentTable.id());
+        final OracleDatabaseSchema restarted = recover(true, 300);
+        restarted.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        assertThat(restarted.getTableIdByObjectId(1L, null)).isEqualTo(currentTable.id());
+
+        // nor does registering it while streaming
+        restarted.applySchemaChange(event(SchemaChangeEvent.SchemaChangeEventType.ALTER, lostTable, 300, 310L));
+        assertThat(restarted.getTableIdByObjectId(1L, null)).isEqualTo(currentTable.id());
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "DBZ_A,DBZ_B", "DBZ_B,DBZ_A" })
+    @FixFor("debezium/dbz#3365")
+    public void shouldResolveObjectIdToTableOfCurrentIncarnationOnceItLeftTheCache(String lost, String current) throws Exception {
+        objectIdCacheSize = 1;
+        final OracleDatabaseSchema schema = createSchema("logminer", true);
+        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        schema.getTables().overwriteTable(tableOfIncarnation(current, "200:2026-01-02 10:00:00"));
+        schema.getTables().overwriteTable(tableOfIncarnation(lost, "100:2026-01-01 10:00:00"));
+        schema.getTables().overwriteTable(table(2));
+        final TableId currentId = new TableId("ORCLPDB1", "DEBEZIUM", current);
+
+        for (int round = 0; round < 2; round++) {
+            assertThat(schema.getTableIdByObjectId(1L, null)).isEqualTo(currentId);
+            // the only entry of the cache is taken by another object id
+            assertThat(schema.getTableIdByObjectId(2L, null)).isEqualTo(TABLE_ID);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "DBZ_A,DBZ_B", "DBZ_B,DBZ_A" })
+    @FixFor("debezium/dbz#3365")
+    public void shouldResolveObjectIdWithDataObjectIdToTableOfCurrentIncarnation(String lost, String current) throws Exception {
+        final OracleDatabaseSchema schema = createSchema("logminer", true);
+        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        for (Table table : List.of(tableOfIncarnation(lost, "100:2026-01-01 10:00:00"),
+                tableOfIncarnation(current, "200:2026-01-02 10:00:00"))) {
+            schema.getTables().overwriteTable(table.edit()
+                    .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_DATA_OBJECT_ID).value(5L).create())
+                    .create());
+        }
+
+        assertThat(schema.getTableIdByObjectId(1L, 5L)).isEqualTo(new TableId("ORCLPDB1", "DEBEZIUM", current));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    public void shouldKeepCachedLookupsWhenIncarnationIsSetAgain() throws Exception {
+        final OracleDatabaseSchema schema = Mockito.spy(createSchema("logminer", true));
+        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        schema.getTables().overwriteTable(tableOfIncarnation("DBZ_A", "200:2026-01-02 10:00:00"));
+        schema.getTableIdByObjectId(1L, null);
+        schema.getTableIdByObjectId(2L, null);
+        Mockito.clearInvocations(schema);
+
+        // as at a log switch
+        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        schema.getTableIdByObjectId(1L, null);
+        schema.getTableIdByObjectId(2L, null);
+
+        Mockito.verify(schema, Mockito.never()).tableIds();
+    }
+
+    /** Without the recovery no incarnation is set, and the table that was registered last has the object id */
+    @ParameterizedTest
+    @CsvSource({ "DBZ_A,DBZ_B", "DBZ_B,DBZ_A" })
+    @FixFor("debezium/dbz#3365")
+    public void shouldResolveObjectIdToLastRegisteredTableWithoutIncarnation(String first, String last) throws Exception {
+        final OracleDatabaseSchema schema = createSchema("logminer", false);
+
+        schema.applySchemaChange(event(SchemaChangeEvent.SchemaChangeEventType.CREATE,
+                tableOfIncarnation(first, "200:2026-01-02 10:00:00"), 50, 60L));
+        schema.applySchemaChange(event(SchemaChangeEvent.SchemaChangeEventType.CREATE,
+                tableOfIncarnation(last, "100:2026-01-01 10:00:00"), 50, 60L));
+
+        assertThat(schema.getTableIdByObjectId(1L, null)).isEqualTo(new TableId("ORCLPDB1", "DEBEZIUM", last));
+    }
+
     /** The hybrid strategy records object ids without the recovery */
     @ParameterizedTest
     @ValueSource(strings = { "online_catalog", "hybrid" })
@@ -568,6 +667,13 @@ public class OracleDroppedTableSchemaHistoryTest {
             Mockito.when(rs.getString(1)).thenReturn("300:2026-01-03 10:00:00");
             assertThat(connection.getDatabaseIncarnation()).isEqualTo("300:2026-01-03 10:00:00");
         }
+    }
+
+    private static Table tableOfIncarnation(String name, String incarnation) {
+        return table(1).edit()
+                .tableId(new TableId("ORCLPDB1", "DEBEZIUM", name))
+                .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION).value(incarnation).create())
+                .create();
     }
 
     private static String incarnation(OracleDatabaseSchema schema) {
@@ -664,6 +770,7 @@ public class OracleDroppedTableSchemaHistoryTest {
                 .with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, recovery)
                 .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, tableIncludeList)
                 .with(OracleConnectorConfig.LOG_MINING_STRATEGY, miningStrategy)
+                .with(OracleConnectorConfig.OBJECT_ID_CACHE_SIZE, objectIdCacheSize)
                 .with(OracleConnectorConfig.SCHEMA_HISTORY, FileSchemaHistory.class)
                 .with(SchemaHistory.SKIP_UNPARSEABLE_DDL_STATEMENTS, skipUnparseableDdl)
                 .with(FileSchemaHistory.FILE_PATH, directory.resolve("history"))

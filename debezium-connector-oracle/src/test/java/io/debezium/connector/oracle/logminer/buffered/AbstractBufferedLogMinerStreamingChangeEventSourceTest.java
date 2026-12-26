@@ -2396,6 +2396,30 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({ "DBZ_A,DBZ_B", "DBZ_B,DBZ_A" })
+    @FixFor("debezium/dbz#3365")
+    void shouldEmitRowToTableOfCurrentIncarnationWhenLostTableHasTheSameObjectId(String lost, String current) throws Exception {
+        // the history is recovered before the incarnation of the database is read
+        schema.setDatabaseIncarnation(null);
+        registerTableWithObjectId(current, 250285L);
+        registerTableWithObjectId(lost, 250285L);
+        final TableId lostId = TableId.parse("ORCLPDB1.DEBEZIUM." + lost);
+        schema.refresh(schema.tableFor(lostId).edit()
+                .removeAttribute(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION)
+                .addAttribute(incarnationAttribute("1:2000-01-01 00:00:00"))
+                .create());
+        schema.setDatabaseIncarnation(INCARNATION);
+
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_.").build())) {
+            final LogMinerEventRow event = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L);
+            source.processEvent(event);
+
+            assertThat(event.getTableId()).isEqualTo(TableId.parse("ORCLPDB1.DEBEZIUM." + current));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
     @Test
     @FixFor("debezium/dbz#3365")
     void shouldReadIncarnationAgainWhenReconnected() throws Exception {
