@@ -93,6 +93,7 @@ public class UnbufferedStreamingChangeEventSourceTest extends AbstractAsyncEngin
 
     private static final String TABLE_NAME = "TEST_TABLE";
     private static final String TRANSACTION_ID_1 = "1234567890";
+    private static final String TRANSACTION_ID_2 = "9876543210";
     private static final String ROW_ID = "AAAAAAAAAAAAAAAAAB";
     private static final int THREAD_ID = 1;
     private static final String ORA_01368 = "ORA-01368: redo log file header mismatch";
@@ -198,6 +199,61 @@ public class UnbufferedStreamingChangeEventSourceTest extends AbstractAsyncEngin
             final SQLException error = new SQLException("ORA-01013: user requested cancel of current operation", null, 1013);
             assertThatThrownBy(() -> source.executeAndProcessQuery(failingStatement(error))).isSameAs(error);
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3385")
+    public void testDdlIsDispatchedWhenAnotherTransactionCommitsBeforeItsCommit() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.processEvent(getEventRow(EventType.COMMIT, 15, TRANSACTION_ID_2, 15));
+            source.processEvent(getEventRow(EventType.START, 10, TRANSACTION_ID_1, 20));
+            source.processEvent(getEventRow(EventType.DDL, 12, TRANSACTION_ID_1, 20));
+            verifySchemaChanges(0);
+
+            source.processEvent(getEventRow(EventType.COMMIT, 20, TRANSACTION_ID_1, 20));
+            verifySchemaChanges(1);
+
+            // The last transaction is read again in the next mining pass
+            source.processEvent(getEventRow(EventType.START, 10, TRANSACTION_ID_1, 20));
+            source.processEvent(getEventRow(EventType.DDL, 12, TRANSACTION_ID_1, 20));
+            source.processEvent(getEventRow(EventType.COMMIT, 20, TRANSACTION_ID_1, 20));
+            verifySchemaChanges(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3385")
+    public void testTruncateDoesNotMoveTheCommitScnBack() throws Exception {
+        try (var source = getChangeEventSource(getConfig().build())) {
+            offsetContext.getCommitScn().recordCheckpoint(getEventRow(EventType.COMMIT, 20, TRANSACTION_ID_1, 20));
+
+            source.handleTruncateEvent(getEventRow(EventType.DDL, 12, TRANSACTION_ID_1, 20));
+
+            Mockito.verify(dispatcher).dispatchDataChangeEvent(any(), any(), argThat(emitter -> emitter.getOperation() == Operation.TRUNCATE));
+            assertThat(offsetContext.getCommitScn().getMaxCheckpointScn()).isEqualTo(Scn.valueOf(20));
+        }
+    }
+
+    private void verifySchemaChanges(int count) throws InterruptedException {
+        Mockito.verify(dispatcher, Mockito.times(count)).dispatchSchemaChangeEvent(any(), any(), any(), any());
+    }
+
+    private LogMinerEventRow getEventRow(EventType type, long scn, String transactionId, long commitScn) {
+        final LogMinerEventRow row = Mockito.mock(LogMinerEventRow.class);
+        Mockito.when(row.getEventType()).thenReturn(type);
+        Mockito.when(row.getTransactionId()).thenReturn(transactionId);
+        Mockito.when(row.getScn()).thenReturn(Scn.valueOf(scn));
+        Mockito.when(row.getCommitScn()).thenReturn(Scn.valueOf(commitScn));
+        Mockito.when(row.getThread()).thenReturn(THREAD_ID);
+        Mockito.when(row.getChangeTime()).thenReturn(Instant.now());
+        Mockito.when(row.getUserName()).thenReturn(TestHelper.SCHEMA_USER);
+        if (type == EventType.DDL) {
+            Mockito.when(row.getInfo()).thenReturn("USER DDL (PlSql=0 RecDep=0)");
+            Mockito.when(row.getTableName()).thenReturn(TABLE_NAME);
+            Mockito.when(row.getTableId()).thenReturn(TableId.parse("ORCLPDB1.DEBEZIUM." + TABLE_NAME));
+            Mockito.when(row.getRedoSql()).thenReturn("ALTER TABLE " + TABLE_NAME + " ADD C NUMBER;");
+        }
+        return row;
     }
 
     private static PreparedStatement failingStatement(SQLException error) throws SQLException {
