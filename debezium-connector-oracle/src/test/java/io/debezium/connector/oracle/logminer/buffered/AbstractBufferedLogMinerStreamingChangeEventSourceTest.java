@@ -124,6 +124,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     private static final String ORA_00310 = "ORA-00310: archived log contains sequence 10; sequence 11 required";
     private static final String ZERO_TXN_ID = "0000000000000000";
 
+    private static final String INCARNATION = "1920977:2026-01-01 10:00:00";
+
     protected ChangeEventSourceContext context;
     protected EventDispatcher<OraclePartition, TableId> dispatcher;
     protected OracleDatabaseSchema schema;
@@ -2370,6 +2372,59 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // another RESETLOGS SCN, the same SCN at another time, and a history without the incarnation
+            "1920978:2026-01-01 10:00:00", "1920977:2026-01-02 10:00:00", "none"
+    })
+    @FixFor("debezium/dbz#3365")
+    void shouldSkipWithWarningChangeOfDroppedTableRecordedInAnotherIncarnation(String recorded) throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final TableId tableId = TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KNOWN");
+        final TableEditor editor = schema.tableFor(tableId).edit().removeAttribute(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION);
+        if (!"none".equals(recorded)) {
+            editor.addAttribute(incarnationAttribute(recorded));
+        }
+        schema.refresh(editor.create());
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250285L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("was not recorded in the current database incarnation")).hasSize(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldReadIncarnationAgainWhenReconnected() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final OracleConnection connection = connectionFactory.mainConnection();
+        Mockito.when(connection.getDatabaseIncarnation()).thenReturn(INCARNATION, "1920978:2026-01-02 10:00:00");
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            source.prepareJdbcConnection(false);
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+
+            source.prepareJdbcConnection(true);
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldNotReadIncarnationWhenRecoveryIsNotEnabled() throws Exception {
+        final OracleConnection connection = connectionFactory.mainConnection();
+        try (var source = getChangeEventSource(getConfig().build())) {
+            source.prepareJdbcConnection(false);
+            source.prepareJdbcConnection(true);
+
+            Mockito.verify(connection, Mockito.never()).getDatabaseIncarnation();
+        }
+    }
+
     @Test
     @FixFor("debezium/dbz#3365")
     void shouldResolveChangeOfCapturedTableInRecycleBinByObjectIdWhenRecoveryIsEnabled() throws Exception {
@@ -3128,8 +3183,13 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
                 .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("DATA").type("VARCHAR2(50)").create());
         if (objectId != null) {
             editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create());
+            editor.addAttribute(incarnationAttribute(INCARNATION));
         }
         schema.refresh(editor.create());
+    }
+
+    private static Attribute incarnationAttribute(String incarnation) {
+        return Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION).value(incarnation).create();
     }
 
     private Configuration.Builder getExcludeListConfig() {
@@ -3190,6 +3250,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
                 .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("ID").type("VARCHAR2(50)").create())
                 .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("DATA").type("BLOB").jdbcType(Types.BLOB).create())
                 .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create())
+                .addAttribute(incarnationAttribute(INCARNATION))
                 .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_COLUMN_ORDER).value("MATCHES").create())
                 .create());
     }
@@ -3258,6 +3319,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
                 .tableId(TableId.parse("ORCLPDB1.DEBEZIUM." + tableName))
                 .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("ID").type("VARCHAR2(50)").create())
                 .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create())
+                .addAttribute(incarnationAttribute(INCARNATION))
                 .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_COLUMN_ORDER).value("MATCHES").create())
                 .create());
     }
@@ -3344,6 +3406,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
                 sensitivity,
                 new CustomConverterRegistry(emptyList()),
                 new OracleTaskContext(configuration, connectorConfig));
+        // as read by the streaming source when it prepares its session
+        schema.setDatabaseIncarnation(INCARNATION);
 
         Table table = OracleRelationalMetadataFactory.INSTANCE.tableEditor()
                 .tableId(TableId.parse("ORCLPDB1.DEBEZIUM.TEST_TABLE"))
@@ -3801,6 +3865,12 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
                                                   OracleOffsetContext offsetContext) {
             super(connectorConfig, connectionFactory, dispatcher, null, Clock.SYSTEM, schema, connectorConfig.getJdbcConfig(), metrics);
             this.context = context;
+        }
+
+        @Override
+        public void prepareJdbcConnection(boolean closeAndReconnect) throws SQLException {
+            // Necessary for mock purposes only
+            super.prepareJdbcConnection(closeAndReconnect);
         }
 
         @Override

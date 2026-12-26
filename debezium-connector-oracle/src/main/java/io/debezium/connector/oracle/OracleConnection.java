@@ -107,6 +107,7 @@ public class OracleConnection extends JdbcConnection {
     private OracleDatabaseVersion databaseVersion;
     private String lastSessionContainerName;
     private boolean recordColumnOrder;
+    private String databaseIncarnation;
 
     public OracleConnection(OracleConnectorConfig connectorConfig, boolean autoCommit) {
         this(connectorConfig.getJdbcConfig(), connectorConfig.getQueryFetchSize(), autoCommit);
@@ -157,6 +158,8 @@ public class OracleConnection extends JdbcConnection {
         final boolean wasConnected = isConnected();
         final Connection connection = super.connection(executeOnConnect);
         if (!wasConnected) {
+            // The new session can be of another incarnation of the database
+            databaseIncarnation = null;
             restoreSessionContainer(connection);
         }
         return connection;
@@ -165,6 +168,7 @@ public class OracleConnection extends JdbcConnection {
     @Override
     public synchronized void reconnect() throws SQLException {
         super.reconnect();
+        databaseIncarnation = null;
         restoreSessionContainer(connection());
     }
 
@@ -926,6 +930,24 @@ public class OracleConnection extends JdbcConnection {
         return message != null && ORACLE_RESELECT_ERROR_PREFIX_FALLBACK.stream().anyMatch(message::startsWith);
     }
 
+    /**
+     * Get the incarnation of the database, which changes when the database is opened with {@code RESETLOGS}. It is read
+     * once for each database session.
+     *
+     * @return the {@code RESETLOGS_CHANGE#} and {@code RESETLOGS_TIME} of the database
+     * @throws SQLException if a database exception occurred
+     */
+    public synchronized String getDatabaseIncarnation() throws SQLException {
+        // A lost session is replaced here, which clears the value of the previous one
+        connection();
+        if (databaseIncarnation == null) {
+            databaseIncarnation = queryAndMap(
+                    "SELECT RESETLOGS_CHANGE# || ':' || TO_CHAR(RESETLOGS_TIME, 'YYYY-MM-DD HH24:MI:SS') FROM V$DATABASE",
+                    rs -> rs.next() ? rs.getString(1) : null);
+        }
+        return databaseIncarnation;
+    }
+
     @Override
     protected Map<TableId, List<Attribute>> getAttributeDetails(TableId tableId, String tableType) {
         final Map<TableId, List<Attribute>> results = new HashMap<>();
@@ -939,6 +961,8 @@ public class OracleConnection extends JdbcConnection {
             });
             if (recordColumnOrder && results.containsKey(tableId)) {
                 results.get(tableId).add(OracleDatabaseSchema.columnOrderAttribute(isColumnOrderOfSegment(tableId)));
+                results.get(tableId).add(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION)
+                        .value(getDatabaseIncarnation()).create());
             }
             return results;
         }

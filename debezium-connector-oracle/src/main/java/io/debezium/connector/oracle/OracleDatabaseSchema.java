@@ -62,11 +62,27 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
      */
     public static final String ATTRIBUTE_COLUMN_ORDER = "COLUMN_ORDER";
     private static final String COLUMN_ORDER_OF_SEGMENT = "MATCHES";
+    /**
+     * Recorded with {@code log.mining.dropped.table.recovery} together with the object id: the incarnation of the database
+     * that the object id is from. Another incarnation can give the same object id to another table.
+     */
+    public static final String ATTRIBUTE_OBJECT_ID_INCARNATION = "OBJECT_ID_INCARNATION";
 
     /** Marks a history position that carries the SCN of a {@code DROP TABLE} instead of the SCN of the offsets */
     public static final String DROP_SCN_POSITION_KEY = "drop_scn_position";
     /** The redo thread of such a {@code DROP TABLE} */
     public static final String DROP_REDO_THREAD_KEY = "drop_redo_thread";
+
+    /** The incarnation of the database that is mined, {@code null} until it is read with the dropped table recovery */
+    private String databaseIncarnation;
+
+    public String getDatabaseIncarnation() {
+        return databaseIncarnation;
+    }
+
+    public void setDatabaseIncarnation(String databaseIncarnation) {
+        this.databaseIncarnation = databaseIncarnation;
+    }
 
     static Attribute columnOrderAttribute(boolean matches) {
         return Attribute.editor().name(ATTRIBUTE_COLUMN_ORDER).value(matches ? COLUMN_ORDER_OF_SEGMENT : "UNKNOWN").create();

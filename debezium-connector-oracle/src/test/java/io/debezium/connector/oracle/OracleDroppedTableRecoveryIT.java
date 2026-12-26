@@ -856,6 +856,7 @@ public class OracleDroppedTableRecoveryIT extends AbstractAsyncEngineConnectorTe
     private static final String WIDE_TABLE = "CREATE TABLE dbz_cap (id numeric(9,0) primary key, data varchar2(50), "
             + "mid varchar2(50), last varchar2(50))";
     private static final String NOT_NUMBERED = "its columns are not known to be numbered";
+    private static final String ANOTHER_INCARNATION = "was not recorded in the current database incarnation";
     private static final String UNSUPPORTED_TYPE = "it has a column of a data type whose values cannot be read once the table is dropped";
 
     private void changeAndPurge(String... statements) throws SQLException {
@@ -991,6 +992,42 @@ public class OracleDroppedTableRecoveryIT extends AbstractAsyncEngineConnectorTe
                 history.replace(",{\"name\":\"COLUMN_ORDER\",\"value\":\"MATCHES\"}", ""));
         changeAndPurge("INSERT INTO dbz_cap (id, data) VALUES (2, 'a2')");
         assertChangesNotRecovered(config(true, false).build());
+    }
+
+    /**
+     * RESETLOGS cannot be done in a test, so the incarnation that the history records for the object id is replaced,
+     * or removed as in a history of a version that did not record it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { ",{\"name\":\"OBJECT_ID_INCARNATION\",\"value\":\"1:2000-01-01 00:00:00\"}", "" })
+    @FixFor("debezium/dbz#3365")
+    public void shouldNotRecoverTableRecordedInAnotherIncarnation(String recorded) throws Exception {
+        prepare(PLAIN_TABLE, true, false);
+        replaceRecordedIncarnation(recorded);
+        changeAndPurge("INSERT INTO dbz_cap (id, data) VALUES (2, 'a2')");
+        assertChangesNotRecovered(config(true, false).build(), ANOTHER_INCARNATION);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    public void shouldRecoverTableAgainAfterAlterReadInCurrentIncarnation() throws Exception {
+        prepare(PLAIN_TABLE, true, false);
+        replaceRecordedIncarnation(",{\"name\":\"OBJECT_ID_INCARNATION\",\"value\":\"1:2000-01-01 00:00:00\"}");
+        connection.execute("INSERT INTO dbz_cap (id, data) VALUES (2, 'a2')");
+        connection.execute("COMMIT");
+        connection.execute("ALTER TABLE dbz_cap ADD (extra varchar2(20))");
+        changeAndPurge("INSERT INTO dbz_cap (id, data) VALUES (3, 'a3')");
+
+        final AtomicReference<String> completion = new AtomicReference<>();
+        assertThat(runAndCollect(config(true, false).build(), completion)).containsExactly("c:id=3 data=a3 extra=null");
+        assertThat(completion.get()).isNull();
+    }
+
+    private void replaceRecordedIncarnation(String replacement) throws IOException {
+        final String recorded = ",\\{\"name\":\"OBJECT_ID_INCARNATION\",\"value\":\"[^\"]+\"\\}";
+        final String history = java.nio.file.Files.readString(TestHelper.SCHEMA_HISTORY_PATH);
+        assertThat(history).containsPattern(recorded);
+        java.nio.file.Files.writeString(TestHelper.SCHEMA_HISTORY_PATH, history.replaceAll(recorded, replacement));
     }
 
     /** The rolled back insert must not be emitted, whether or not LogMiner reports its ROW_ID. */

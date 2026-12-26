@@ -1254,6 +1254,11 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         setNlsSessionParameters();
 
         setHashSortArea();
+
+        if (isDroppedTableRecovery()) {
+            // Read for each session, the database can be opened with RESETLOGS between two of them
+            getSchema().setDatabaseIncarnation(streamingConnection.getDatabaseIncarnation());
+        }
     }
 
     /**
@@ -1702,6 +1707,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * @return the reason for the warning, or {@code null} if the changes can be recovered
      */
     private String getReasonNotRecovered(TableId tableId) {
+        if (!isObjectIdOfCurrentIncarnation(getSchema().tableFor(tableId))) {
+            return "its object id was not recorded in the current database incarnation, so the change may belong to another table";
+        }
+
         if (!getSchema().getLobColumnsForTable(tableId).isEmpty()) {
             return "it has LOB, XML, JSON or extended string columns";
         }
@@ -1912,6 +1921,19 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
         final Table table = getSchema().tableFor(tableId);
         return table != null && Objects.equals(getRecordedObjectId(table), objectId);
+    }
+
+    /**
+     * Whether the object id of a table is recorded in the incarnation of the database that is mined. After the database
+     * is opened with {@code RESETLOGS}, the object id of a table that was recorded before can be of another table.
+     *
+     * @param table the table, should not be {@code null}
+     * @return false if the incarnation differs or is not recorded
+     */
+    private boolean isObjectIdOfCurrentIncarnation(Table table) {
+        final Attribute attribute = table.attributeWithName(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION);
+        return attribute != null && attribute.value() != null
+                && attribute.asString().equals(getSchema().getDatabaseIncarnation());
     }
 
     /**

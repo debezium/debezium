@@ -10,7 +10,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -33,6 +35,7 @@ import io.debezium.connector.oracle.util.TestHelper;
 import io.debezium.doc.FixFor;
 import io.debezium.document.Document;
 import io.debezium.document.DocumentReader;
+import io.debezium.jdbc.JdbcConfiguration;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.pipeline.source.snapshot.incremental.SignalBasedIncrementalSnapshotContext;
 import io.debezium.pipeline.spi.Offsets;
@@ -65,6 +68,7 @@ public class OracleDroppedTableSchemaHistoryTest {
     private Configuration configuration;
     private OraclePartition partition;
     private String tableIncludeList = "DEBEZIUM\\..*";
+    private String miningStrategy = "online_catalog";
 
     @AfterEach
     void after() {
@@ -461,12 +465,60 @@ public class OracleDroppedTableSchemaHistoryTest {
     }
 
     @ParameterizedTest
-    @CsvSource({ "false,0,2", "true,0,3", "true,1,3" })
+    @ValueSource(strings = { "logminer", "logminer_unbuffered" })
+    @FixFor("debezium/dbz#3365")
+    public void shouldKeepIncarnationOfObjectIdThroughRestartAndRecordCurrentOneWithDdl(String adapter) throws Exception {
+        final OracleDatabaseSchema schema = createSchema(adapter, true);
+        schema.setDatabaseIncarnation("100:2026-01-01 10:00:00");
+        emit(schema, "CREATE TABLE DBZ3365 (ID NUMBER, A NUMBER)");
+
+        final OracleDatabaseSchema recovered = recover(adapter, true, offsetContext(300, null));
+        assertThat(incarnation(recovered)).isEqualTo("100:2026-01-01 10:00:00");
+
+        recovered.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        emit(recovered, "ALTER TABLE DBZ3365 ADD (C NUMBER)");
+        assertThat(incarnation(recovered)).isEqualTo("200:2026-01-02 10:00:00");
+        assertThat(incarnation(recover(adapter, true, offsetContext(300, null)))).isEqualTo("200:2026-01-02 10:00:00");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    public void shouldNotRecordIncarnationThatIsNotKnown() throws Exception {
+        final OracleDatabaseSchema schema = createSchema("logminer", true);
+        schema.setDatabaseIncarnation("100:2026-01-01 10:00:00");
+        emit(schema, "CREATE TABLE DBZ3365 (ID NUMBER, A NUMBER)");
+
+        schema.setDatabaseIncarnation(null);
+        emit(schema, "ALTER TABLE DBZ3365 ADD (C NUMBER)");
+
+        assertThat(schema.tableFor(TABLE_ID).attributeWithName(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION)).isNull();
+        assertThat(recover(true, 300).tableFor(TABLE_ID).attributeWithName(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION))
+                .isNull();
+    }
+
+    /** The hybrid strategy records object ids without the recovery */
+    @ParameterizedTest
+    @ValueSource(strings = { "online_catalog", "hybrid" })
+    @FixFor("debezium/dbz#3365")
+    public void shouldNotRecordIncarnationWhenRecoveryIsNotEnabled(String strategy) throws Exception {
+        miningStrategy = strategy;
+        final OracleDatabaseSchema schema = createSchema("logminer", false);
+        schema.setDatabaseIncarnation("100:2026-01-01 10:00:00");
+
+        emit(schema, "CREATE TABLE DBZ3365 (ID NUMBER, A NUMBER)");
+        emit(schema, "ALTER TABLE DBZ3365 ADD (C NUMBER)");
+
+        assertThat(Files.readString(directory.resolve("history"))).doesNotContain("OBJECT_ID_INCARNATION");
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "false,0,2", "true,0,4", "true,1,4" })
     @FixFor("debezium/dbz#3365")
     public void shouldAskCatalogForColumnOrderOnlyWhenRecoveryIsEnabled(boolean recovery, long otherColumns, int attributes) throws Exception {
         createSchema("logminer", recovery);
         final List<String> queries = new ArrayList<>();
         final OracleConnection connection = Mockito.spy(new OracleConnection(connectorConfig, false));
+        Mockito.doReturn("100:2026-01-01 10:00:00").when(connection).getDatabaseIncarnation();
         Mockito.doAnswer(invocation -> {
             queries.add(invocation.getArgument(0));
             final ResultSet rs = Mockito.mock(ResultSet.class);
@@ -484,9 +536,42 @@ public class OracleDroppedTableSchemaHistoryTest {
         assertThat(result).hasSize(attributes);
         assertThat(queries.get(0)).isEqualTo("SELECT OBJECT_ID, DATA_OBJECT_ID FROM ALL_OBJECTS WHERE OBJECT_NAME=? AND OWNER=? AND OBJECT_TYPE=?");
         assertThat(queries).hasSize(recovery ? 2 : 1);
+        Mockito.verify(connection, Mockito.times(recovery ? 1 : 0)).getDatabaseIncarnation();
         if (recovery) {
             assertThat(result.get(2).asString()).isEqualTo(otherColumns == 0 ? "MATCHES" : "UNKNOWN");
+            assertThat(result.get(3).name()).isEqualTo(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION);
+            assertThat(result.get(3).asString()).isEqualTo("100:2026-01-01 10:00:00");
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    public void shouldReadIncarnationOnceForEachSession() throws Exception {
+        final ResultSet rs = Mockito.mock(ResultSet.class);
+        Mockito.when(rs.next()).thenReturn(true);
+        Mockito.when(rs.getString(1)).thenReturn("100:2026-01-01 10:00:00", "200:2026-01-02 10:00:00");
+        final Statement statement = Mockito.mock(Statement.class);
+        Mockito.when(statement.executeQuery(Mockito.anyString())).thenReturn(rs);
+        final Connection session = Mockito.mock(Connection.class);
+        Mockito.when(session.createStatement()).thenReturn(statement);
+        Mockito.when(statement.getConnection()).thenReturn(session);
+
+        try (OracleConnection connection = new OracleConnection(JdbcConfiguration.empty(), config -> session, false)) {
+            assertThat(connection.getDatabaseIncarnation()).isEqualTo("100:2026-01-01 10:00:00");
+            assertThat(connection.getDatabaseIncarnation()).isEqualTo("100:2026-01-01 10:00:00");
+
+            connection.reconnect();
+            assertThat(connection.getDatabaseIncarnation()).isEqualTo("200:2026-01-02 10:00:00");
+
+            // a lost session that the next query replaces
+            Mockito.when(session.isClosed()).thenReturn(true, false);
+            Mockito.when(rs.getString(1)).thenReturn("300:2026-01-03 10:00:00");
+            assertThat(connection.getDatabaseIncarnation()).isEqualTo("300:2026-01-03 10:00:00");
+        }
+    }
+
+    private static String incarnation(OracleDatabaseSchema schema) {
+        return schema.tableFor(TABLE_ID).attributeWithName(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION).asString();
     }
 
     private void emit(OracleDatabaseSchema schema, String ddl) throws InterruptedException {
@@ -578,6 +663,7 @@ public class OracleDroppedTableSchemaHistoryTest {
                 .with(OracleConnectorConfig.CONNECTOR_ADAPTER, adapter)
                 .with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, recovery)
                 .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, tableIncludeList)
+                .with(OracleConnectorConfig.LOG_MINING_STRATEGY, miningStrategy)
                 .with(OracleConnectorConfig.SCHEMA_HISTORY, FileSchemaHistory.class)
                 .with(SchemaHistory.SKIP_UNPARSEABLE_DDL_STATEMENTS, skipUnparseableDdl)
                 .with(FileSchemaHistory.FILE_PATH, directory.resolve("history"))

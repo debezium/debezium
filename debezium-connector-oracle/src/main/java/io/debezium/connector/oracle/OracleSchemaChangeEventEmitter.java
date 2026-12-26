@@ -253,6 +253,7 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
             if (recorded != null && !Objects.equals(recorded.asLong(), objectId)) {
                 final TableEditor editor = tableSchemaBeforeDrop.edit();
                 editor.removeAttribute(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID);
+                editor.removeAttribute(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION);
                 tableSchemaBeforeDrop = editor.create();
             }
         }
@@ -339,6 +340,18 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
                     final TableEditor editor = table.edit();
                     editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create());
                     editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_DATA_OBJECT_ID).value(dataObjectId).create());
+                    if (connectorConfig.isLogMiningDroppedTableRecovery()) {
+                        // Only the redo of the current incarnation is mined, so the statement and its object id are of it
+                        final String incarnation = schema.getDatabaseIncarnation();
+                        if (incarnation == null) {
+                            // Without a value the object id is of no known incarnation
+                            editor.removeAttribute(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION);
+                        }
+                        else {
+                            editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION)
+                                    .value(incarnation).create());
+                        }
+                    }
                     schema.getTables().overwriteTable(editor.create());
                 }
                 else {
