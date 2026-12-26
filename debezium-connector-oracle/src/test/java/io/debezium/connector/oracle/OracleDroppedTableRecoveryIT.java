@@ -34,6 +34,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import io.debezium.config.Configuration;
+import io.debezium.connector.oracle.junit.SkipOnDatabaseOption;
 import io.debezium.connector.oracle.junit.SkipWhenAdapterNameIsNot;
 import io.debezium.connector.oracle.junit.SkipWhenLogMiningStrategyIs;
 import io.debezium.connector.oracle.logminer.AbstractLogMinerStreamingChangeEventSource;
@@ -335,6 +336,7 @@ public class OracleDroppedTableRecoveryIT extends AbstractAsyncEngineConnectorTe
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
     @FixFor("debezium/dbz#3365")
+    @SkipOnDatabaseOption(value = "Partitioning", enabled = false)
     public void shouldEmitChangesOfPartitionedTableDroppedToRecycleBin(boolean rename) throws Exception {
         recoverPartitionedTable("", rename);
     }
@@ -342,6 +344,7 @@ public class OracleDroppedTableRecoveryIT extends AbstractAsyncEngineConnectorTe
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
     @FixFor("debezium/dbz#3365")
+    @SkipOnDatabaseOption(value = "Partitioning", enabled = false)
     public void shouldEmitChangesOfSubpartitionedTableDroppedToRecycleBin(boolean rename) throws Exception {
         recoverPartitionedTable(" SUBPARTITION BY HASH (id) SUBPARTITIONS 2", rename);
     }
