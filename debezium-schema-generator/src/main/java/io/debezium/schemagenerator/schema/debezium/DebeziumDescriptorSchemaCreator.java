@@ -106,7 +106,8 @@ public class DebeziumDescriptorSchemaCreator {
                 field.defaultValueAsString(),
                 display,
                 validations,
-                valueDependants);
+                valueDependants,
+                field.excludes().isEmpty() ? null : List.copyOf(field.excludes()));
     }
 
     private String enrichDescriptionWithDefault(Field field) {

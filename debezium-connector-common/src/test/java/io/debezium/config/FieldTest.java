@@ -201,4 +201,10 @@ public class FieldTest {
         assertThat(valueDependants).containsKey("logminer_unbuffered");
         assertThat(valueDependants.get("logminer_unbuffered")).containsExactly("log.mining.buffer.type");
     }
+
+    @Test
+    void shouldKeepExcludesWhenEnablingConfigDefValidation() {
+        Field field = Field.create("a").withExcludes("b").withConfigDefValidation();
+        assertThat(field.excludes()).containsExactly("b");
+    }
 }
