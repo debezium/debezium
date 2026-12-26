@@ -191,6 +191,23 @@ CREATE TABLE `product_labels_relation` (
   CONSTRAINT `product_labels_relation_ibfk_2` FOREIGN KEY (`id_product`) REFERENCES `products` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci `PAGE_COMPRESSED`= `ON`;
 
+-- Columns with the COMPRESSED attribute, after the data type and, as older versions such as MariaDB 11.4 accept, after other column attributes
+CREATE TABLE compressed_columns (
+  id INT PRIMARY KEY,
+  t TEXT COMPRESSED,
+  z TEXT COMPRESSED=zlib,
+  v VARCHAR(10) COMPRESSED CHARACTER SET latin1,
+  b BLOB COMPRESSED,
+  l LONG VARCHAR COMPRESSED,
+  n TEXT COMPRESSED NOT NULL DEFAULT 'x' COMMENT 'note',
+  a TEXT CHARACTER SET utf8mb4 COMPRESSED,
+  c TEXT NOT NULL COMPRESSED,
+  nv NATIONAL VARCHAR(10) COMPRESSED BINARY,
+  nc NCHAR VARCHAR(10) COMPRESSED=zlib BINARY,
+  ncv NATIONAL CHAR VARYING(10) COMPRESSED
+);
+CREATE TABLE `compressed_columns_shown` (`id` int(11) NOT NULL, `t` text /*M!100301 COMPRESSED*/ DEFAULT NULL, PRIMARY KEY (`id`));
+
 -- Using boolean literal `PAGE_COMPRESSED`as ON
 CREATE TABLE `products_labels` (
   `id` int(11) NOT NULL AUTO_INCREMENT,

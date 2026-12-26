@@ -154,7 +154,10 @@ public class BinlogMetadataTableBuilder {
                 case VECTOR -> vectorType(column, vectorDimensions, vectorColumnIndex++);
                 case VARCHAR, VAR_STRING -> charType(column, binary ? "VARBINARY" : "VARCHAR",
                         binary ? Types.VARBINARY : Types.VARCHAR, byteToCharLength(columnMetadata[i], collation), binary ? null : collation);
-                case TINY_BLOB, BLOB, MEDIUM_BLOB, LONG_BLOB -> blobType(column, columnType, columnMetadata[i], binary, collation);
+                // MariaDB writes the maximum length of a VARCHAR with the COMPRESSED attribute with one more byte than declared
+                case VARCHAR_COMPRESSED -> charType(column, binary ? "VARBINARY" : "VARCHAR",
+                        binary ? Types.VARBINARY : Types.VARCHAR, byteToCharLength(columnMetadata[i] - 1, collation), binary ? null : collation);
+                case TINY_BLOB, BLOB, MEDIUM_BLOB, LONG_BLOB, BLOB_COMPRESSED -> blobType(column, columnType, columnMetadata[i], binary, collation);
                 case STRING -> stringType(column, columnMetadata[i], binary, collation);
                 case ENUM -> enumOrSet(column, "ENUM", enumValues, enumColumnIndex++, collation);
                 case SET -> enumOrSet(column, "SET", setValues, setColumnIndex++, collation);
@@ -344,7 +347,8 @@ public class BinlogMetadataTableBuilder {
     /**
      * Whether the column takes part in the DEFAULT_CHARSET/COLUMN_CHARSET numbering. Mirrors
      * {@code is_character_type()} in MySQL {@code sql/log_event.cc}: STRING, VAR_STRING, VARCHAR and the
-     * BLOB family only. ENUM and SET columns are excluded even though they are transported as STRING,
+     * BLOB family only, and MariaDB's VARCHAR and BLOB with the COMPRESSED attribute, which MariaDB numbers
+     * like the others. ENUM and SET columns are excluded even though they are transported as STRING,
      * because the server tests the field's real type; they are numbered separately and take their
      * charset from the ENUM_AND_SET_* fields instead.
      */
@@ -353,7 +357,7 @@ public class BinlogMetadataTableBuilder {
             return false;
         }
         return switch (columnType) {
-            case VARCHAR, VAR_STRING, STRING, TINY_BLOB, BLOB, MEDIUM_BLOB, LONG_BLOB ->
+            case VARCHAR, VAR_STRING, STRING, TINY_BLOB, BLOB, MEDIUM_BLOB, LONG_BLOB, VARCHAR_COMPRESSED, BLOB_COMPRESSED ->
                 true;
             default -> false;
         };

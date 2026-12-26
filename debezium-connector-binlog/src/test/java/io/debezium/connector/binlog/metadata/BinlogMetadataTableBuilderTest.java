@@ -26,6 +26,7 @@ import com.github.shyiko.mysql.binlog.event.TableMapEventMetadata.DefaultCharset
 import com.github.shyiko.mysql.binlog.event.deserialization.TableMapEventMetadataDeserializer;
 import com.github.shyiko.mysql.binlog.io.ByteArrayInputStream;
 
+import io.debezium.doc.FixFor;
 import io.debezium.relational.Column;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
@@ -318,6 +319,39 @@ class BinlogMetadataTableBuilderTest {
         assertThat(table.columnWithName("label").length()).isEqualTo(10);
         assertColumn(table, "wideChar", "CHAR", Types.CHAR, false);
         assertThat(table.columnWithName("wideChar").length()).isEqualTo(100);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3343")
+    void shouldMapMariaDbCompressedColumns() {
+        // MariaDB writes BLOB/TEXT and VARCHAR/VARBINARY columns with the COMPRESSED attribute as the types 140 and 141,
+        // and numbers them in COLUMN_CHARSET like the other character columns. The types and the metadata are as
+        // MariaDB 11.4 writes them for:
+        // name VARCHAR(10) latin1, note TEXT COMPRESSED utf8mb4, code VARCHAR(10) COMPRESSED utf8mb4,
+        // label VARCHAR(10) latin1, raw VARBINARY(100) COMPRESSED, data BLOB COMPRESSED
+        final var metadata = new TableMapEventMetadata();
+        metadata.setColumnNames(List.of("id", "name", "note", "code", "label", "raw", "data"));
+        metadata.setColumnCharsets(List.of(8, 46, 46, 8, 63, 63));
+
+        final var data = new TableMapEventData();
+        data.setColumnTypes(new byte[]{ 3, 15, (byte) 140, (byte) 141, 15, (byte) 141, (byte) 140 });
+        // A compressed VARCHAR has one more byte than declared: 10 * 4 + 1 and 100 + 1
+        data.setColumnMetadata(new int[]{ 0, 10, 2, 41, 10, 101, 2 });
+        data.setColumnNullability(new BitSet());
+        data.setEventMetadata(metadata);
+
+        final Table table = builder.build(TableId.parse("test.compressed"), data);
+        assertColumn(table, "note", "TEXT", Types.VARCHAR, false);
+        assertThat(table.columnWithName("note").charsetName()).isEqualTo("utf8mb4");
+        assertColumn(table, "code", "VARCHAR", Types.VARCHAR, false);
+        assertThat(table.columnWithName("code").charsetName()).isEqualTo("utf8mb4");
+        assertThat(table.columnWithName("code").length()).isEqualTo(10);
+        assertColumn(table, "raw", "VARBINARY", Types.VARBINARY, false);
+        assertThat(table.columnWithName("raw").length()).isEqualTo(100);
+        assertColumn(table, "data", "BLOB", Types.BLOB, false);
+        // The compressed columns must not shift the charsets of the columns after them
+        assertThat(table.columnWithName("label").charsetName()).isEqualTo("latin1");
+        assertThat(table.columnWithName("label").length()).isEqualTo(10);
     }
 
     @ParameterizedTest
