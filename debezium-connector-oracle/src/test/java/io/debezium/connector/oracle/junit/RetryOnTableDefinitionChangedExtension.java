@@ -96,6 +96,13 @@ public class RetryOnTableDefinitionChangedExtension implements InvocationInterce
         throw failure;
     }
 
+    /** Parameterized and repeated tests are intercepted separately from plain {@code @Test} methods. */
+    @Override
+    public void interceptTestTemplateMethod(Invocation<Void> invocation, ReflectiveInvocationContext<Method> invocationContext, ExtensionContext extensionContext)
+            throws Throwable {
+        interceptTestMethod(invocation, invocationContext, extensionContext);
+    }
+
     /**
      * Returns whether the supplied engine failure was caused by Oracle raising {@code ORA-01466}.
      *
