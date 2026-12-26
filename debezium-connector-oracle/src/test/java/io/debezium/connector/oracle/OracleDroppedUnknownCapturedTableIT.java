@@ -24,6 +24,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import io.debezium.config.Configuration;
+import io.debezium.connector.oracle.junit.SkipOnDatabaseOption;
 import io.debezium.connector.oracle.junit.SkipWhenAdapterNameIsNot;
 import io.debezium.connector.oracle.junit.SkipWhenLogMiningStrategyIs;
 import io.debezium.connector.oracle.logminer.AbstractLogMinerStreamingChangeEventSource;
@@ -159,6 +160,7 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
     @ParameterizedTest
     @ValueSource(strings = { RANGE_PARTITIONS, RANGE_HASH_SUBPARTITIONS })
     @FixFor("debezium/dbz#3364")
+    @SkipOnDatabaseOption(value = "Partitioning", enabled = false)
     public void shouldNotSkipChangesOfPartitionedTableRenamedToExcludedNameAndDropped(String partitions) throws Exception {
         verifyRenamed(Filter.EXCLUDE_LIST, partitions, false);
     }
@@ -166,6 +168,7 @@ public class OracleDroppedUnknownCapturedTableIT extends AbstractAsyncEngineConn
     @ParameterizedTest
     @ValueSource(strings = { RANGE_PARTITIONS, RANGE_HASH_SUBPARTITIONS })
     @FixFor("debezium/dbz#3364")
+    @SkipOnDatabaseOption(value = "Partitioning", enabled = false)
     public void shouldSkipChangesOfRenamedPartitionedTableDroppedAfterTheRenameWasRead(String partitions) throws Exception {
         verifyRenamed(Filter.EXCLUDE_LIST, partitions, true);
     }

@@ -20,10 +20,12 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import io.debezium.config.Configuration;
+import io.debezium.connector.oracle.junit.SkipOnDatabaseOption;
 import io.debezium.connector.oracle.junit.SkipWhenAdapterNameIsNot;
 import io.debezium.connector.oracle.junit.SkipWhenLogMiningStrategyIs;
 import io.debezium.connector.oracle.logminer.AbstractLogMinerStreamingChangeEventSource;
@@ -150,11 +152,17 @@ public class OracleDroppedExcludedTableIT extends AbstractAsyncEngineConnectorTe
     }
 
     /** The filters do not depend on how the table is stored, so one filter that accepts the recycle bin name is enough. */
-    @ParameterizedTest
-    @EnumSource(value = Shape.class, names = { "RANGE", "IOT_OVERFLOW" })
+    @Test
     @FixFor("debezium/dbz#3364")
-    public void shouldSkipPartitionedOrIndexOrganizedTableInRecycleBin(Shape shape) throws Exception {
-        verify(Filter.EXCLUDE_LIST, shape, false, false);
+    @SkipOnDatabaseOption(value = "Partitioning", enabled = false)
+    public void shouldSkipPartitionedTableInRecycleBin() throws Exception {
+        verify(Filter.EXCLUDE_LIST, Shape.RANGE, false, false);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    public void shouldSkipIndexOrganizedTableInRecycleBin() throws Exception {
+        verify(Filter.EXCLUDE_LIST, Shape.IOT_OVERFLOW, false, false);
     }
 
     private boolean isRunning() {
