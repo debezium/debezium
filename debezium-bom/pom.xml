@@ -47,6 +47,7 @@
 
         <!-- Redis -->
         <version.jedis>6.0.0</version.jedis>
+        <version.lettuce>6.7.1.RELEASE</version.lettuce>
 
         <!-- NATS -->
         <version.jnats>2.26.2</version.jnats>
@@ -607,6 +608,11 @@
                 <version>${version.jnats}</version>
             </dependency>
             <dependency>
+                <groupId>io.lettuce</groupId>
+                <artifactId>lettuce-core</artifactId>
+                <version>${version.lettuce}</version>
+            </dependency>
+            <dependency>
                 <groupId>org.apache.rocketmq</groupId>
                 <artifactId>rocketmq-client</artifactId>
                 <version>${version.rocketmq}</version>
@@ -906,7 +912,17 @@
             </dependency>
             <dependency>
                 <groupId>io.debezium</groupId>
+                <artifactId>debezium-storage-redis-common</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.debezium</groupId>
                 <artifactId>debezium-storage-redis</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.debezium</groupId>
+                <artifactId>debezium-storage-redis-lettuce</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -1109,6 +1125,12 @@
             <dependency>
                 <groupId>io.debezium</groupId>
                 <artifactId>debezium-connector-binlog</artifactId>
+                <version>${project.version}</version>
+                <type>test-jar</type>
+            </dependency>
+            <dependency>
+                <groupId>io.debezium</groupId>
+                <artifactId>debezium-storage-redis-common</artifactId>
                 <version>${project.version}</version>
                 <type>test-jar</type>
             </dependency>
