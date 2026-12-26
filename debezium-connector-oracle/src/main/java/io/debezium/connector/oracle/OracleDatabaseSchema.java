@@ -243,6 +243,13 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
     }
 
     /**
+     * @return whether {@code MAX_STRING_SIZE} is {@code EXTENDED}
+     */
+    public boolean isExtendedStringsSupported() {
+        return extendedStringsSupported;
+    }
+
+    /**
      * Get the maximum length in bytes of a {@code VARCHAR2} or {@code NVARCHAR2} column, which depends on the
      * database's {@code MAX_STRING_SIZE} setting.
      *

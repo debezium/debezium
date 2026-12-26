@@ -168,6 +168,27 @@ public class OracleOffsetContextTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3359")
+    public void shouldKeepTheRolledBackChangesThatTheTransactionSequenceDoesNotCount() throws Exception {
+        final OffsetContext.Loader<OracleOffsetContext> loader = new BufferedLogMinerOracleOffsetContextLoader(
+                new OracleConnectorConfig(TestHelper.defaultConfig().build()));
+
+        // An offset of an earlier version
+        final Map<String, Object> offsetValues = new HashMap<>();
+        offsetValues.put(SourceInfo.SCN_KEY, "12345");
+        offsetValues.put(SourceInfo.COMMIT_SCN_KEY, "23456");
+        offsetValues.put(SourceInfo.TXID_KEY, "123");
+        offsetValues.put(SourceInfo.TXSEQ_KEY, 98765L);
+        final OracleOffsetContext offsetContext = loader.load(offsetValues);
+        assertThat(offsetContext.getTransactionSequence()).isEqualTo(98765L);
+        assertThat(offsetContext.getTransactionRolledBackChangesHash()).isNull();
+        assertThat(offsetContext.getOffset().containsKey(OracleOffsetContext.TRANSACTION_ROLLED_BACK_CHANGES_HASH_KEY)).isFalse();
+
+        offsetContext.setTransactionRolledBackChangesHash(2L);
+        assertThat(loader.load(offsetContext.getOffset()).getTransactionRolledBackChangesHash()).isEqualTo(2L);
+    }
+
+    @Test
     @FixFor("debezium/dbz#3242")
     public void shouldUseTransactionContextFromTransactionMetadataFactory() throws Exception {
         final OracleConnectorConfig config = new OracleConnectorConfig(
