@@ -74,6 +74,7 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
     public static final String FLUSH_MAX_RETRIES = "flush.max.retries";
     public static final String FLUSH_RETRY_DELAY_MS = "flush.retry.delay.ms";
     public static final String CONNECTION_RESTART_ON_ERRORS = "connection.restart.on.errors";
+    public static final String BATCH_OPTIMIZATION = "batch.optimization";
     public static final String TIMESTAMP_CLAMP_OUT_OF_RANGE_VALUES = "timestamp.clamp.out.of.range.values";
 
     // Keep `NONE` as the default `primary.key.mode` for the JDBC sink connector until Debezium 4
@@ -248,6 +249,20 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
                     "When enabled, rounds SingleStore GEOGRAPHY polygon coordinates to eight decimal places and uses JTS GeometryFixer to repair invalid polygonal geometry. "
                             + "SingleStore validates the resulting polygon on insertion. Default is false.");
 
+    public static final Field BATCH_OPTIMIZATION_FIELD = Field.create(BATCH_OPTIMIZATION)
+            .withDisplayName("Enable driver-level batch optimization")
+            .withType(Type.BOOLEAN)
+            .withGroup(Field.createGroupEntry(Field.Group.CONNECTOR_ADVANCED))
+            .withWidth(ConfigDef.Width.SHORT)
+            .withImportance(ConfigDef.Importance.MEDIUM)
+            .withDefault(true)
+            .withDescription(
+                    "When enabled, appends driver-specific JDBC connection properties that optimize batch statement execution. "
+                            + "For MySQL/MariaDB this sets rewriteBatchedStatements=true, for PostgreSQL reWriteBatchedInserts=true, "
+                            + "and for SQL Server useBulkCopyForBatchInsert=true. "
+                            + "These options can more than double batch write throughput. "
+                            + "The property is only appended if it is not already present in the connection URL. Default is true.");
+
     public static final Field FLUSH_MAX_RETRIES_FIELD = Field.create(FLUSH_MAX_RETRIES)
             .withDisplayName("Max retry count")
             .withType(Type.INT)
@@ -329,6 +344,7 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
                     SQLSERVER_IDENTITY_INSERT_FIELD,
                     STARROCKS_CATALOG_NAME_FIELD,
                     SINGLESTORE_GEOMETRY_REPAIR_ENABLED_FIELD,
+                    BATCH_OPTIMIZATION_FIELD,
                     BATCH_SIZE_FIELD,
                     BUFFER_MODE_FIELD,
                     FIELD_INCLUDE_LIST_FIELD,
@@ -468,6 +484,7 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
     private final int batchSize;
     private final BufferMode bufferMode;
     private final boolean connectionRestartOnErrors;
+    private final boolean batchOptimization;
     private final boolean timestampClampOutOfRangeValues;
     private final String cloudEventsSchemaNamePattern;
     private final PrimaryKeyMode primaryKeyMode;
@@ -493,6 +510,7 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
         this.flushMaxRetries = config.getInteger(FLUSH_MAX_RETRIES_FIELD);
         this.flushRetryDelayMs = config.getLong(FLUSH_RETRY_DELAY_MS_FIELD);
         this.connectionRestartOnErrors = config.getBoolean(CONNECTION_RESTART_ON_ERRORS_FIELD);
+        this.batchOptimization = config.getBoolean(BATCH_OPTIMIZATION_FIELD);
         this.timestampClampOutOfRangeValues = config.getBoolean(TIMESTAMP_CLAMP_OUT_OF_RANGE_VALUES_FIELD);
         this.cloudEventsSchemaNamePattern = config.getString(CLOUDEVENTS_SCHEMA_NAME_PATTERN_FIELD);
         this.collectionNamingStrategy = resolveCollectionNamingStrategy(config, props);
@@ -577,6 +595,10 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
         return singleStoreGeometryRepairEnabled;
     }
 
+    public boolean isBatchOptimization() {
+        return batchOptimization;
+    }
+
     @Override
     public int getBatchSize() {
         return batchSize;
@@ -646,7 +668,11 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
     public org.hibernate.cfg.Configuration getHibernateConfiguration() {
         org.hibernate.cfg.Configuration hibernateConfig = new org.hibernate.cfg.Configuration();
 
-        hibernateConfig.setProperty(AvailableSettings.JAKARTA_JDBC_URL, config.getString(CONNECTION_URL_FIELD));
+        String connectionUrl = config.getString(CONNECTION_URL_FIELD);
+        if (batchOptimization) {
+            connectionUrl = appendBatchOptimizationParameter(connectionUrl);
+        }
+        hibernateConfig.setProperty(AvailableSettings.JAKARTA_JDBC_URL, connectionUrl);
         hibernateConfig.setProperty(AvailableSettings.JAKARTA_JDBC_USER, config.getString(CONNECTION_USER_FIELD));
         String password = config.getString(CONNECTION_PASSWORD_FIELD);
         if (password != null && !password.isEmpty()) {
@@ -730,6 +756,42 @@ public class JdbcSinkConnectorConfig implements SinkConnectorConfig {
             }
         }
         return 0;
+    }
+
+    private static String appendBatchOptimizationParameter(String url) {
+        if (url == null) {
+            return url;
+        }
+        String lowerUrl = url.toLowerCase();
+        if (lowerUrl.startsWith("jdbc:mysql:") || lowerUrl.startsWith("jdbc:mariadb:")) {
+            if (!lowerUrl.contains("rewritebatchedstatements")) {
+                url = appendJdbcParameter(url, "rewriteBatchedStatements=true");
+            }
+        }
+        else if (lowerUrl.startsWith("jdbc:postgresql:")) {
+            if (!lowerUrl.contains("rewritebatchedinserts")) {
+                url = appendJdbcParameter(url, "reWriteBatchedInserts=true");
+            }
+        }
+        else if (lowerUrl.startsWith("jdbc:sqlserver:")) {
+            if (!lowerUrl.contains("usebulkcopyfor")) {
+                url = appendJdbcParameter(url, "useBulkCopyForBatchInsert=true");
+            }
+        }
+        return url;
+    }
+
+    private static String appendJdbcParameter(String url, String parameter) {
+        if (url.contains("?")) {
+            return url + "&" + parameter;
+        }
+        else {
+            // SQL Server uses semicolons as parameter separators
+            if (url.toLowerCase().startsWith("jdbc:sqlserver:")) {
+                return url + ";" + parameter;
+            }
+            return url + "?" + parameter;
+        }
     }
 
     private static int validateStarRocksCatalogName(Configuration config, Field field, ValidationOutput problems) {
