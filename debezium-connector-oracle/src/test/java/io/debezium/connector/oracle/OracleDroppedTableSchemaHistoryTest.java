@@ -595,6 +595,37 @@ public class OracleDroppedTableSchemaHistoryTest {
         assertThat(schema.getTableIdByObjectId(1L, null)).isEqualTo(new TableId("ORCLPDB1", "DEBEZIUM", last));
     }
 
+    /** The lookup is cached before the rename of a table whose object id is not recorded in the current incarnation */
+    @ParameterizedTest
+    @CsvSource(nullValues = "null", value = {
+            // strategy, recovery, current incarnation, incarnation recorded with the table
+            "online_catalog,true,200:2026-01-02 10:00:00,100:2026-01-01 10:00:00",
+            "online_catalog,true,200:2026-01-02 10:00:00,null",
+            "hybrid,true,200:2026-01-02 10:00:00,100:2026-01-01 10:00:00",
+            "hybrid,true,200:2026-01-02 10:00:00,null",
+            // without the recovery no incarnation is read
+            "hybrid,false,null,null",
+            "hybrid,false,null,100:2026-01-01 10:00:00"
+    })
+    @FixFor("debezium/dbz#3365")
+    public void shouldResolveObjectIdToNewNameOfRenamedTableOfAnotherIncarnation(String strategy, boolean recovery, String current,
+                                                                                 String recorded)
+            throws Exception {
+        miningStrategy = strategy;
+        final OracleDatabaseSchema schema = createSchema("logminer", recovery);
+        schema.setDatabaseIncarnation(current);
+        schema.getTables().overwriteTable((recorded == null ? table(1) : tableOfIncarnation("DBZ3365", recorded)));
+        assertThat(schema.getTableIdByObjectId(1L, null)).isEqualTo(TABLE_ID);
+        // the second lookup is answered from the cache
+        assertThat(schema.getTableIdByObjectId(1L, null)).isEqualTo(TABLE_ID);
+
+        emit(schema, "ALTER TABLE DBZ3365 RENAME TO DBZ3365_NEW");
+
+        final TableId renamed = new TableId("ORCLPDB1", "DEBEZIUM", "DBZ3365_NEW");
+        assertThat(schema.tableFor(TABLE_ID)).isNull();
+        assertThat(schema.getTableIdByObjectId(1L, null)).isEqualTo(renamed);
+    }
+
     /** The hybrid strategy records object ids without the recovery */
     @ParameterizedTest
     @ValueSource(strings = { "online_catalog", "hybrid" })
