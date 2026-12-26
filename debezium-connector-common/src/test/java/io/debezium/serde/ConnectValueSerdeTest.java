@@ -332,4 +332,31 @@ public class ConnectValueSerdeTest {
 
         assertThat(first).isEqualTo(second);
     }
+
+    @Test
+    @FixFor("debezium/dbz#3382")
+    public void nullKeyFieldWithDefaultHasDistinctIdentityFromDefaultValue() {
+        final Schema nestedSchema = SchemaBuilder.struct()
+                .field("code", SchemaBuilder.string().optional().defaultValue("dflt").build())
+                .build();
+        final Schema schema = SchemaBuilder.struct()
+                .field("id", Schema.INT32_SCHEMA)
+                .field("k", SchemaBuilder.string().optional().defaultValue("dflt").build())
+                .field("nested", nestedSchema)
+                .build();
+
+        final Struct nullKey = new Struct(schema).put("id", 1).put("k", null)
+                .put("nested", new Struct(nestedSchema).put("code", "a"));
+        final Struct defaultKey = new Struct(schema).put("id", 1).put("k", "dflt")
+                .put("nested", new Struct(nestedSchema).put("code", "a"));
+        final Struct nullNestedKey = new Struct(schema).put("id", 1).put("k", "a")
+                .put("nested", new Struct(nestedSchema).put("code", null));
+        final Struct defaultNestedKey = new Struct(schema).put("id", 1).put("k", "a")
+                .put("nested", new Struct(nestedSchema).put("code", "dflt"));
+
+        assertThat(serde.serializeStructIdentity(nullKey)).isNotEqualTo(serde.serializeStructIdentity(defaultKey));
+        assertThat(serde.serializeStructIdentity(nullNestedKey)).isNotEqualTo(serde.serializeStructIdentity(defaultNestedKey));
+        assertThat(serde.serializeStructIdentity(nullKey)).isEqualTo(serde.serializeStructIdentity(new Struct(schema).put("id", 1)
+                .put("k", null).put("nested", new Struct(nestedSchema).put("code", "a"))));
+    }
 }
