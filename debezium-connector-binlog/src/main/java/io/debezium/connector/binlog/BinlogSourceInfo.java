@@ -95,6 +95,7 @@ public class BinlogSourceInfo extends BaseSourceInfo {
     public static final String BINLOG_ROW_IN_EVENT_OFFSET_KEY = "row";
     public static final String THREAD_KEY = "thread";
     public static final String QUERY_KEY = "query";
+    public static final String STATEMENT_TIMESTAMP_KEY = "statement_ts_ms";
 
     private String currentGtid;
     private String currentBinlogFilename;
@@ -102,6 +103,7 @@ public class BinlogSourceInfo extends BaseSourceInfo {
     private int currentRowNumber = 0;
     private long serverId = 0;
     private Instant sourceTime = null;
+    private long statementTimestamp = 0L;
     private long threadId = -1L;
     private String currentQuery = null;
     private Set<TableId> tableIds;
@@ -237,6 +239,15 @@ public class BinlogSourceInfo extends BaseSourceInfo {
     }
 
     /**
+     * Set the timestamp from the header of the binlog event being processed.
+     *
+     * @param timestamp the header timestamp in milliseconds, or 0 if not known
+     */
+    public void setStatementTimestamp(long timestamp) {
+        statementTimestamp = timestamp;
+    }
+
+    /**
      * Set the identifier of the binlog thread that generated the most recent event.
      *
      * @param threadId the thread identifier; may be negative if not known
@@ -279,6 +290,15 @@ public class BinlogSourceInfo extends BaseSourceInfo {
      */
     public long getThreadId() {
         return threadId;
+    }
+
+    /**
+     * Get the timestamp from the header of the binlog event being processed.
+     *
+     * @return the header timestamp in milliseconds; 0 if not known
+     */
+    public long getStatementTimestamp() {
+        return statementTimestamp;
     }
 
     /**
@@ -339,6 +359,7 @@ public class BinlogSourceInfo extends BaseSourceInfo {
                 ", currentRowNumber=" + currentRowNumber +
                 ", serverId=" + serverId +
                 ", sourceTime=" + sourceTime +
+                ", statementTimestamp=" + statementTimestamp +
                 ", threadId=" + threadId +
                 ", currentQuery='" + currentQuery + '\'' +
                 ", tableIds=" + tableIds +

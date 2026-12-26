@@ -327,6 +327,10 @@ public class BinlogOffsetContext<T extends BinlogSourceInfo> extends CommonOffse
         sourceInfo.setBinlogServerId(serverId);
     }
 
+    public void setStatementTimestamp(long timestamp) {
+        sourceInfo.setStatementTimestamp(timestamp);
+    }
+
     public void setBinlogThread(long threadId) {
         sourceInfo.setBinlogThread(threadId);
     }
