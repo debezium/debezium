@@ -34,6 +34,7 @@ public class SnapshotDatatypesIT extends AbstractOracleDatatypesTest {
 
         insertStringTypes();
         insertFpTypes();
+        insertFpSpecialValues();
         insertIntTypes();
         insertTimeTypes();
         if (!isHybridMiningStrategy()) {
@@ -80,6 +81,8 @@ public class SnapshotDatatypesIT extends AbstractOracleDatatypesTest {
             case "fpTypesAsString":
             case "fpTypesAsDouble":
                 return "debezium.type_fp";
+            case "fpSpecialValues":
+                return "debezium.type_fp_special";
             case "intTypes":
                 return "debezium.type_int";
             case "timeTypes":

@@ -80,4 +80,32 @@ public class ExtendedStringParserTest {
         assertThat(entry.getObjectOwner()).isEqualTo("DEBEZIUM");
         assertThat(entry.getObjectName()).isEqualTo("TEST_TABLE");
     }
+
+    @Test
+    @FixFor("debezium/dbz#3347")
+    public void shouldParseAdjacentApostrophesInExtendedStringWhereValue() {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.TEST_TABLE"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("VAL").create())
+                .addColumn(Column.editor().name("DATA").create())
+                .create();
+
+        // Matches the shape LogMiner writes with MAX_STRING_SIZE=EXTENDED: the UPDATE is a PL/SQL string literal, so every
+        // quote is doubled once and the stored value a''b is written as ''a''''b''. The statement is unescaped as a whole,
+        // so the where-clause value must not be unescaped again.
+        final String redoSql = "DECLARE\n" +
+                " TempLob CLOB;\n" +
+                " buf_c   VARCHAR2(32767);\n" +
+                " Stmt    CLOB;\n" +
+                "BEGIN\n" +
+                " DBMS_LOB.CreateTemporary(TempLob, FALSE);\n" +
+                " Stmt := 'update \"DEBEZIUM\".\"TEST_TABLE\" a set a.\"DATA\" = :DATA where a.\"ID\" = ''1'' and a.\"VAL\" = ''a''''b'';';";
+
+        final LogMinerDmlEntry entry = parser.parse(redoSql, table);
+
+        assertThat(entry.getOldValues()[0]).isEqualTo("1");
+        assertThat(entry.getOldValues()[1]).isEqualTo("a''b");
+        assertThat(entry.getNewValues()[1]).isEqualTo("a''b");
+    }
 }

@@ -268,11 +268,11 @@ public class SelectLobParserTest {
         assertThat(entry.getEventType()).isEqualTo(EventType.SELECT_LOB_LOCATOR);
         assertThat(entry.getOldValues()).hasSize(3);
         assertThat(entry.getOldValues()[0]).isEqualTo("1");
-        assertThat(entry.getOldValues()[1]).isEqualTo("2\"''\" sd f\"\"\" '''''''' ''''");
+        assertThat(entry.getOldValues()[1]).isEqualTo("2\"'\" sd f\"\"\" '''' ''");
         assertThat(entry.getOldValues()[2]).isNull();
         assertThat(entry.getNewValues()).hasSize(3);
         assertThat(entry.getNewValues()[0]).isEqualTo("1");
-        assertThat(entry.getNewValues()[1]).isEqualTo("2\"''\" sd f\"\"\" '''''''' ''''");
+        assertThat(entry.getNewValues()[1]).isEqualTo("2\"'\" sd f\"\"\" '''' ''");
         assertThat(entry.getNewValues()[2]).isNull();
     }
 
@@ -302,5 +302,81 @@ public class SelectLobParserTest {
         assertThat(parser.getTableName()).isNull();
         assertThat(entry.getObjectOwner()).isNull();
         assertThat(entry.getObjectName()).isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3347")
+    public void shouldUnescapeAdjacentQuotesInLobSelectWhereClause() throws Exception {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.CLOB_QUOTES"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("VAL_DATA").create())
+                .addColumn(Column.editor().name("VAL_CLOB").create())
+                .create();
+
+        // LogMiner escapes every apostrophe of the VARCHAR2 value in the where-clause
+        String redoSql = "DECLARE \n" +
+                " loc_c CLOB; \n" +
+                " buf_c VARCHAR2(6174); \n" +
+                " loc_b BLOB; \n" +
+                " buf_b RAW(6174); \n" +
+                " loc_nc NCLOB; \n" +
+                " buf_nc NVARCHAR2(6174); \n" +
+                "BEGIN\n" +
+                " select \"VAL_CLOB\" into loc_c from \"DEBEZIUM\".\"CLOB_QUOTES\" where \"ID\" = '2' and \"VAL_DATA\" = 'a''b'''' c''' for update;";
+
+        LogMinerDmlEntry entry = parser.parse(redoSql, table);
+
+        assertThat(entry.getOldValues()[1]).isEqualTo("a'b'' c'");
+        assertThat(entry.getNewValues()[1]).isEqualTo("a'b'' c'");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3347")
+    public void shouldUnescapeApostrophesOfCapturedLobSelectWhereValues() throws Exception {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.LOB_QUOTES"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("V").create())
+                .addColumn(Column.editor().name("C").create())
+                .addColumn(Column.editor().name("O").create())
+                .create();
+
+        // SQL_REDO captured from Oracle 26ai LogMiner: a change of the CLOB C without an UPDATE of its row, so the values
+        // of the other columns come only from the where-clause. The stored value of V is a'b.
+        String redoSql = "DECLARE \n" +
+                " loc_c CLOB; \n" +
+                " buf_c VARCHAR2(6162); \n" +
+                " loc_b BLOB; \n" +
+                " buf_b RAW(6162); \n" +
+                " loc_nc NCLOB; \n" +
+                " buf_nc NVARCHAR2(6162); \n" +
+                "BEGIN\n" +
+                " select \"C\" into loc_c from \"DEBEZIUM\".\"LOB_QUOTES\" where \"ID\" = '21' and \"V\" = 'a''b' and \"O\" = '0' for update;\n";
+
+        LogMinerDmlEntry entry = parser.parse(redoSql, table);
+
+        assertThat(entry.getOldValues()[0]).isEqualTo("21");
+        assertThat(entry.getOldValues()[1]).isEqualTo("a'b");
+        assertThat(entry.getNewValues()[1]).isEqualTo("a'b");
+        assertThat(entry.getOldValues()[3]).isEqualTo("0");
+
+        // The stored value of V is a'b', so the literal ends with an escaped apostrophe followed by the closing one
+        redoSql = "DECLARE \n" +
+                " loc_c CLOB; \n" +
+                " buf_c VARCHAR2(6168); \n" +
+                " loc_b BLOB; \n" +
+                " buf_b RAW(6168); \n" +
+                " loc_nc NCLOB; \n" +
+                " buf_nc NVARCHAR2(6168); \n" +
+                "BEGIN\n" +
+                " select \"C\" into loc_c from \"DEBEZIUM\".\"LOB_QUOTES\" where \"ID\" = '24' and \"V\" = 'a''b''' and \"O\" = '0' for update;\n";
+
+        entry = parser.parse(redoSql, table);
+
+        assertThat(entry.getOldValues()[0]).isEqualTo("24");
+        assertThat(entry.getOldValues()[1]).isEqualTo("a'b'");
+        assertThat(entry.getNewValues()[1]).isEqualTo("a'b'");
+        assertThat(entry.getOldValues()[3]).isEqualTo("0");
     }
 }

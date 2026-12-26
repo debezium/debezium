@@ -163,6 +163,44 @@ public class XmlBeginParserTest {
         parser.parse(event, table);
     }
 
+    // ---- quote layers ----
+    // XML text begin is plain SQL like SEL_LOB_LOCATOR: the WHERE literal is the data with every apostrophe doubled once
+    // (S = D with ' -> ''), delimiters are single apostrophes. parseColumnValue must unescape S -> D exactly once.
+
+    private void assertXmlTextValue(String data, String sqlLiteral) {
+        assertThat(data.replace("'", "''")).isEqualTo(sqlLiteral);
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.XML_TEST"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("VAL").create())
+                .addColumn(Column.editor().name("DATA").create())
+                .create();
+        final LogMinerEventRow event = textSqlEvent("update \"DEBEZIUM\".\"XML_TEST\" a set a.\"DATA\" = XMLType(:1)  where a.\"ID\" = '1' and a.\"VAL\" = '"
+                + sqlLiteral + "';");
+        final XmlBeginParser.XmlBegin result = parser.parse(event, table);
+        assertThat(result.parsedEvent().getOldValues()[0]).isEqualTo("1");
+        assertThat(result.parsedEvent().getOldValues()[1]).isEqualTo(data);
+        assertThat(result.parsedEvent().getNewValues()[1]).isEqualTo(data);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3347")
+    public void shouldNotDoubleApostropheInXmlTextWhereValue() {
+        assertXmlTextValue("a'b", "a''b");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3347")
+    public void shouldUnescapeAdjacentApostrophesInXmlTextWhereValue() {
+        assertXmlTextValue("a''b", "a''''b");
+    }
+
+    @Test
+    @FixFor({ "debezium/dbz#3347", "DBZ-4994" })
+    public void shouldUnescapeComplexValueInXmlTextWhereValue() {
+        assertXmlTextValue("2\"'\" sd f\"\"\" '''' ''", "2\"''\" sd f\"\"\" '''''''' ''''");
+    }
+
     private LogMinerEventRow binarySqlEvent(String sql) {
         return createSqlEvent(sql, "XML sql_redo not re-executable");
     }
