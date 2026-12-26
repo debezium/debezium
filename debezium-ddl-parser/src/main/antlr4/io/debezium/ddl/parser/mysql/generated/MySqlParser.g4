@@ -432,6 +432,7 @@ createStatement
         | createRole
         | {this.isServerVersionGe80011()}? createSpatialReference
         | {this.isServerVersionGe80014()}? createUndoTablespace
+        | createCompressionDictionary
     )
     ;
 
@@ -740,6 +741,11 @@ srsAttribute
     | DESCRIPTION_SYMBOL TEXT_SYMBOL textStringNoLinebreak
     ;
 
+// Percona Server compressed column dictionaries.
+createCompressionDictionary
+    : COMPRESSION_DICTIONARY_SYMBOL ifNotExists? identifier exprWithParentheses
+    ;
+
 //----------------------------------------------------------------------------------------------------------------------
 
 dropStatement
@@ -758,6 +764,7 @@ dropStatement
         | dropRole
         | {this.isServerVersionGe80011()}? dropSpatialReference
         | {this.isServerVersionGe80014()}? dropUndoTablespace
+        | dropCompressionDictionary
     )
     ;
 
@@ -827,6 +834,11 @@ dropSpatialReference
 
 dropUndoTablespace
     : UNDO_SYMBOL TABLESPACE_SYMBOL tablespaceRef undoTableSpaceOptions?
+    ;
+
+// Percona Server compressed column dictionaries.
+dropCompressionDictionary
+    : COMPRESSION_DICTIONARY_SYMBOL ifExists? identifier
     ;
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -3630,6 +3642,7 @@ columnFormat
     : FIXED_SYMBOL
     | DYNAMIC_SYMBOL
     | DEFAULT_SYMBOL
+    | COMPRESSED_SYMBOL (WITH_SYMBOL COMPRESSION_DICTIONARY_SYMBOL identifier)? // Percona Server
     ;
 
 storageMedia
@@ -4815,6 +4828,7 @@ identifierKeywordsUnambiguous
         | COMPONENT_SYMBOL
         | COMPRESSED_SYMBOL
         | COMPRESSION_SYMBOL
+        | COMPRESSION_DICTIONARY_SYMBOL
         | CONCURRENT_SYMBOL
         | CONNECTION_SYMBOL
         | CONSISTENT_SYMBOL
@@ -5364,6 +5378,7 @@ roleOrLabelKeyword
         | COMPONENT_SYMBOL
         | COMPRESSED_SYMBOL
         | COMPRESSION_SYMBOL
+        | COMPRESSION_DICTIONARY_SYMBOL
         | CONCURRENT_SYMBOL
         | CONNECTION_SYMBOL
         | CONSISTENT_SYMBOL
