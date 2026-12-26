@@ -343,7 +343,7 @@ public class PostgresConnectorTask extends BaseSourceTask<PostgresPartition, Pos
             if (LOGGER.isInfoEnabled()) {
                 LOGGER.info(jdbcConnection.serverInfo().toString());
             }
-            slotInfo = jdbcConnection.getReplicationSlotState(connectorConfig.slotName(), connectorConfig.plugin().getPostgresPluginName());
+            slotInfo = jdbcConnection.getReplicationSlotState(connectorConfig.slotName(), connectorConfig.plugin().getPostgresPluginName(), this::isStopRequested);
         }
         catch (SQLException e) {
             LOGGER.warn("unable to load info of replication slot, Debezium will try to create the slot", e);
