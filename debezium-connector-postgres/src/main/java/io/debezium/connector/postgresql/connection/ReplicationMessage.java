@@ -188,6 +188,16 @@ public interface ReplicationMessage {
     }
 
     /**
+     * Returns the LSN of the commit of the transaction that a BEGIN message starts, when the logical decoding plug-in tells
+     * it; pgoutput does, decoderbufs does not.
+     *
+     * @return the LSN of the commit, or {@code null} if the message does not tell it
+     */
+    default Lsn getCommitLsn() {
+        return null;
+    }
+
+    /**
      * Whether this message represents the begin or end of a transaction.
      */
     default boolean isTransactionalMessage() {

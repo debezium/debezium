@@ -199,6 +199,29 @@ public class PostgresOffsetContext extends CommonOffsetContext<SourceInfo> {
             lsnEventsProcessed = 1;
             previousLsn = currentLsn;
         }
+        sourceInfo.updateLsnEvent(lsnEventsProcessed);
+    }
+
+    /**
+     * Tells the source the LSN of the commit of the transaction that a BEGIN message starts, which is the first element of
+     * the {@code sequence} of the events of the transaction.
+     *
+     * @param commitLsn the LSN of the commit, or {@code null} when the logical decoding plug-in does not tell it
+     */
+    public void beginTransaction(Lsn commitLsn) {
+        sourceInfo.updateTransactionCommit(commitLsn);
+    }
+
+    /**
+     * Tells the source that the next event is a logical decoding message, which is not counted among the events at its LSN.
+     * A message outside of a transaction is sent at its own LSN, which then stands for the commit LSN in its
+     * {@code sequence}.
+     */
+    public void logicalDecodingMessage(Lsn lsn, boolean transactional) {
+        if (!transactional) {
+            sourceInfo.updateTransactionCommit(lsn);
+        }
+        sourceInfo.updateLsnEvent(0);
     }
 
     /**
@@ -247,6 +270,7 @@ public class PostgresOffsetContext extends CommonOffsetContext<SourceInfo> {
             final Lsn lsn = Lsn.valueOf(readOptionalLong(offset, SourceInfo.LSN_KEY));
             final Lsn lastCompletelyProcessedLsn = Lsn.valueOf(readOptionalLong(offset, LAST_COMPLETELY_PROCESSED_LSN_KEY));
             Lsn lastCommitLsn = Lsn.valueOf(readOptionalLong(offset, LAST_COMMIT_LSN_KEY));
+            final boolean lastCommitStored = lastCommitLsn != null;
             if (lastCommitLsn == null) {
                 lastCommitLsn = lastCompletelyProcessedLsn;
             }
@@ -267,6 +291,11 @@ public class PostgresOffsetContext extends CommonOffsetContext<SourceInfo> {
                             : SignalBasedIncrementalSnapshotContext.load(offset, false));
             context.lsnEventsProcessed = lsnEventsProcessed;
             context.previousLsn = lsn;
+            if (!lastCommitStored) {
+                // Before its first commit, the connector has no last commit LSN for the sequence of the events, so the
+                // events that it reads again after a restart must not get the one that stands in for it here.
+                context.sourceInfo.updateLastCommit(null);
+            }
             return context;
         }
 

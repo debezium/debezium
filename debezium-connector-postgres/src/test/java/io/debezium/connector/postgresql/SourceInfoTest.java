@@ -119,4 +119,25 @@ public class SourceInfoTest {
         assertThat(str).contains("origin=replica_server");
         assertThat(str).contains("originLsn=12345");
     }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    void sequenceHasTheCommitLsnOfTheTransactionTheLsnAndTheNumberOfTheEventAtTheLsn() {
+        source.updateLastCommit(Lsn.valueOf(10L));
+        source.updateTransactionCommit(Lsn.valueOf(300L));
+        source.update(Lsn.valueOf(200L), null, 1L, null, new TableId("catalogNameX", "schemaNameX", "tableNameX"), null);
+        source.updateLsnEvent(2);
+
+        assertThat(source.struct().getString(SourceInfo.SEQUENCE_KEY)).isEqualTo("[\"300\",\"200\",\"2\"]");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    void sequenceHasTheLastCommitLsnWhenThePluginDoesNotTellTheCommitLsnOfTheTransaction() {
+        source.updateLastCommit(Lsn.valueOf(10L));
+        source.update(Lsn.valueOf(200L), null, 1L, null, new TableId("catalogNameX", "schemaNameX", "tableNameX"), null);
+        source.updateLsnEvent(1);
+
+        assertThat(source.struct().getString(SourceInfo.SEQUENCE_KEY)).isEqualTo("[\"10\",\"200\",\"1\"]");
+    }
 }

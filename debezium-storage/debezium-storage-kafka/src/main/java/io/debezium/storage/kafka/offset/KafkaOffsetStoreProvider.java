@@ -26,7 +26,6 @@ import io.debezium.DebeziumException;
 import io.debezium.config.Configuration;
 import io.debezium.spi.storage.OffsetStore;
 import io.debezium.spi.storage.OffsetStoreProvider;
-import io.debezium.storage.kafka.KafkaConnectOffsetStoreAdapter;
 
 /**
  * Provider for Kafka Connect's {@link KafkaOffsetBackingStore}.
@@ -76,9 +75,9 @@ public class KafkaOffsetStoreProvider implements OffsetStoreProvider {
         // Create JSON converter for offset serialization
         final Converter converter = createConverter();
 
-        // Create Kafka Connect KafkaOffsetBackingStore and wrap it
+        // Create Kafka Connect KafkaOffsetBackingStore and wrap it, so that it can also write the offsets in a Kafka transaction
         org.apache.kafka.connect.storage.KafkaOffsetBackingStore kafkaStore = new KafkaOffsetBackingStore(sharedAdmin, () -> clientId, converter);
-        return new KafkaConnectOffsetStoreAdapter(kafkaStore,
+        return new TransactionalKafkaOffsetStore(kafkaStore,
                 KafkaOffsetStoreConverter.jsonConverter(true),
                 KafkaOffsetStoreConverter.jsonConverter(false));
     }

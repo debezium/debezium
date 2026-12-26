@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
@@ -3963,6 +3964,86 @@ public class OracleConnectorIT extends AbstractAsyncEngineConnectorTest {
         finally {
             TestHelper.dropTable(connection, "dbz4936");
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldTellTheSameSequenceWhenResumingInTheMiddleOfATransaction() throws Exception {
+        final Configuration config = TestHelper.defaultConfig()
+                .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.CUSTOMER")
+                .with(OracleConnectorConfig.SNAPSHOT_MODE, SnapshotMode.NO_DATA)
+                .build();
+
+        // Stores an offset before the transaction, from which a run without a restart reads it all.
+        start(OracleConnector.class, config);
+        assertConnectorIsRunning();
+        waitForStreamingRunning(TestHelper.CONNECTOR_NAME, TestHelper.SERVER_NAME);
+        connection.execute("INSERT INTO debezium.customer VALUES (1, 'a', 1.0, null)");
+        consumeRecordsByTopic(1);
+        stopConnector();
+        final Path offsets = Testing.Files.createTestingPath("file-connector-offsets-position.txt").toAbsolutePath();
+        final Path history = Testing.Files.createTestingPath("file-schema-history-position.txt").toAbsolutePath();
+        java.nio.file.Files.copy(OFFSET_STORE_PATH, offsets, StandardCopyOption.REPLACE_EXISTING);
+        java.nio.file.Files.copy(TestHelper.SCHEMA_HISTORY_PATH, history, StandardCopyOption.REPLACE_EXISTING);
+
+        // One transaction: four inserts, then an update of their primary keys, which deletes and creates each row again.
+        for (int id = 2; id <= 5; id++) {
+            connection.executeWithoutCommitting("INSERT INTO debezium.customer VALUES (" + id + ", 'b', 2.0, null)");
+        }
+        connection.executeWithoutCommitting("UPDATE debezium.customer SET id = id + 300 WHERE id BETWEEN 2 AND 5");
+        connection.commit();
+        // 4 creates, then a delete, its tombstone and a create for each of the 4 rows.
+        final int events = 16;
+
+        // The first run stops at the second delete, in the middle of the update. A stop at a tombstone or a create would
+        // lose it: they have the offset of their delete, which is already stored then.
+        final AtomicInteger deletes = new AtomicInteger();
+        final AtomicReference<String> stopPosition = new AtomicReference<>();
+        start(OracleConnector.class, config, record -> {
+            final boolean stop = record.value() != null && "d".equals(((Struct) record.value()).getString("op")) && deletes.incrementAndGet() == 2;
+            if (stop) {
+                stopPosition.set(eventPosition(record));
+            }
+            return stop;
+        });
+        assertConnectorIsRunning();
+        final List<SourceRecord> resumed = new ArrayList<>(consumeRecordsByTopic(7).allRecordsInOrder());
+        waitForEngineShutdown();
+        stopConnector();
+
+        start(OracleConnector.class, config);
+        assertConnectorIsRunning();
+        resumed.addAll(consumeRecordsByTopic(events - 7).allRecordsInOrder());
+        stopConnector();
+
+        assertThat(resumed).hasSize(events);
+        // A tombstone has no source, so the positions are the ones of the other records, which their operation tells apart.
+        final List<String> positions = eventPositions(resumed);
+        assertThat(positions).hasSize(events - 4).doesNotContainNull().doesNotHaveDuplicates();
+        // The delete the first run stopped at is read again after the restart, with the same position
+        assertThat(eventPosition(resumed.get(7))).isEqualTo(stopPosition.get());
+
+        if (TestHelper.isAnyLogMiner()) {
+            // XStream and OpenLogReplicator keep their own record of what the connector confirmed, so only LogMiner reads
+            // the transaction again from the offset stored before it
+            java.nio.file.Files.copy(offsets, OFFSET_STORE_PATH, StandardCopyOption.REPLACE_EXISTING);
+            java.nio.file.Files.copy(history, TestHelper.SCHEMA_HISTORY_PATH, StandardCopyOption.REPLACE_EXISTING);
+            start(OracleConnector.class, config);
+            assertConnectorIsRunning();
+            final List<SourceRecord> uninterrupted = consumeRecordsByTopic(events).allRecordsInOrder();
+            stopConnector();
+
+            assertThat(positions).containsExactlyElementsOf(eventPositions(uninterrupted));
+        }
+    }
+
+    private static List<String> eventPositions(List<SourceRecord> records) {
+        return records.stream().filter(record -> record.value() != null).map(OracleConnectorIT::eventPosition).toList();
+    }
+
+    private static String eventPosition(SourceRecord record) {
+        final Struct value = (Struct) record.value();
+        return value.getString("op") + " " + value.getStruct("source").getString("sequence");
     }
 
     @Test

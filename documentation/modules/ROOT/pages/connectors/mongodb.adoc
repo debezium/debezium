@@ -857,6 +857,12 @@ Do not use their textual representation as a permanent identifier across seriali
 When `updateLookup` supplies a full document, replaying an event can return newer document contents even if the event token is unchanged.
 Document field exclusion and masking settings do not modify the token's contents.
 
+The `source.sequence` field holds the xref:configuration/eos.adoc#event-positions[position of the event], as a stringified JSON array with one value: the `_data` value of the resume token of the event.
+A change stream with the same options gives an event the same resume token each time that the connector reads it, and gives different tokens to different events, including the events of one transaction, which share the cluster time, `lsid`, and `txnNumber`.
+A change of the change stream options or of the MongoDB version can change the tokens, so that the connector then sends the events again with another `sequence`.
+Use the `sequence` value to recognize an event, not to order the events.
+Events that a snapshot reads have no `sequence`.
+
 // Type: reference
 // ModuleID: debezium-mongodb-create-events
 // Title: MongoDB _create_ events
