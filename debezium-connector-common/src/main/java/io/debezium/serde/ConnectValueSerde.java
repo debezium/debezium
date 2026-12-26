@@ -424,7 +424,7 @@ public final class ConnectValueSerde {
         // The fingerprint pins the schema shape, so field values are written positionally in schema order
         // with no per-field schema detail.
         for (org.apache.kafka.connect.data.Field field : struct.schema().fields()) {
-            writeKeyValue(dos, struct.get(field));
+            writeKeyValue(dos, struct.getWithoutDefault(field.name()));
         }
     }
 
