@@ -8,6 +8,7 @@ package io.debezium.connector.mongodb.transforms.outbox;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.components.Versioned;
 import org.apache.kafka.connect.connector.ConnectRecord;
@@ -45,6 +46,7 @@ import io.debezium.transforms.tracing.ActivateTracingSpan;
  * @author Anisha Mohanty
  */
 @Incubating
+@SuppressKafkaInternalApiUsage("ExtractField can be inlined")
 public class MongoEventRouter<R extends ConnectRecord<R>> implements Transformation<R>, Versioned, ConfigDescriptor {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MongoEventRouter.class);

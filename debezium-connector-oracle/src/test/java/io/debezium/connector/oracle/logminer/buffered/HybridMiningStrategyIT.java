@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.runtime.WorkerConfig;
@@ -73,6 +74,7 @@ import io.debezium.util.Testing;
  * @author Chris Cranford
  */
 @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.LOGMINER_BUFFERED)
+@SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
 public class HybridMiningStrategyIT extends AbstractAsyncEngineConnectorTest {
 
     private OracleConnection connection;
@@ -1455,6 +1457,7 @@ public class HybridMiningStrategyIT extends AbstractAsyncEngineConnectorTest {
     }
 
     // Taken from EmbeddedEngine
+    @SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
     protected static class TestWorkerConfig extends WorkerConfig {
         private static final ConfigDef CONFIG;
 

@@ -7,6 +7,8 @@ package io.debezium.storage.kafka.offset;
 
 import java.util.Optional;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
+
 import io.debezium.config.Configuration;
 import io.debezium.spi.storage.OffsetStore;
 import io.debezium.spi.storage.OffsetStoreProvider;
@@ -17,6 +19,7 @@ import io.debezium.storage.kafka.KafkaConnectOffsetStoreAdapter;
  * which throws {@link InterruptedException} on offset commits.
  * Useful for testing engine shutdown behavior on interrupts.
  */
+@SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
 public class KafkaInterruptingOffsetStoreProvider implements OffsetStoreProvider {
 
     public static final String NAME = "interruptingStore";

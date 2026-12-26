@@ -34,6 +34,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaAndValue;
 import org.apache.kafka.connect.errors.ConnectException;
@@ -1192,6 +1193,7 @@ public abstract class ConnectorOutputTest {
         VerifyRecord.assertEquals(actual, expected, ignoreFields, comparatorsByName, comparatorsBySchemaName);
     }
 
+    @SuppressKafkaInternalApiUsage("JsonConverter cannot be inlined, remove once public")
     private static class SchemaAndValueConverter implements AutoCloseable {
         private final JsonConverter jsonConverter = new JsonConverter();
         private final JsonSerializer jsonSerializer = new JsonSerializer();

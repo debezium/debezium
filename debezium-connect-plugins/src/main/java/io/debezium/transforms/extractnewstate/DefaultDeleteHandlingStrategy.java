@@ -7,6 +7,7 @@ package io.debezium.transforms.extractnewstate;
 
 import static io.debezium.util.Loggings.maybeRedactSensitiveData;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.connector.ConnectRecord;
 import org.apache.kafka.connect.data.Struct;
 import org.slf4j.Logger;
@@ -20,6 +21,7 @@ import io.debezium.transforms.ExtractNewRecordStateConfigDefinition.DeleteTombst
  *
  * @author Harvey Yue
  */
+@SuppressKafkaInternalApiUsage("ExtractField, InsertField can be inlined")
 public class DefaultDeleteHandlingStrategy<R extends ConnectRecord<R>> extends AbstractExtractRecordStrategy<R> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(DefaultDeleteHandlingStrategy.class);

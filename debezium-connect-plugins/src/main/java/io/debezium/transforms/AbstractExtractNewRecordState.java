@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.components.Versioned;
 import org.apache.kafka.connect.connector.ConnectRecord;
 import org.apache.kafka.connect.data.Schema;
@@ -167,6 +168,7 @@ public abstract class AbstractExtractNewRecordState<R extends ConnectRecord<R>> 
      * Represents a field that should be added to the outgoing record as a header
      * attribute or struct field.
      */
+    @SuppressKafkaInternalApiUsage("SchemaUtil can be inlined")
     protected static class FieldReference {
 
         /**

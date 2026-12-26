@@ -5,6 +5,8 @@
  */
 package io.debezium.storage.kafka;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
+
 /**
  * Set of interfaces which mark implementations as Kafka-based and allows access to underlying Kafka instances.
  *
@@ -21,6 +23,7 @@ public interface KafkaConnectStorageAdapter {
         org.apache.kafka.connect.storage.OffsetStorageReader getDelegate();
     }
 
+    @SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
     interface OffsetStorageWriter {
         /**
          * Get the underlying Kafka OffsetStorageWriter.
@@ -30,6 +33,7 @@ public interface KafkaConnectStorageAdapter {
         org.apache.kafka.connect.storage.OffsetStorageWriter getDelegate();
     }
 
+    @SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
     interface OffsetBackingStore {
         /**
          * Get the underlying Kafka OffsetBackingStore.

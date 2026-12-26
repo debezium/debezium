@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
@@ -48,6 +49,7 @@ import io.debezium.transforms.tracing.ActivateTracingSpan;
  *
  * @author Sungho Hwang
  */
+@SuppressKafkaInternalApiUsage("Requirements can be inlined")
 public class MongoEventRouterTest {
 
     JsonWriterSettings COMPACT_JSON_SETTINGS = JsonWriterSettings.builder()

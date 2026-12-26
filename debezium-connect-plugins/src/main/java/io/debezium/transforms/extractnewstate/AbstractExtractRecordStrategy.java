@@ -7,6 +7,7 @@ package io.debezium.transforms.extractnewstate;
 
 import static io.debezium.transforms.ExtractNewRecordStateConfigDefinition.DELETED_FIELD;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.connector.ConnectRecord;
 import org.apache.kafka.connect.transforms.ExtractField;
 import org.apache.kafka.connect.transforms.InsertField;
@@ -20,6 +21,7 @@ import io.debezium.transforms.ConnectRecordUtil;
  *
  * @author Harvey Yue
  */
+@SuppressKafkaInternalApiUsage("ExtractField, InsertField can be inlined")
 public abstract class AbstractExtractRecordStrategy<R extends ConnectRecord<R>> implements ExtractRecordStrategy<R> {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AbstractExtractRecordStrategy.class);

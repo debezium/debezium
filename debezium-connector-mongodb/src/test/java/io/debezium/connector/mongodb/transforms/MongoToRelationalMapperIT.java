@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.errors.DataException;
 import org.apache.kafka.connect.json.JsonConverter;
@@ -52,6 +53,7 @@ import io.debezium.transforms.ExtractChangedRecordState;
 /**
  * Exercises the mapper with snapshot and change stream events from a real MongoDB replica set.
  */
+@SuppressKafkaInternalApiUsage("JsonConverter cannot be inlined, remove once public")
 public class MongoToRelationalMapperIT extends AbstractMongoConnectorIT {
 
     private static final String DATABASE = "mapperTypes";

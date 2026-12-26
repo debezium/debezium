@@ -12,6 +12,7 @@ import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.cache.Cache;
 import org.apache.kafka.common.cache.LRUCache;
 import org.apache.kafka.common.cache.SynchronizedCache;
@@ -54,6 +55,7 @@ import io.debezium.util.Strings;
  *
  * @param <R> the subtype of {@link ConnectRecord} on which this transformation will operate
  */
+@SuppressKafkaInternalApiUsage("Requirements, Cache can be inlined")
 public class ToLogicalTopicRouter<R extends ConnectRecord<R>> implements Transformation<R>, Versioned, ConfigDescriptor {
 
     private static final Field TOPIC_REGEX = Field.create("topic.regex")

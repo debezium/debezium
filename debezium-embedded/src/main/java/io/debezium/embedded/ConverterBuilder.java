@@ -13,6 +13,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.connect.source.SourceRecord;
 
@@ -37,6 +38,7 @@ import io.debezium.engine.format.SimpleString;
 /**
  * A builder which creates converter functions for requested format.
  */
+@SuppressKafkaInternalApiUsage("RecordHeaders can be inlined")
 public class ConverterBuilder<R> {
 
     private static final String CONVERTER_PREFIX = "converter";

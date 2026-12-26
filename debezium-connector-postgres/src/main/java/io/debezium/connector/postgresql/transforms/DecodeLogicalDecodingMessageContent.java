@@ -13,6 +13,7 @@ import static org.apache.kafka.connect.transforms.util.Requirements.requireStruc
 import java.util.Map;
 import java.util.Objects;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.components.Versioned;
 import org.apache.kafka.connect.connector.ConnectRecord;
@@ -48,6 +49,7 @@ import io.debezium.util.BoundedConcurrentHashMap;
  *
  * @author Roman Kudryashov
  */
+@SuppressKafkaInternalApiUsage("Requirements, ReplaceField can be inlined")
 public class DecodeLogicalDecodingMessageContent<R extends ConnectRecord<R>> implements Transformation<R>, Versioned, ConfigDescriptor {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(DecodeLogicalDecodingMessageContent.class);
