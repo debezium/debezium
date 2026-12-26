@@ -82,12 +82,26 @@ public interface Table {
     List<Column> columns();
 
     /**
-     * Get the definition for the column in this table with the supplied name. The case of the supplied name does not matter.
+     * Get the definition for the column in this table with the supplied name. The case of the supplied name does not matter,
+     * unless the column names of this table are case-sensitive (see {@link #isColumnNameCaseSensitive()}), where only a
+     * column with exactly that name matches.
      *
-     * @param name the case-insensitive name of the column
+     * @param name the name of the column
      * @return the column definition, or null if there is no column with the given name
      */
     Column columnWithName(String name);
+
+    /**
+     * Determine whether the column names of this table are case-sensitive, so that columns whose names differ only by case,
+     * such as {@code Id} and {@code id} in a SQL Server database with a case-sensitive collation, are distinct columns, and
+     * {@link #columnWithName(String)} matches the exact name only. The columns carry the same flag (see
+     * {@link Column#isNameCaseSensitive()}).
+     *
+     * @return {@code true} if column names are case-sensitive; the default is {@code false}
+     */
+    default boolean isColumnNameCaseSensitive() {
+        return false;
+    }
 
     /**
      * Get the database-specific name of the default character set used by columns in this table.

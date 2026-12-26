@@ -168,12 +168,22 @@ public class TestHelper {
     }
 
     public static void createTestDatabase(String databaseName) {
+        createTestDatabase(databaseName, null);
+    }
+
+    /**
+     * Creates a test database with an explicit collation, e.g. {@code Latin1_General_CS_AS} for a database
+     * in which column names are case sensitive. A {@code null} collation uses the server default.
+     */
+    public static void createTestDatabase(String databaseName, String collation) {
         // NOTE: you cannot enable CDC for the "master" db (the default one) so
         // all tests must use a separate database...
         try (SqlServerConnection connection = adminConnection()) {
             connection.connect();
             dropTestDatabase(connection, databaseName);
-            String sql = String.format("CREATE DATABASE [%s]\n", databaseName);
+            String sql = collation == null
+                    ? String.format("CREATE DATABASE [%s]\n", databaseName)
+                    : String.format("CREATE DATABASE [%s] COLLATE %s\n", databaseName, collation);
             connection.execute(sql);
             connection.execute(String.format("USE [%s]", databaseName));
             connection.execute(String.format("ALTER DATABASE [%s] SET ALLOW_SNAPSHOT_ISOLATION ON", databaseName));

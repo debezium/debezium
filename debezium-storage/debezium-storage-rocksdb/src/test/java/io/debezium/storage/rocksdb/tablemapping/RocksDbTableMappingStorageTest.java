@@ -27,6 +27,7 @@ import io.debezium.connector.mysql.MySqlConnectorConfig;
 import io.debezium.doc.FixFor;
 import io.debezium.junit.relational.TestRelationalDatabaseConfig;
 import io.debezium.relational.Attribute;
+import io.debezium.relational.CaseSensitiveRelationalMetadataFactory;
 import io.debezium.relational.Column;
 import io.debezium.relational.ExtendedMetadata;
 import io.debezium.relational.ExtendedMetadata.ExtendedColumn;
@@ -316,6 +317,38 @@ public class RocksDbTableMappingStorageTest {
             assertThat(stored.columnWithName("status").defaultValueExpression()).contains("'NEW'");
             assertThat(stored.columnWithName("status").enumValues()).containsExactly("NEW", "PAID");
             assertThat(stored.columnWithName("status").comment()).isEqualTo("state");
+        }
+        finally {
+            tableStorage.close();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3333")
+    public void shouldKeepCaseSensitiveColumnNamesOfTablesThroughStorage() throws Exception {
+        final RelationalDatabaseConnectorConfig config = new TestRelationalDatabaseConfig(baseConfiguration(1, false), null, null, 0) {
+            @Override
+            public RelationalMetadataFactory getRelationalMetadataFactory() {
+                return CaseSensitiveRelationalMetadataFactory.INSTANCE;
+            }
+        };
+        final RocksDbTableMappingStorage<Table> tableStorage = createTableStorage(config);
+        try {
+            final TableId tableId = new TableId("catalog", null, "pair");
+            final Table table = CaseSensitiveRelationalMetadataFactory.INSTANCE.tableEditor(tableId)
+                    .addColumn(CaseSensitiveRelationalMetadataFactory.INSTANCE.columnEditor(tableId).name("Id").jdbcType(Types.INTEGER).type("INT").create())
+                    .addColumn(CaseSensitiveRelationalMetadataFactory.INSTANCE.columnEditor(tableId).name("id").jdbcType(Types.INTEGER).type("INT").create())
+                    .create();
+            tableStorage.put(tableId, table);
+            // A second entry pushes the first out of the single-slot cache so the next read goes to RocksDB
+            tableStorage.put(new TableId("catalog", null, "other"), Table.editor().tableId(new TableId("catalog", null, "other")).create());
+
+            final Table stored = tableStorage.get(tableId);
+            assertThat(stored.columns()).extracting(Column::name).containsExactly("Id", "id");
+            assertThat(stored.columns()).extracting(c -> c.isNameCaseSensitive()).containsExactly(true, true);
+            assertThat(stored.columnWithName("Id").position()).isEqualTo(1);
+            assertThat(stored.columnWithName("id").position()).isEqualTo(2);
+            assertThat(stored).isEqualTo(table);
         }
         finally {
             tableStorage.close();

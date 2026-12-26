@@ -554,6 +554,7 @@ public class SqlServerConnectorConfig extends HistorizedRelationalDatabaseConnec
     private final int maxTransactionsPerIteration;
     private final boolean overrideCdcColumnFilter;
     private final boolean optionRecompile;
+    private final SqlServerRelationalMetadataFactory relationalMetadataFactory = new SqlServerRelationalMetadataFactory();
     private final int queryFetchSize;
     private final DataQueryMode dataQueryMode;
     private final int streamingFetchSize;
@@ -717,6 +718,11 @@ public class SqlServerConnectorConfig extends HistorizedRelationalDatabaseConnec
                     t.schema().toLowerCase().equals("sys") ||
                     t.table().toLowerCase().equals("systranschemas"));
         }
+    }
+
+    @Override
+    public SqlServerRelationalMetadataFactory getRelationalMetadataFactory() {
+        return relationalMetadataFactory;
     }
 
     @Override

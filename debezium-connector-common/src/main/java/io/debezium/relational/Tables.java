@@ -321,8 +321,7 @@ public final class Tables {
     public Table overwriteTable(TableId tableId, List<Column> columnDefs, List<String> primaryKeyColumnNames,
                                 String defaultCharsetName, String comment, List<Attribute> attributes) {
         return lock.write(() -> {
-            Table updated = metadataFactory.tableEditor()
-                    .tableId(tableId)
+            Table updated = metadataFactory.tableEditor(tableId)
                     .addColumns(columnDefs)
                     .setPrimaryKeyNames(primaryKeyColumnNames)
                     .setDefaultCharsetName(defaultCharsetName)
@@ -495,7 +494,7 @@ public final class Tables {
      */
     public TableEditor editOrCreateTable(TableId tableId) {
         Table table = forTable(tableId);
-        return table == null ? metadataFactory.tableEditor().tableId(tableId) : table.edit();
+        return table == null ? metadataFactory.tableEditor(tableId) : table.edit();
     }
 
     @Override

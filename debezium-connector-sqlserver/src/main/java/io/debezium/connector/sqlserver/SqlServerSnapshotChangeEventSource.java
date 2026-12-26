@@ -29,6 +29,7 @@ import io.debezium.pipeline.notification.NotificationService;
 import io.debezium.pipeline.source.SnapshottingTask;
 import io.debezium.pipeline.source.spi.SnapshotProgressListener;
 import io.debezium.relational.Column;
+import io.debezium.relational.RelationalMetadataFactory;
 import io.debezium.relational.RelationalSnapshotChangeEventSource;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
@@ -64,7 +65,7 @@ public class SqlServerSnapshotChangeEventSource extends RelationalSnapshotChange
 
     @Override
     protected SnapshotContext<SqlServerPartition, SqlServerOffsetContext> prepare(SqlServerPartition partition, boolean onDemand) {
-        return new SqlServerSnapshotContext(partition, onDemand);
+        return new SqlServerSnapshotContext(partition, onDemand, connectorConfig.getRelationalMetadataFactory());
     }
 
     @Override
@@ -331,8 +332,8 @@ public class SqlServerSnapshotChangeEventSource extends RelationalSnapshotChange
         private int isolationLevelBeforeStart;
         private Savepoint preSchemaSnapshotSavepoint;
 
-        SqlServerSnapshotContext(SqlServerPartition partition, boolean onDemand) {
-            super(partition, partition.getDatabaseName(), onDemand);
+        SqlServerSnapshotContext(SqlServerPartition partition, boolean onDemand, RelationalMetadataFactory metadataFactory) {
+            super(partition, partition.getDatabaseName(), onDemand, metadataFactory);
         }
     }
 

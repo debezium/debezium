@@ -6,11 +6,14 @@
 package io.debezium.connector.sqlserver;
 
 import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import org.apache.kafka.connect.errors.RetriableException;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -102,6 +105,33 @@ public class SqlServerConnectorTask extends BaseSourceTask<SqlServerPartition, S
         dataConnection = connectionFactory.mainConnection();
         metadataConnection = new SqlServerConnection(connectorConfig, valueConverters,
                 connectorConfig.getSkippedOperations(), connectorConfig.useSingleDatabase());
+
+        // The mode of a table's columns depends on the collation of its database. This must be known before the schema is
+        // built and its history is recovered, as both create tables through the factory. A database that cannot be read
+        // here, for example because it is offline, does not stop the task from starting: the factory fails with a retriable
+        // error when a table of that database is needed, including when the schema history is recovered, so the task
+        // restarts and reads the collation again.
+        final Set<String> caseSensitiveDatabases = new HashSet<>();
+        final Map<String, SQLException> unreadableDatabases = new HashMap<>();
+        for (String databaseName : connectorConfig.getDatabaseNames()) {
+            try {
+                if (metadataConnection.isCaseSensitiveDatabase(databaseName)) {
+                    LOGGER.info("Database '{}' has a case-sensitive collation; columns whose names differ only by case are captured as separate columns",
+                            databaseName);
+                    caseSensitiveDatabases.add(databaseName);
+                }
+            }
+            catch (SQLException e) {
+                if (!isMetadataConnectionValid()) {
+                    // The server cannot be reached, so the other databases cannot be read either
+                    throw new RetriableException("Failed to read the collation of the captured databases", e);
+                }
+                LOGGER.warn("Could not read the collation of database '{}'. The connector restarts when it needs a table of this database.",
+                        databaseName, e);
+                unreadableDatabases.put(databaseName, e);
+            }
+        }
+        connectorConfig.getRelationalMetadataFactory().setDatabaseCollationsAtStart(caseSensitiveDatabases, unreadableDatabases);
 
         // Service providers
         registerServiceProviders(connectorConfig.getServiceRegistry());
@@ -258,6 +288,15 @@ public class SqlServerConnectorTask extends BaseSourceTask<SqlServerPartition, S
     @Override
     protected Iterable<Field> getAllConfigurationFields() {
         return SqlServerConnectorConfig.ALL_FIELDS;
+    }
+
+    private boolean isMetadataConnectionValid() {
+        try {
+            return metadataConnection.isValid();
+        }
+        catch (SQLException e) {
+            return false;
+        }
     }
 
     private void validateGuardrailLimits(SqlServerConnectorConfig connectorConfig, SqlServerConnection connection) {

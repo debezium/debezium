@@ -1474,6 +1474,12 @@ public abstract class RelationalSnapshotChangeEventSource<P extends Partition, O
         public Set<TableId> capturedTables;
         public Set<TableId> capturedSchemaTables;
 
+        /**
+         * Creates a context whose tables are built with the {@link DefaultRelationalMetadataFactory}. A connector that
+         * supplies its own {@link RelationalMetadataFactory} must use
+         * {@link #RelationalSnapshotContext(Partition, String, boolean, RelationalMetadataFactory)} instead, or the
+         * snapshot builds its tables without the connector's metadata.
+         */
         public RelationalSnapshotContext(P partition, String catalogName, boolean onDemand) {
             this(partition, catalogName, onDemand, DefaultRelationalMetadataFactory.INSTANCE);
         }
