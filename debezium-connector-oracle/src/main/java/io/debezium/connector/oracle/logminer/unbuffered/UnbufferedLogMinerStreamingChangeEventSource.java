@@ -260,7 +260,7 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
         // events before processing the DML event.
         if (!ddlQueue.isEmpty()) {
             if (!event.getCommitScn().equals(getOffsetContext().getEventCommitScn())) {
-                // Given that DDL events do not carry a COMMIT_SCN, overlay the DML's COMMIT_SCN
+                // A DDL event may have no COMMIT_SCN (none on Oracle 19.3), overlay the DML's COMMIT_SCN
                 // since its part of the same transaction.
                 getOffsetContext().setEventCommitScn(event.getCommitScn());
             }
@@ -362,8 +362,8 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
 
     @Override
     protected boolean hasEventBeenProcessed(LogMinerEventRow event) {
-        // DDL events and their corresponding START events do not have a COMMIT_SCN value.
-        // In such cases, we default to the event's SCN instead.
+        // DDL events have no COMMIT_SCN value on Oracle 19.3, while they can have one on Oracle 23.26.
+        // Without a value, we default to the event's SCN instead.
         final Scn scn = event.getCommitScn().isNull() ? event.getScn() : event.getCommitScn();
         if (getOffsetContext().getCommitScn().hasBeenHandled(event.getThread(), scn, event.getTransactionId())) {
             return true;
@@ -488,10 +488,11 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
             Loggings.logDebugAndTraceRecord(LOGGER, event, "Processing DDL event with SCN {}: {}",
                     event.getScn(), event.getRedoSql());
 
-            // In transactions that wrap DDL operations, the START and DDL event markers do not carry
-            // START_SCN, START_TIMESTAMP, COMMIT_SCN, nor COMMIT_TIMESTAMP values. If we emit the
-            // DDL immediately, this leads to issues with synchronization points. So instead, all
-            // DDL events within the transaction scope are delayed until the COMMIT.
+            // In transactions that wrap DDL operations, the START and DDL event markers may not carry
+            // START_SCN, START_TIMESTAMP, COMMIT_SCN, nor COMMIT_TIMESTAMP values (DDL events have no
+            // COMMIT_SCN on Oracle 19.3, while they can have one on Oracle 23.26). If we emit the DDL
+            // immediately, this leads to issues with synchronization points. So instead, all DDL
+            // events within the transaction scope are delayed until the COMMIT.
             ddlQueue.add(event);
         }
     }
