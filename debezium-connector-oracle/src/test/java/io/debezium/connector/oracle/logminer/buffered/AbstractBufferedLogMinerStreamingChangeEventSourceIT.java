@@ -32,6 +32,7 @@ import io.debezium.connector.oracle.OracleConnector;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.SourceInfo;
+import io.debezium.connector.oracle.junit.SkipOnDatabaseOption;
 import io.debezium.connector.oracle.junit.SkipOnDatabaseParameter;
 import io.debezium.connector.oracle.util.OracleMetricsHelper;
 import io.debezium.connector.oracle.util.TestHelper;
@@ -1699,6 +1700,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
     @Test
     @FixFor("debezium/dbz#3359")
+    @SkipOnDatabaseOption(value = "Partitioning", enabled = false)
     public void shouldNotEmitUpdatesOfPartitionedTableUndoneByRollbackToSavepoint() throws Exception {
         final String table = "DBZ_RB_PART";
         final String spec = "(ID NUMERIC(9,0) PRIMARY KEY USING INDEX GLOBAL, " + WIDE_ROW_COLUMNS + ") "
