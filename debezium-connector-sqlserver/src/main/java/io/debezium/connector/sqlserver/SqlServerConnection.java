@@ -873,9 +873,19 @@ public class SqlServerConnection extends JdbcConnection {
 
     @Override
     protected ColumnEditor overrideColumn(ColumnEditor column) {
-        // Column metadata reports the VECTOR type as SQL_VARIANT, the real type is identified by its name
+        return resolveJdbcTypeFromName(column);
+    }
+
+    /**
+     * Column metadata reports the VECTOR type as SQL_VARIANT and the JSON type as GEOMETRY;
+     * the real type is identified by its name.
+     */
+    static ColumnEditor resolveJdbcTypeFromName(ColumnEditor column) {
         if ("vector".equalsIgnoreCase(column.typeName())) {
             column.jdbcType(microsoft.sql.Types.VECTOR);
+        }
+        else if ("json".equalsIgnoreCase(column.typeName())) {
+            column.jdbcType(microsoft.sql.Types.JSON);
         }
         return column;
     }

@@ -1785,11 +1785,18 @@ Contains a fixed-length array of the vector elements.
 SQL Server stores the elements with the `float32` (default) or the `float16` base type.
 The connector always emits the elements as 32-bit float values.
 
+|`JSON`
+|`STRING`
+|`io.debezium.data.Json`
+
+Contains the string representation of a JSON document.
+Requires SQL Server 2025 or later.
+
 |===
 
 Other data type mappings are described in the following sections.
 
-SQL Server change data capture does not record the previous value of a large object column, such as `VARCHAR(MAX)`, `NVARCHAR(MAX)`, `VARBINARY(MAX)`, `TEXT`, `NTEXT`, or `IMAGE`, when an `UPDATE` operation does not change that column.
+SQL Server change data capture does not record the previous value of a large object column, such as `VARCHAR(MAX)`, `NVARCHAR(MAX)`, `VARBINARY(MAX)`, `JSON`, `TEXT`, `NTEXT`, or `IMAGE`, when an `UPDATE` operation does not change that column.
 In the `before` field of an update event, the connector represents such a column with the value of the `unavailable.value.placeholder` property.
 The `after` field of an update event always contains the value that SQL Server recorded for the column, including `null`.
 

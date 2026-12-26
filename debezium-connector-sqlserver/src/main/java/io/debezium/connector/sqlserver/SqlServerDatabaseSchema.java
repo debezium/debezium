@@ -16,6 +16,7 @@ import io.debezium.relational.Column;
 import io.debezium.relational.CustomConverterRegistry;
 import io.debezium.relational.HistorizedRelationalDatabaseSchema;
 import io.debezium.relational.Table;
+import io.debezium.relational.TableEditor;
 import io.debezium.relational.TableId;
 import io.debezium.relational.TableSchemaBuilder;
 import io.debezium.relational.ValueConverterProvider;
@@ -76,6 +77,34 @@ public class SqlServerDatabaseSchema extends HistorizedRelationalDatabaseSchema 
         record(schemaChange, tableChanges);
     }
 
+    /**
+     * Schema history recorded by an earlier connector version can hold a column with the type code
+     * reported by the driver's table metadata instead of its real type, so the type is resolved from
+     * its name again, as it is when the table structure is read from the database.
+     */
+    @Override
+    protected void buildAndRegisterSchema(Table table) {
+        final var resolved = resolveJdbcTypesFromNames(table);
+        if (resolved != table) {
+            tables().overwriteTable(resolved);
+        }
+        super.buildAndRegisterSchema(resolved);
+    }
+
+    private static Table resolveJdbcTypesFromNames(Table table) {
+        TableEditor editor = null;
+        for (Column column : table.columns()) {
+            final var resolved = SqlServerConnection.resolveJdbcTypeFromName(column.edit());
+            if (resolved.jdbcType() != column.jdbcType()) {
+                if (editor == null) {
+                    editor = table.edit();
+                }
+                editor.updateColumn(resolved.create());
+            }
+        }
+        return editor == null ? table : editor.create();
+    }
+
     @Override
     protected DdlParser getDdlParser() {
         return null;
@@ -83,7 +112,7 @@ public class SqlServerDatabaseSchema extends HistorizedRelationalDatabaseSchema 
 
     /**
      * Returns whether the provided column is a max-type column ({@code varchar(max)},
-     * {@code nvarchar(max)}, or {@code varbinary(max)}) whose NULL value in the CDC
+     * {@code nvarchar(max)}, {@code varbinary(max)}, or {@code json}) whose NULL value in the CDC
      * capture table should be replaced by the {@code unavailable.value.placeholder}
      * when the column was not changed during an UPDATE.
      *
@@ -99,6 +128,7 @@ public class SqlServerDatabaseSchema extends HistorizedRelationalDatabaseSchema 
             case Types.LONGVARCHAR:
             case Types.LONGNVARCHAR:
             case Types.LONGVARBINARY:
+            case microsoft.sql.Types.JSON:
                 return true;
             case Types.VARCHAR:
             case Types.VARBINARY:
@@ -115,7 +145,7 @@ public class SqlServerDatabaseSchema extends HistorizedRelationalDatabaseSchema 
 
     /**
      * Returns whether the provided JDBC type represents a max-type column
-     * ({@code varchar(max)}, {@code nvarchar(max)}, or {@code varbinary(max)}).
+     * ({@code varchar(max)}, {@code nvarchar(max)}, {@code varbinary(max)}, or {@code json}).
      *
      * @param jdbcType the JDBC type code
      * @return {@code true} if the JDBC type is a max-type
