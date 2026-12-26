@@ -39,6 +39,20 @@ public class OracleConnectorConfigTest {
     private static final Logger LOGGER = LoggerFactory.getLogger(OracleConnectorConfigTest.class);
 
     @Test
+    void droppedTableRecoveryIsDisabledByDefault() {
+        final Configuration.Builder builder = Configuration.create()
+                .with(OracleConnectorConfig.CONNECTOR_ADAPTER, "logminer")
+                .with(CommonConnectorConfig.TOPIC_PREFIX, "myserver")
+                .with(OracleConnectorConfig.HOSTNAME, "MyHostname")
+                .with(OracleConnectorConfig.DATABASE_NAME, "mydb");
+
+        assertThat(new OracleConnectorConfig(builder.build()).isLogMiningDroppedTableRecovery()).isFalse();
+        assertThat(new OracleConnectorConfig(builder.with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, true).build())
+                .isLogMiningDroppedTableRecovery()).isTrue();
+        assertThat(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY.defaultValue()).isEqualTo(false);
+    }
+
+    @Test
     void validXtreamNoUrl() throws Exception {
 
         final OracleConnectorConfig connectorConfig = new OracleConnectorConfig(

@@ -16,12 +16,15 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -32,12 +35,15 @@ import java.util.Calendar;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.slf4j.Logger;
@@ -59,6 +65,7 @@ import io.debezium.connector.oracle.OracleTaskContext;
 import io.debezium.connector.oracle.OracleValueConverters;
 import io.debezium.connector.oracle.RedoThreadState;
 import io.debezium.connector.oracle.Scn;
+import io.debezium.connector.oracle.SourceInfo;
 import io.debezium.connector.oracle.StreamingAdapter.TableNameCaseSensitivity;
 import io.debezium.connector.oracle.jdbc.OracleConnectionFactory;
 import io.debezium.connector.oracle.jdbc.OracleDatabaseSettings;
@@ -85,6 +92,7 @@ import io.debezium.relational.CustomConverterRegistry;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableEditor;
 import io.debezium.relational.TableId;
+import io.debezium.relational.history.HistoryRecord;
 import io.debezium.schema.SchemaNameAdjuster;
 import io.debezium.schema.SchemaTopicNamingStrategy;
 import io.debezium.spi.topic.TopicNamingStrategy;
@@ -2182,6 +2190,23 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldResolveChangeOfRenamedTableUnderOldNameWhenRecoveryIsEnabled() throws Exception {
+        registerTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
+        try (var source = getChangeEventSource(getExcludeListConfig()
+                .with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, true).build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            final LogMinerEventRow event = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L);
+            source.processEvent(event);
+
+            assertThat(event.getTableId()).isEqualTo(TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_BEFORE_RENAME"));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+            assertThat(source.recycleBinQueries).isZero();
+        }
+    }
+
+    @Test
     @FixFor("debezium/dbz#3364")
     void shouldNotSkipChangesOfPartitionedTableThatWasRenamedToExcludedNameAndDropped() throws Exception {
         refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
@@ -2240,6 +2265,79 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldResolveChangesOfPartitionedTableInRecycleBinWhenRecoveryIsEnabled() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        for (String originalName : List.of("DBZ_KNOWN", "DBZ_TMP_1")) {
+            final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+            try (var source = getChangeEventSource(getExcludeListConfig()
+                    .with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, true).build())) {
+                source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", originalName));
+                source.recycleBinObjectId = 250285L;
+
+                for (long partitionId : new long[]{ 250286L, 250287L, 250286L }) {
+                    final LogMinerEventRow event = getDroppedTableInsertLogMinerEventRow(2 + partitionId, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME,
+                            partitionId);
+                    source.processEvent(event);
+                    assertThat(event.getTableId()).isEqualTo(TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KNOWN"));
+                }
+
+                assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(3);
+                assertThat(source.recycleBinQueries).isEqualTo(1);
+                assertThat(logInterceptor.containsWarnMessage("Skipping changes of table")).isFalse();
+                assertThat(logInterceptor.containsWarnMessage("Failed to resolve a table")).isFalse();
+            }
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldWarnWhenSkippedTableWasRenamedToCapturedNameWhenRecoveryIsEnabled() throws Exception {
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig()
+                .with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, true).build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_KNOWN"));
+
+            // the rename was not read
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250285L));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250285L));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Failed to resolve a table for object id 250285")).hasSize(1);
+            assertThat(logInterceptor.containsWarnMessage("with the name 'ORCLPDB1.DEBEZIUM.DBZ_KNOWN', which matches the filters")).isTrue();
+
+            // the rename was read
+            registerTableWithObjectId("DBZ_KNOWN", 250285L);
+            final LogMinerEventRow event = getDroppedTableInsertLogMinerEventRow(4, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250285L);
+            source.processEvent(event);
+            assertThat(event.getTableId()).isEqualTo(TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KNOWN"));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldNotResolveChangesOfIndexOrganizedTableInRecycleBinWhenRecoveryIsEnabled() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig()
+                .with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, true).build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+            source.recycleBinObjectId = 250285L;
+            source.recycleBinPartitionedHeap = false;
+
+            // the rows have the object id of the index
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250286L));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250286L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("it is index-organized")).hasSize(1);
+            assertThat(logInterceptor.containsWarnMessage("Skipping changes of table")).isFalse();
+        }
+    }
+
+    @Test
     @FixFor("debezium/dbz#3364")
     void shouldNotSkipChangeOfPurgedTable() throws Exception {
         try (var source = getChangeEventSource(getExcludeListConfig().build())) {
@@ -2247,6 +2345,409 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250282", 250282L));
 
             assertThat(source.recycleBinQueries).isZero();
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    // ---- log.mining.dropped.table.recovery ---------------------------------------------------------------------------
+
+    private Configuration.Builder getRecoveryConfig(String includeList) {
+        return getConfig()
+                .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, includeList)
+                .with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, true);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldResolveChangeOfPurgedCapturedTableByObjectIdWhenRecoveryIsEnabled() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            final LogMinerEventRow event = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L);
+            source.processEvent(event);
+
+            assertThat(event.getTableId()).isEqualTo(TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KNOWN"));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldResolveChangeOfCapturedTableInRecycleBinByObjectIdWhenRecoveryIsEnabled() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            final LogMinerEventRow event = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250285L);
+            source.processEvent(event);
+
+            assertThat(event.getTableId()).isEqualTo(TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KNOWN"));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+            // the object id names the table, the recycle bin is not asked
+            assertThat(source.recycleBinQueries).isEqualTo(0);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldResolveChangeOfPurgedCapturedTableWhenOnlyExcludeListIsConfigured() throws Exception {
+        registerTableWithObjectId("DBZ_KEEP", 250285L);
+        try (var source = getChangeEventSource(getExcludeListConfig().with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, true).build())) {
+            // UNKNOWN.OBJ# passes the exclude list, so without the recovery it reaches the dictionary mismatch fail-fast
+            final LogMinerEventRow purged = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L);
+            final LogMinerEventRow recycleBin = getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250285L);
+            source.processEvent(purged);
+            source.processEvent(recycleBin);
+
+            assertThat(purged.getTableId()).isEqualTo(TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KEEP"));
+            assertThat(recycleBin.getTableId()).isEqualTo(TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KEEP"));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldSkipChangeOfKnownDroppedTableThatIsNotCapturedWhenRecoveryIsEnabled() throws Exception {
+        registerTableWithObjectId("DBZ_TMP_1", 250284L);
+        try (var source = getChangeEventSource(getExcludeListConfig().with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, true).build())) {
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250284", 250284L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldSkipWithOneWarningPerObjectPurgedTableThatIsNotKnownWhenRecoveryIsEnabled() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        // the default failure handling mode is fail, which does not apply to an object the connector does not know
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250282", 250282L));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250282", 250282L));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Failed to resolve a table for object id 250282")).hasSize(1);
+            assertThat(logInterceptor.containsWarnMessage("the change is skipped")).isTrue();
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(4, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250283", 250283L));
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Failed to resolve a table for object id 250283")).hasSize(1);
+
+            // a change of a captured table that follows is processed
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(5, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldEmitChangesOfDroppedTableOnceItsRenameToCapturedNameWasRead() throws Exception {
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            // the table is not captured yet, so its object id is not known
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Failed to resolve a table for object id 250285")).hasSize(1);
+
+            // the rename was read
+            registerTableWithObjectId("DBZ_KNOWN", 250285L);
+            for (int scn = 3; scn <= 4; scn++) {
+                final LogMinerEventRow row = getDroppedTableInsertLogMinerEventRow(scn, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L);
+                Mockito.when(row.getRedoSql()).thenReturn("insert into \"UNKNOWN\".\"OBJ# 250285\"(\"COL 1\") values (HEXTORAW('6162'));");
+                source.processEvent(row);
+            }
+            source.processEvent(getCommitLogMinerEventRow(5, TRANSACTION_ID_1));
+
+            // the redo is parsed at the commit, where the changes must not be lost because of the first warning
+            Mockito.verify(dispatcher, Mockito.times(2))
+                    .dispatchDataChangeEvent(any(), any(), argThat(emitter -> emitter.getOperation() == Operation.CREATE));
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldWarnThatChangesAreNotRecoveredAfterTheRenameToCapturedNameWasRead() throws Exception {
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+
+            // the rename was read, but nothing is known about the columns
+            refreshTableWithObjectId("DBZ_KNOWN", 250285L);
+            for (int scn = 3; scn <= 4; scn++) {
+                source.processEvent(getDroppedTableInsertLogMinerEventRow(scn, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            }
+
+            // the warning about the unknown object id must not hide the one about the captured table
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("its columns are not known to be numbered")).hasSize(1);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "UNKNOWN", "none" })
+    @FixFor("debezium/dbz#3365")
+    void shouldSkipChangeOfDroppedTableWhoseColumnOrderIsNotKnown(String columnOrder) throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final TableId tableId = TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KNOWN");
+        final TableEditor editor = schema.tableFor(tableId).edit().removeAttribute(OracleDatabaseSchema.ATTRIBUTE_COLUMN_ORDER);
+        if (!"none".equals(columnOrder)) {
+            editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_COLUMN_ORDER).value(columnOrder).create());
+        }
+        schema.refresh(editor.create());
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("its columns are not known to be numbered")).hasSize(1);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // as read from DDL, and as reported by the JDBC driver in the snapshot
+            "ROWID, 12", "ROWID, -8", "UROWID, 1111", "UROWID, -8", "LONG, -1",
+            "TIMESTAMP(6) WITH TIME ZONE, -101", "TIMESTAMP(6) WITH LOCAL TIME ZONE, -102"
+    })
+    @FixFor("debezium/dbz#3365")
+    void shouldSkipChangeOfDroppedTableWithColumnOfUnsupportedType(String typeName, int jdbcType) throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 77538L);
+        final TableId tableId = TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KNOWN");
+        // a table of the snapshot is recorded with MATCHES
+        schema.refresh(schema.tableFor(tableId).edit()
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("X").type(typeName).jdbcType(jdbcType).create())
+                .create());
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            for (long scn = 2; scn <= 3; scn++) {
+                final LogMinerEventRow row = getDroppedTableInsertLogMinerEventRow(scn, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 77538", 77538L);
+                // as reported by Oracle 19.3 and 23.26 for the ROWID AAAAB0AABAAAAOhAAA
+                Mockito.when(row.getRedoSql()).thenReturn("insert into \"UNKNOWN\".\"OBJ# 77538\"(\"COL 1\",\"COL 2\") values "
+                        + "(HEXTORAW('c102'),HEXTORAW('00000074004003a10000'));");
+                source.processEvent(row);
+            }
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("it has a column of a data type whose values cannot be read")).hasSize(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldSkipChangeOfDroppedTableWithColumnNumberTheModelDoesNotHave() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        // the default failure handling mode is fail
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            for (long scn = 2; scn <= 3; scn++) {
+                final LogMinerEventRow row = getDroppedTableInsertLogMinerEventRow(scn, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L);
+                Mockito.when(row.getRedoSql()).thenReturn("insert into \"UNKNOWN\".\"OBJ# 250285\"(\"COL 1\",\"COL 2\") values ('1','2');");
+                source.processEvent(row);
+            }
+            source.processEvent(getCommitLogMinerEventRow(4, TRANSACTION_ID_1));
+
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("does not match the connector's model")).hasSize(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldWarnThatTableIsNotKnownForCachedObjectIdOfRemovedTable() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            removeTable("DBZ_KNOWN");
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Failed to resolve a table for object id 250285")).hasSize(1);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("its columns are not known to be numbered")).isEmpty();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldDecideUnknownRecycleBinTableByItsOriginalNameWhenRecoveryIsEnabled() throws Exception {
+        try (var source = getChangeEventSource(getExcludeListConfig().with(OracleConnectorConfig.LOG_MINING_DROPPED_TABLE_RECOVERY, true).build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldNotResolveChangeOfDroppedTableToTableCreatedAgainWithTheSameName() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            removeTable("DBZ_KNOWN");
+            registerTableWithObjectId("DBZ_KNOWN", 250299L);
+
+            // the object id of the dropped table is still cached with the name
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Failed to resolve a table for object id 250285")).hasSize(1);
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(4, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250299", 250299L));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldSearchTheTablesAndWarnOncePerUnknownObjectWhenThereAreManyObjects() throws Exception {
+        // more than the default of object.id.cache.size
+        final int objects = 1_000;
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        schema = Mockito.spy(schema);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            Mockito.clearInvocations(schema);
+            final AtomicLong id = new AtomicLong();
+            final LogMinerEventRow row = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 1", 1L);
+            Mockito.when(row.getObjectId()).thenAnswer(invocation -> id.get());
+            for (int round = 0; round < 2; round++) {
+                for (long objectId = 1; objectId <= objects; objectId++) {
+                    row.setTableId(new TableId(CATALOG_NAME, "UNKNOWN", "OBJ# " + objectId));
+                    id.set(objectId);
+                    source.processEvent(row);
+                }
+            }
+
+            Mockito.verify(schema, Mockito.times(objects)).tableIds();
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Failed to resolve a table for object id")).hasSize(objects);
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+
+            // the unknown objects do not evict the captured table
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            Mockito.verify(schema, Mockito.times(objects)).tableIds();
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldCheckTheColumnTypesOfDroppedTableOnceUntilTheTableChanges() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final TableId tableId = TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KNOWN");
+        final Table table = Mockito.spy(schema.tableFor(tableId));
+        schema = Mockito.spy(schema);
+        Mockito.doReturn(table).when(schema).tableFor(tableId);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            for (int scn = 2; scn <= 10; scn++) {
+                source.processEvent(getDroppedTableInsertLogMinerEventRow(scn, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            }
+            Mockito.verify(table, Mockito.times(1)).columns();
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(9);
+
+            // the check is repeated for the changed table
+            Mockito.doCallRealMethod().when(schema).tableFor(tableId);
+            schema.refresh(schema.tableFor(tableId).edit()
+                    .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("X").type("LONG").jdbcType(Types.LONGVARCHAR).create())
+                    .create());
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(11, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(9);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldKeepSkippingUnreadableDroppedTableAfterChangesOfManyOtherObjects() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            processDroppedTableTransaction(source, 1, "insert into \"UNKNOWN\".\"OBJ# 250285\"(\"COL 1\",\"COL 2\") values ('1','2');");
+
+            final AtomicLong id = new AtomicLong();
+            final LogMinerEventRow row = getDroppedTableInsertLogMinerEventRow(5, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 1", 1L);
+            Mockito.when(row.getObjectId()).thenAnswer(invocation -> id.get());
+            for (long objectId = 1; objectId <= 1_000; objectId++) {
+                row.setTableId(new TableId(CATALOG_NAME, "UNKNOWN", "OBJ# " + objectId));
+                id.set(objectId);
+                source.processEvent(row);
+            }
+
+            // this row could be read, but an earlier one of the table is missing
+            processDroppedTableTransaction(source, 10, "insert into \"UNKNOWN\".\"OBJ# 250285\"(\"COL 1\") values ('1');");
+
+            Mockito.verify(dispatcher, Mockito.never()).dispatchDataChangeEvent(any(), any(), any());
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("does not match the connector's model")).hasSize(1);
+        }
+    }
+
+    private void processDroppedTableTransaction(BufferedStreamingChangeEventSource source, long scn, String redoSql) throws Exception {
+        final String transactionId = scn == 1 ? TRANSACTION_ID_1 : TRANSACTION_ID_2;
+        final LogMinerEventRow row = getDroppedTableInsertLogMinerEventRow(scn + 1, transactionId, "UNKNOWN", "OBJ# 250285", 250285L);
+        Mockito.when(row.getRedoSql()).thenReturn(redoSql);
+        source.processEvent(getStartLogMinerEventRow(scn, transactionId));
+        source.processEvent(row);
+        source.processEvent(getCommitLogMinerEventRow(scn + 2, transactionId));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldForgetThatObjectIdWasUnknownWhenTheTableIsRegistered() {
+        // The lookup of an object id the connector does not know is cached, which must not outlive the registration
+        assertThat(schema.getTableIdByObjectId(250295L, null)).isNull();
+        assertThat(schema.getTableIdByObjectId(250295L, null)).isNull();
+
+        registerTableWithObjectId("DBZ_LATE", 250295L);
+
+        assertThat(schema.getTableIdByObjectId(250295L, null)).isEqualTo(TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_LATE"));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldSkipWithOneWarningEveryChangeOfDroppedCapturedTableWithLobColumn() throws Exception {
+        registerLobTableWithObjectId("DBZ_KNOWN", 250285L);
+        final Configuration config = getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").with(OracleConnectorConfig.LOB_ENABLED, true).build();
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(config)) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            long scn = 2;
+            for (EventType eventType : List.of(EventType.INSERT, EventType.UPDATE, EventType.DELETE, EventType.SELECT_LOB_LOCATOR,
+                    EventType.LOB_WRITE, EventType.LOB_ERASE, EventType.XML_BEGIN, EventType.XML_WRITE, EventType.XML_END,
+                    EventType.EXTENDED_STRING_BEGIN, EventType.EXTENDED_STRING_WRITE)) {
+                final LogMinerEventRow event = getDroppedTableInsertLogMinerEventRow(scn++, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L);
+                Mockito.when(event.getEventType()).thenReturn(eventType);
+                source.processEvent(event);
+            }
+
+            final Transaction transaction = source.getTransactionCache().getTransaction(TRANSACTION_ID_1);
+            assertThat(transaction == null ? 0 : transaction.getNumberOfEvents()).isZero();
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("so its changes are not recovered")).hasSize(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldNotStopForLobOfExistingTableWhenRecoveryIsEnabled() throws Exception {
+        registerLobTableWithObjectId("DBZ_KNOWN", 250285L);
+        final Configuration config = getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").with(OracleConnectorConfig.LOB_ENABLED, true).build();
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(config)) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getExistingTableLobLocatorLogMinerEventRow(2, TRANSACTION_ID_1, "DBZ_KNOWN", 250285L));
+            source.processEvent(getCommitLogMinerEventRow(3, TRANSACTION_ID_1));
+
+            assertThat(logInterceptor.containsMessage("so its changes are not recovered")).isFalse();
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldNotChangeBehaviorForPurgedTablesWhenRecoveryIsDisabled() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            final LogMinerEventRow event = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L);
+            source.processEvent(event);
+
+            // not resolved, left to the dictionary mismatch fail-fast when the transaction commits
+            assertThat(event.getTableId()).isEqualTo(new TableId(CATALOG_NAME, "UNKNOWN", "OBJ# 250285"));
             assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
         }
     }
@@ -2586,6 +3087,34 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         }
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "SYS      | 12345 | ALTER TABLE \"DEBEZIUM\".\"TEST_TABLE\" DROP COLUMN \"ID\"                      | false",
+            "SYSTEM   | 12345 | ALTER TABLE \"DEBEZIUM\".\"TEST_TABLE\" ADD (D NUMBER)                          | false",
+            "SYS      | 12345 | ALTER TABLE \"DEBEZIUM\".\"TEST_TABLE\" ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS | true",
+            // the statement of a table that was dropped, one with the same name is known
+            "SYS      |   999 | ALTER TABLE \"DEBEZIUM\".\"TEST_TABLE\" DROP COLUMN \"ID\"                      | true"
+    })
+    @FixFor("debezium/dbz#3365")
+    void shouldNotKeepColumnOrderKnownAfterSkippedDdl(String userName, long objectId, String ddl, boolean known) throws Exception {
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.TEST_TABLE").build())) {
+            registerTableWithObjectId("TEST_TABLE", 12345L);
+            final LogMinerEventRow row = getDdlLogMinerEventRow(95, TRANSACTION_ID_1);
+            Mockito.when(row.getRedoSql()).thenReturn(ddl);
+            Mockito.when(row.getUserName()).thenReturn(userName);
+            Mockito.when(row.getObjectId()).thenReturn(objectId);
+
+            // the partition is otherwise set when the streaming starts
+            final Field field = AbstractLogMinerStreamingChangeEventSource.class.getDeclaredField("partition");
+            field.setAccessible(true);
+            field.set(source, new OraclePartition("server", "ORCLPDB1"));
+
+            source.processEvent(row);
+
+            assertThat(schema.isColumnOrderKnown(TableId.parse("ORCLPDB1.DEBEZIUM.TEST_TABLE"))).isEqualTo(known);
+        }
+    }
+
     private LogMinerEventRow endLogMinerEventRow(boolean rollback, long scn, String transactionId) {
         return rollback ? getRollbackLogMinerEventRow(scn, transactionId, 1) : getCommitLogMinerEventRow(scn, transactionId, 1);
     }
@@ -2612,14 +3141,125 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
      * {@code UNKNOWN.OBJ# <id>} (purged), with a dictionary mismatch status.
      */
     private LogMinerEventRow getDroppedTableInsertLogMinerEventRow(long scn, String transactionId, String schemaName, String tableName, long objectId) {
+        final AtomicReference<TableId> tableId = new AtomicReference<>(new TableId(CATALOG_NAME, schemaName, tableName));
         final LogMinerEventRow row = getInsertLogMinerEventRow(scn, transactionId, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'Test'");
-        Mockito.when(row.getTableId()).thenReturn(new TableId(CATALOG_NAME, schemaName, tableName));
+        // the table identifier is held in a reference so that the row observes the identifier the streaming source resolves
+        Mockito.when(row.getTableId()).thenAnswer(invocation -> tableId.get());
+        Mockito.doAnswer(invocation -> {
+            tableId.set(invocation.getArgument(0));
+            return null;
+        }).when(row).setTableId(any());
         Mockito.when(row.getTableName()).thenReturn(tableName);
         Mockito.when(row.getObjectId()).thenReturn(objectId);
         Mockito.when(row.getDataObjectId()).thenReturn(objectId);
         Mockito.when(row.hasErrorStatus()).thenReturn(true);
+        Mockito.when(row.getStatus()).thenReturn(2);
         Mockito.when(row.getInfo()).thenReturn("Dictionary Mismatch");
         return row;
+    }
+
+    /**
+     * Creates a SELECT_LOB_LOCATOR row of a table that was purged, for which LogMiner cannot reconstruct the redo, which
+     * it reports as "Dictionary Version Mismatch" without the row and the column.
+     */
+    private LogMinerEventRow getDroppedTableLobLocatorLogMinerEventRow(long scn, String transactionId, long objectId) {
+        final LogMinerEventRow row = getDroppedTableInsertLogMinerEventRow(scn, transactionId, "UNKNOWN", "OBJ# " + objectId, objectId);
+        Mockito.when(row.getEventType()).thenReturn(EventType.SELECT_LOB_LOCATOR);
+        Mockito.when(row.getOperation()).thenReturn("SEL_LOB_LOCATOR");
+        Mockito.when(row.getRedoSql()).thenReturn("Dictionary Version Mismatch");
+        return row;
+    }
+
+    /**
+     * Creates a SELECT_LOB_LOCATOR row of a table that exists. LogMiner reports it with an error status as well, because
+     * the redo cannot be executed as it is, but under the name of the table and with the row and the column.
+     */
+    private LogMinerEventRow getExistingTableLobLocatorLogMinerEventRow(long scn, String transactionId, String tableName, long objectId) {
+        final LogMinerEventRow row = getDroppedTableLobLocatorLogMinerEventRow(scn, transactionId, objectId);
+        Mockito.when(row.getTableId()).thenReturn(TableId.parse("ORCLPDB1.DEBEZIUM." + tableName));
+        Mockito.when(row.getTableName()).thenReturn(tableName);
+        Mockito.when(row.getInfo()).thenReturn("LOB sql_redo not re-executable");
+        Mockito.when(row.getRedoSql()).thenReturn("DECLARE \n loc_c CLOB; \n buf_c VARCHAR2(6174); \n loc_b BLOB; \n buf_b RAW(6174); \n loc_nc NCLOB; \n"
+                + " buf_nc NVARCHAR2(6174); \nBEGIN\n select \"DATA\" into loc_b from \"DEBEZIUM\".\"" + tableName + "\" where \"ID\" = '1' for update;");
+        return row;
+    }
+
+    private void registerLobTableWithObjectId(String tableName, long objectId) {
+        schema.refresh(OracleRelationalMetadataFactory.INSTANCE.tableEditor()
+                .tableId(TableId.parse("ORCLPDB1.DEBEZIUM." + tableName))
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("ID").type("VARCHAR2(50)").create())
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("DATA").type("BLOB").jdbcType(Types.BLOB).create())
+                .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create())
+                .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_COLUMN_ORDER).value("MATCHES").create())
+                .create());
+    }
+
+    /**
+     * A drop that the recovery of the schema history does not apply must be executed when the streaming reads it again,
+     * otherwise the dropped table stays in the model.
+     */
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldExecuteDropThatTheHistoryRecoveryDoesNotApply() throws Exception {
+        final String[] commitScns = { null, "90:1:0b000b00", "95:1:0b000b00", "95:1:" + TRANSACTION_ID_1, "100:1:" + TRANSACTION_ID_1,
+                "150:1:0b000b00", "150:2:0b000b00", "150:1:0b000b00,90:2:0c000c00" };
+        final Object[][] transactions = { { null, null }, { TRANSACTION_ID_1, 0L }, { TRANSACTION_ID_1, 1L }, { TRANSACTION_ID_2, 5L } };
+        final Configuration config = getRecoveryConfig("DEBEZIUM\\.TEST_TABLE").build();
+        for (String commitScn : commitScns) {
+            for (int thread = 1; thread <= 2; thread++) {
+                for (Object[] transaction : transactions) {
+                    after();
+                    before();
+                    Mockito.when(offsetContext.getCommitScn()).thenReturn(CommitScn.valueOf(commitScn));
+                    Mockito.when(offsetContext.getTransactionId()).thenReturn((String) transaction[0]);
+                    Mockito.when(offsetContext.getTransactionSequence()).thenReturn((Long) transaction[1]);
+
+                    final Map<String, Object> position = Map.of(SourceInfo.SCN_KEY, "95", OracleDatabaseSchema.DROP_SCN_POSITION_KEY, true,
+                            OracleDatabaseSchema.DROP_REDO_THREAD_KEY, thread, SourceInfo.TXID_KEY, TRANSACTION_ID_1, SourceInfo.TXSEQ_KEY, 1L);
+                    final Map<String, Object> offsets = new HashMap<>();
+                    offsets.put(SourceInfo.SCN_KEY, "50");
+                    offsets.put(SourceInfo.COMMIT_SCN_KEY, commitScn);
+                    offsets.put(SourceInfo.TXID_KEY, transaction[0]);
+                    offsets.put(SourceInfo.TXSEQ_KEY, transaction[1]);
+                    offsets.values().removeIf(Objects::isNull);
+                    final boolean applied = new BufferedLogMinerAdapter(new OracleConnectorConfig(config)).getHistoryRecordComparator()
+                            .isAtOrBefore(new HistoryRecord(Map.of(), position, null, null, null, null, null),
+                                    new HistoryRecord(Map.of(), offsets, null, null, null, null, null));
+
+                    try (var source = getChangeEventSource(config)) {
+                        final LogMinerEventRow drop = getDdlLogMinerEventRow(95, TRANSACTION_ID_1);
+                        Mockito.when(drop.getRedoSql()).thenReturn("DROP TABLE \"DEBEZIUM\".\"TEST_TABLE\"");
+                        source.processEvent(getStartLogMinerEventRow(94, TRANSACTION_ID_1));
+                        source.processEvent(drop);
+                        source.processEvent(getCommitLogMinerEventRow(100, TRANSACTION_ID_1, thread));
+                    }
+                    final boolean executed = Mockito.mockingDetails(dispatcher).getInvocations().stream()
+                            .anyMatch(invocation -> invocation.getMethod().getName().equals("dispatchSchemaChangeEvent"));
+
+                    assertThat(applied || executed)
+                            .as("commit_scn %s, thread %s, transaction %s/%s", commitScn, thread, transaction[0], transaction[1])
+                            .isTrue();
+                }
+            }
+        }
+    }
+
+    /** Removes the table as the recovery of the schema history does it */
+    private void removeTable(String tableName) throws Exception {
+        final TableId tableId = TableId.parse("ORCLPDB1.DEBEZIUM." + tableName);
+        final Method removeSchema = OracleDatabaseSchema.class.getDeclaredMethod("removeSchema", TableId.class);
+        removeSchema.setAccessible(true);
+        removeSchema.invoke(schema, tableId);
+        schema.getTables().removeTable(tableId);
+    }
+
+    private void registerTableWithObjectId(String tableName, long objectId) {
+        schema.refresh(OracleRelationalMetadataFactory.INSTANCE.tableEditor()
+                .tableId(TableId.parse("ORCLPDB1.DEBEZIUM." + tableName))
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("ID").type("VARCHAR2(50)").create())
+                .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create())
+                .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_COLUMN_ORDER).value("MATCHES").create())
+                .create());
     }
 
     private Configuration.Builder getPhysicalStandbyConfig() {
@@ -3146,6 +3786,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         final Map<String, TableId> recycleBin = new HashMap<>();
         /** The object id of the table that the recycle bin reports */
         Long recycleBinObjectId;
+        boolean recycleBinPartitionedHeap = true;
         int recycleBinQueries;
         SQLException recycleBinFailure;
         long now = 1_000_000L;
@@ -3180,7 +3821,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
                 throw recycleBinFailure;
             }
             final TableId originalTableId = recycleBin.get(recycleBinTableId.table());
-            return originalTableId == null ? null : new RecycleBinTable(originalTableId, recycleBinObjectId);
+            return originalTableId == null ? null : new RecycleBinTable(originalTableId, recycleBinObjectId, recycleBinPartitionedHeap);
         }
 
         @Override

@@ -144,10 +144,6 @@ public class BufferedLogMinerQueryBuilder extends AbstractLogMinerQueryBuilder {
         return predicate.append(")").toString();
     }
 
-    private static String getDdlPredicate() {
-        return " OR (OPERATION_CODE = 5 AND INFO NOT LIKE 'INTERNAL DDL%')";
-    }
-
     @Override
     protected String getSqlRedoColumn() {
         // The redo SQL of an INTERNAL row is never read, so it is not sent

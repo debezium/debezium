@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -127,7 +128,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     private static final String RECYCLE_BIN_NAME_SUFFIX = "==$0";
     private static final int RECYCLE_BIN_NAME_LENGTH = 30;
 
-    /** How many names of dropped tables are remembered, each one saves a query or repeated warnings */
+    /** Prefix of the name of a table that was dropped and purged, the object id of the table follows */
+    private static final String OBJECT_ID_NAME_PREFIX = "OBJ# ";
+
+    /** How many names or objects of dropped tables are remembered, each one saves a query or repeated warnings */
     private static final int DROPPED_TABLE_CACHE_SIZE = 10_000;
     private static final long RECYCLE_BIN_RETRY_MS = 60_000L;
 
@@ -163,6 +167,21 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
     /** Recycle bin names for which the lookup found nothing or failed, with the time when it is repeated */
     private final LRUCacheMap<String, Long> recycleBinRetryTimes = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
+
+    /** Object ids that the connector does not know and already warned about, a rename can make them known later */
+    private final LRUCacheMap<Long, Boolean> warnedUnresolvedObjectIds = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
+
+    /** Object ids of captured tables that are not recovered and were already warned about */
+    private final LRUCacheMap<Long, Boolean> warnedNotRecoveredObjectIds = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
+
+    /**
+     * Object ids of captured tables with a change that does not match the model. All later changes of such a table are
+     * skipped, so the ids must not be evicted. There is at most one for each captured table.
+     */
+    private final Set<Long> unreadableDroppedObjectIds = new HashSet<>();
+
+    /** Tables whose column types were already checked for the dropped table recovery */
+    private final LRUCacheMap<TableId, CheckedTable> checkedTables = new LRUCacheMap<>(DROPPED_TABLE_CACHE_SIZE);
 
     private int incompleteMiningPasses = 0;
     private boolean miningPassIncomplete = false;
@@ -430,6 +449,23 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     @Deprecated
     protected boolean isUsingCatalogInRedoStrategy() {
         return OracleConnectorConfig.LogMiningStrategy.CATALOG_IN_REDO.equals(connectorConfig.getLogMiningStrategy());
+    }
+
+    /**
+     * Whether changes of tables dropped before their redo was mined are recovered, see
+     * {@link OracleConnectorConfig#LOG_MINING_DROPPED_TABLE_RECOVERY}.
+     */
+    protected boolean isDroppedTableRecovery() {
+        return connectorConfig.isLogMiningDroppedTableRecovery();
+    }
+
+    /**
+     * Whether a dictionary mismatch (STATUS=2) of the given event is expected and handled, which is the case
+     * when the strategy allows the dictionary to drift from the redo and, with the dropped table recovery, for
+     * changes of a dropped table (named {@code OBJ# <id>} or {@code BIN$...}).
+     */
+    protected boolean isDictionaryMismatchTolerated(LogMinerEventRow event) {
+        return isDictionaryMismatchPossible() || (isDroppedTableRecovery() && isObjectIdName(event.getTableName()));
     }
 
     protected boolean isDictionaryMismatchPossible() {
@@ -837,7 +873,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         // be backward compatible, only trigger this behavior if there is an error reason when
         // STATUS=2 in the INFO column.
         if (event.hasErrorStatus() && !Strings.isNullOrBlank(event.getInfo())) {
-            if (!isDictionaryMismatchPossible() || !isTableKnown(event.getTableId())) {
+            if (!isDictionaryMismatchTolerated(event) || !isTableKnown(event.getTableId())) {
                 // Fail-fast: The SQL_REDO column is not valid and cannot be parsed
                 notifyEventProcessingFailure(event, null);
                 return;
@@ -1513,7 +1549,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                         getMetrics(),
                         truncateReceiver));
 
-        if (isDictionaryMismatchPossible()) {
+        if (isDictionaryMismatchPossible() || isDroppedTableRecovery()) {
             // Remove table from the column-based parser cache
             // It will be refreshed on the next DML event that requires special parsing
             reconstructColumnDmlParser.removeTableFromCache(tableId);
@@ -1569,7 +1605,8 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     /**
      * Checks whether any event that isn't a schema change is skipped.
      * <p>
-     * A change of a dropped table may need a lookup in the recycle bin.
+     * A change of a dropped table may need a lookup in the recycle bin. With the dropped table recovery, the event gets
+     * the identifier of the table that it was resolved to.
      *
      * @param event the event, should not be {@code null}
      * @return true if the event should be skipped, false otherwise
@@ -1577,6 +1614,9 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     protected boolean isNonSchemaChangeEventSkipped(LogMinerEventRow event) {
         final TableId tableId = event.getTableId();
         if (tableId != null && !EventType.DDL.equals(event.getEventType())) {
+            if (isDroppedTableRecovery() && !isDictionaryMismatchPossible() && isObjectIdName(tableId.table())) {
+                return isDroppedObjectSkippedWithRecovery(event);
+            }
             if (!tableFilter.isIncluded(tableId)) {
                 if (isNonIncludedTableSkipped(event)) {
                     LOGGER.debug("Skipping change associated with table '{}' which does not match filters.", tableId);
@@ -1588,6 +1628,202 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             }
         }
         return false;
+    }
+
+    /**
+     * Resolves a change of a dropped table, named {@code OBJ# <id>} (purged) or {@code BIN$...} (recycle bin),
+     * with the dropped table recovery, for a strategy that does not tolerate a dictionary mismatch otherwise.
+     * <p>
+     * The object id of the row names the table if the connector registered the table, either from the snapshot
+     * or from the {@code CREATE TABLE} it read from the redo. The change then continues under the name of the
+     * table, and is skipped if the filters do not capture it. A captured table with LOB, XML, JSON or extended
+     * string columns is not recovered, all its changes are skipped with a warning, because LogMiner cannot read the
+     * values of such columns once the table is dropped. The same applies to a table with a {@code ROWID},
+     * {@code UROWID}, {@code LONG}, {@code TIMESTAMP WITH TIME ZONE}, {@code TIMESTAMP WITH LOCAL TIME ZONE} or object
+     * type column. A change of a partitioned table has the object id of the partition or subpartition, so a table in
+     * the recycle bin is also resolved by the object id of the table that the recycle bin reports. A change of a recycle
+     * bin table that is still unknown is skipped if the filters do not capture its original name. Anything else is
+     * skipped with a warning, because the connector does not know which table it belongs to.
+     *
+     * @param event the event, should not be {@code null}
+     * @return true if the event should be skipped, false otherwise
+     */
+    private boolean isDroppedObjectSkippedWithRecovery(LogMinerEventRow event) {
+        final String name = event.getTableId().table();
+        long objectId = getDroppedTableObjectId(event.getObjectId(), name);
+        TableId resolvedTableId = getSchema().getTableIdByObjectId(objectId, null);
+        RecycleBinTable recycleBinTable = null;
+
+        if (resolvedTableId == null && isRecycleBinName(name)) {
+            recycleBinTable = getRecycleBinTable(event.getTableId());
+
+            if (recycleBinTable != null && recycleBinTable.objectId() != null && isCapturedTableObjectId(recycleBinTable.objectId())) {
+                objectId = recycleBinTable.objectId();
+                resolvedTableId = getSchema().getTableIdByObjectId(objectId, null);
+
+                if (!recycleBinTable.partitionedHeap()) {
+                    // The rows of an index-organized table are in its index, where the columns are numbered differently
+                    logSkippedDroppedTable(event, resolvedTableId, objectId, "it is index-organized or not known to be partitioned");
+                    return true;
+                }
+            }
+        }
+
+        if (resolvedTableId == null) {
+            if (recycleBinTable != null && !tableFilter.isIncluded(recycleBinTable.originalTableId())) {
+                logSkippedRecycleBinTable(event, recycleBinTable);
+            }
+            else {
+                logUnresolvedDroppedObject(event, objectId, recycleBinTable);
+            }
+            return true;
+        }
+
+        event.setTableId(resolvedTableId);
+
+        if (!isCapturedTableObjectId(objectId)) {
+            // The object id is still cached, but the table is no longer in the model, not captured or created again
+            logUnresolvedDroppedObject(event, objectId, recycleBinTable);
+            return true;
+        }
+
+        final String reason = getReasonNotRecovered(resolvedTableId);
+        if (reason != null) {
+            logSkippedDroppedTable(event, resolvedTableId, objectId, reason);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Get the reason why the changes of a captured table cannot be recovered once it is dropped.
+     *
+     * @param tableId the table, which must be in the schema
+     * @return the reason for the warning, or {@code null} if the changes can be recovered
+     */
+    private String getReasonNotRecovered(TableId tableId) {
+        if (!getSchema().getLobColumnsForTable(tableId).isEmpty()) {
+            return "it has LOB, XML, JSON or extended string columns";
+        }
+
+        // Checked here as well, the snapshot records the column order without the data types
+        if (hasColumnOfUnsupportedType(getSchema().tableFor(tableId))) {
+            return "it has a column of a data type whose values cannot be "
+                    + "read once the table is dropped (ROWID, UROWID, LONG, TIMESTAMP WITH [LOCAL] TIME ZONE or an object type)";
+        }
+
+        if (!getSchema().isColumnOrderKnown(tableId)) {
+            return "its columns are not known to be numbered as in the "
+                    + "connector's model (unused, dropped, invisible, virtual or object type columns, ADD with DEFAULT, "
+                    + "or no information was recorded for the table)";
+        }
+        return null;
+    }
+
+    /**
+     * Whether a table has a column that is not recovered. All columns are checked, so the result is kept until the
+     * table in the schema is replaced, which every change of the table does.
+     */
+    private boolean hasColumnOfUnsupportedType(Table table) {
+        CheckedTable checked = checkedTables.get(table.id());
+        if (checked == null || checked.table() != table) {
+            checked = new CheckedTable(table, OracleSchemaChangeEventEmitter.hasColumnOfUnsupportedType(table));
+            checkedTables.put(table.id(), checked);
+        }
+        return checked.unsupported();
+    }
+
+    private record CheckedTable(Table table, boolean unsupported) {
+    }
+
+    /**
+     * Logs that a change of a dropped table that the connector does not know is skipped. LogMiner reports only a
+     * number for such a change, so it cannot be told apart from a change of a table that is not captured, and it is
+     * skipped whatever the event processing failure handling mode is, as it is without the dropped table recovery.
+     * A dropped table can leave many rows behind (a single Data Pump export leaves more than a thousand), so each
+     * object is warned about only once.
+     * <p>
+     * Only captured tables are found by object id. A table that is renamed to a captured name is therefore not known
+     * until the connector reads the rename, and it is never known if the connector does not follow the statement.
+     *
+     * @param event the event, should not be {@code null}
+     * @param objectId the object id of the dropped table
+     * @param recycleBinTable the table in the recycle bin, {@code null} if it is not known
+     */
+    private void logUnresolvedDroppedObject(LogMinerEventRow event, long objectId, RecycleBinTable recycleBinTable) {
+        if (warnedUnresolvedObjectIds.get(objectId) == null) {
+            warnedUnresolvedObjectIds.put(objectId, Boolean.TRUE);
+            Loggings.logWarningAndTraceRecord(LOGGER, event,
+                    "Failed to resolve a table for object id {} in the {} event with SCN {}. The object was dropped before its "
+                            + "redo was read and the connector does not know it, so the change is skipped, as without "
+                            + "'log.mining.dropped.table.recovery'. If it was a captured table (for example a partitioned one that "
+                            + "was purged, or one created by a user in 'internal.log.mining.schema_changes.username.exclude.list'), "
+                            + "its changes are not emitted. This also applies to a table that was renamed to a captured name, as long as "
+                            + "the connector has not read the rename or if it does not follow the statement. {}After a restart this may "
+                            + "refer to changes that were already emitted. Further changes are logged at DEBUG level while the "
+                            + "object is not known.",
+                    objectId, event.getEventType(), event.getScn(),
+                    recycleBinTable == null ? ""
+                            : "The table is in the recycle bin with the name '" + recycleBinTable.originalTableId() + "', which matches the filters. ");
+        }
+        else {
+            LOGGER.debug("Skipping {} event of the unresolved object id {} with SCN {}.", event.getEventType(), objectId, event.getScn());
+        }
+    }
+
+    /**
+     * Logs that the changes of a dropped table are not recovered, once for each table.
+     *
+     * @param event the event, should not be {@code null}
+     * @param tableId the resolved table identifier, should not be {@code null}
+     * @param objectId the object id of the dropped table
+     * @param reason why the changes are not recovered
+     */
+    private void logSkippedDroppedTable(LogMinerEventRow event, TableId tableId, long objectId, String reason) {
+        if (warnedNotRecoveredObjectIds.get(objectId) == null) {
+            warnedNotRecoveredObjectIds.put(objectId, Boolean.TRUE);
+            Loggings.logWarningAndTraceRecord(LOGGER, event,
+                    "Table '{}' (object id {}) was dropped before its redo was read and {}, "
+                            + "so its changes are not recovered (first skipped event: {} with SCN {}). After a restart this "
+                            + "may refer to changes that were already emitted. Further changes of this table are skipped and logged "
+                            + "at DEBUG level.",
+                    tableId, objectId, reason, event.getEventType(), event.getScn());
+        }
+        else {
+            LOGGER.debug("Skipping {} event of the dropped table '{}' with SCN {}.", event.getEventType(), tableId, event.getScn());
+        }
+    }
+
+    /**
+     * Get the object id of a change of a dropped table. Oracle 19c reports some rows of a table that was dropped
+     * and purged, such as LOB writes, with object id {@code 0}, while the name {@code OBJ# <id>} of the same row
+     * still carries the object id of the table. This was observed on Oracle 19.3, it is not documented by Oracle.
+     *
+     * @param objectId the object id of the row
+     * @param tableName the table name of the row, may be {@code null}
+     * @return the object id of the row if not {@code 0}, otherwise the id from a {@code OBJ# <id>} name, or {@code 0}
+     */
+    @VisibleForTesting
+    static long getDroppedTableObjectId(long objectId, String tableName) {
+        if (objectId != 0 || tableName == null || !tableName.startsWith(OBJECT_ID_NAME_PREFIX)) {
+            return objectId;
+        }
+        try {
+            final long nameObjectId = Long.parseLong(tableName.substring(OBJECT_ID_NAME_PREFIX.length()));
+            return nameObjectId > 0 ? nameObjectId : objectId;
+        }
+        catch (NumberFormatException e) {
+            return objectId;
+        }
+    }
+
+    /**
+     * Get the object id of the dropped table that a change was resolved to, which is not the one of the row if the
+     * row is of a partition.
+     */
+    private static long getDroppedTableObjectId(LogMinerEventRow event, Table table) {
+        final Long objectId = getRecordedObjectId(table);
+        return objectId != null ? objectId : getDroppedTableObjectId(event.getObjectId(), event.getTableName());
     }
 
     /**
@@ -1694,9 +1930,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      *
      * @param originalTableId the name that the table had when it was dropped
      * @param objectId the object id of the table, {@code null} if it is not known
+     * @param partitionedHeap whether the table is partitioned and not index-organized
      */
     @VisibleForTesting
-    public record RecycleBinTable(TableId originalTableId, Long objectId) {
+    public record RecycleBinTable(TableId originalTableId, Long objectId, boolean partitionedHeap) {
     }
 
     /**
@@ -1746,8 +1983,9 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * Queries the recycle bin for the table of a recycle bin name, with the connection that is also used to reselect
      * LOB values, which is not the connection that is mining.
      * <p>
-     * {@code BASE_OBJECT} is the object id of the table, also for a partitioned one. This was observed on Oracle 19.3
-     * and 23.26, it is not documented by Oracle.
+     * {@code BASE_OBJECT} is the object id of the table, also for a partitioned one. A partitioned table also has rows
+     * of the types {@code Table Partition} or {@code Table Composite Partition}, and an index-organized one has a row of
+     * a type that starts with {@code IOT}. This was observed on Oracle 19.3 and 23.26, it is not documented by Oracle.
      *
      * @param recycleBinTableId the table id with the recycle bin name, should not be {@code null}
      * @return the table, or {@code null} if the name is not in the recycle bin
@@ -1756,7 +1994,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     @VisibleForTesting
     protected RecycleBinTable queryRecycleBinTable(TableId recycleBinTableId) throws SQLException {
         return getLookupConnection().prepareQueryAndMap(
-                "SELECT OWNER, ORIGINAL_NAME, BASE_OBJECT FROM DBA_RECYCLEBIN WHERE OBJECT_NAME=? AND OWNER=? AND TYPE='TABLE'",
+                "SELECT t.OWNER, t.ORIGINAL_NAME, t.BASE_OBJECT, "
+                        + "(SELECT COUNT(*) FROM DBA_RECYCLEBIN p WHERE p.OBJECT_NAME=t.OBJECT_NAME AND p.OWNER=t.OWNER AND p.TYPE LIKE 'Table%Partition'), "
+                        + "(SELECT COUNT(*) FROM DBA_RECYCLEBIN i WHERE i.BASE_OBJECT=t.BASE_OBJECT AND i.TYPE LIKE 'IOT%') "
+                        + "FROM DBA_RECYCLEBIN t WHERE t.OBJECT_NAME=? AND t.OWNER=? AND t.TYPE='TABLE'",
                 ps -> {
                     ps.setString(1, recycleBinTableId.table());
                     ps.setString(2, recycleBinTableId.schema());
@@ -1767,7 +2008,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                     }
                     final long objectId = rs.getLong(3);
                     return new RecycleBinTable(new TableId(recycleBinTableId.catalog(), rs.getString(1), rs.getString(2)),
-                            objectId > 0 ? objectId : null);
+                            objectId > 0 ? objectId : null, rs.getInt(4) > 0 && rs.getInt(5) == 0);
                 });
     }
 
@@ -1793,6 +2034,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                 .anyMatch(name -> name.equalsIgnoreCase(event.getUserName()));
 
         if (skipEvent) {
+            markColumnOrderUnknownBySkippedDdl(event);
             Loggings.logDebugAndTraceRecord(LOGGER, event,
                     "User '{}' is in schema change exclusions, DDL skipped.", event.getUserName());
             return true;
@@ -1809,6 +2051,26 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         }
 
         return tableId == null;
+    }
+
+    /**
+     * The model does not follow a skipped statement, so the column numbers that LogMiner reports once the table is
+     * dropped may not be its column positions anymore.
+     */
+    private void markColumnOrderUnknownBySkippedDdl(LogMinerEventRow event) {
+        if (event.getRedoSql() == null || !OracleSchemaChangeEventEmitter.mayChangeColumns(event.getRedoSql())) {
+            return;
+        }
+        TableId tableId = event.getTableId();
+        if ((tableId == null || getSchema().tableFor(tableId) == null) && event.getObjectId() > 0) {
+            tableId = getSchema().getTableIdByObjectId(event.getObjectId(), null);
+        }
+        // Only a table with a recorded order, which the dropped table recovery has set, is changed, and only the one of
+        // the statement, which is not a table created again with the same name
+        if (tableId != null && getSchema().isColumnOrderKnown(tableId)
+                && Objects.equals(getRecordedObjectId(getSchema().tableFor(tableId)), event.getObjectId())) {
+            getSchema().recordUnknownColumnOrder(getPartition(), getOffsetContext(), tableId);
+        }
     }
 
     /**
@@ -1833,10 +2095,17 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      */
     protected LogMinerDmlEntry parseDmlStatement(LogMinerEventRow event, Table table) {
         final Instant parseStartTime = Instant.now();
+        final boolean droppedObject = isDroppedTableRecovery() && !isDictionaryMismatchPossible() && isObjectIdName(event.getTableName());
+        final long droppedObjectId = droppedObject ? getDroppedTableObjectId(event, table) : 0;
+        if (droppedObject && unreadableDroppedObjectIds.contains(droppedObjectId)) {
+            LOGGER.debug("Skipping {} event of the dropped table '{}' with SCN {}, an earlier change did not match the connector's model.",
+                    event.getEventType(), table.id(), event.getScn());
+            return null;
+        }
         try {
             try {
                 final LogMinerDmlParser parser;
-                if (event.hasErrorStatus() && !Strings.isNullOrBlank(event.getInfo()) && isDictionaryMismatchPossible()) {
+                if (event.hasErrorStatus() && !Strings.isNullOrBlank(event.getInfo()) && isDictionaryMismatchTolerated(event)) {
                     parser = reconstructColumnDmlParser;
                 }
                 else {
@@ -1872,6 +2141,15 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             }
         }
         catch (DmlParserException e) {
+            if (droppedObject) {
+                // The model does not describe the rows of this table, which would not be read without the recovery
+                unreadableDroppedObjectIds.add(droppedObjectId);
+                Loggings.logWarningAndTraceRecord(LOGGER, event,
+                        "A change of the dropped table '{}' (object id {}) with SCN {} does not match the connector's model, it and "
+                                + "further changes of this table are skipped.",
+                        table.id(), droppedObjectId, event.getScn(), e);
+                return null;
+            }
             notifyEventProcessingFailure(event, e);
             return null;
         }
@@ -2171,8 +2449,14 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * @return true if the table lookup should be done by object identifier, false otherwise
      */
     private boolean isTableLookupByObjectIdRequired(LogMinerEventRow event) {
-        final String tableName = event.getTableId().table();
-        if (tableName.startsWith("OBJ# ")) {
+        return isObjectIdName(event.getTableId().table());
+    }
+
+    private boolean isObjectIdName(String tableName) {
+        if (tableName == null) {
+            return false;
+        }
+        if (tableName.startsWith(OBJECT_ID_NAME_PREFIX)) {
             // This is a table that has been dropped and purged
             return true;
         }
@@ -2207,24 +2491,24 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             final Long objectId = connection.getTableObjectId(tableId);
             final Long dataObjectId = connection.getTableDataObjectId(tableId);
 
-            getEventDispatcher().dispatchSchemaChangeEvent(
+            final OracleSchemaChangeEventEmitter emitter = new OracleSchemaChangeEventEmitter(
+                    getConfig(),
                     getPartition(),
                     getOffsetContext(),
                     tableId,
-                    new OracleSchemaChangeEventEmitter(
-                            getConfig(),
-                            getPartition(),
-                            getOffsetContext(),
-                            tableId,
-                            tableId.catalog(),
-                            tableId.schema(),
-                            objectId,
-                            dataObjectId,
-                            tableDdl,
-                            getSchema(),
-                            Instant.now(),
-                            getMetrics(),
-                            null));
+                    tableId.catalog(),
+                    tableId.schema(),
+                    objectId,
+                    dataObjectId,
+                    tableDdl,
+                    getSchema(),
+                    Instant.now(),
+                    getMetrics(),
+                    null);
+            if (getConfig().isLogMiningDroppedTableRecovery()) {
+                emitter.setColumnOrderOfCatalog(connection.isColumnOrderOfSegment(tableId));
+            }
+            getEventDispatcher().dispatchSchemaChangeEvent(getPartition(), getOffsetContext(), tableId, emitter);
 
             return getSchema().tableFor(tableId);
         }

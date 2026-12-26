@@ -106,13 +106,16 @@ public class OracleConnection extends JdbcConnection {
     private final int queryFetchSize;
     private OracleDatabaseVersion databaseVersion;
     private String lastSessionContainerName;
+    private boolean recordColumnOrder;
 
     public OracleConnection(OracleConnectorConfig connectorConfig, boolean autoCommit) {
         this(connectorConfig.getJdbcConfig(), connectorConfig.getQueryFetchSize(), autoCommit);
+        this.recordColumnOrder = connectorConfig.isLogMiningDroppedTableRecovery();
     }
 
     public OracleConnection(OracleConnectorConfig connectorConfig, JdbcConfiguration jdbcConfig, boolean autoCommit) {
         this(jdbcConfig, connectorConfig.getQueryFetchSize(), autoCommit);
+        this.recordColumnOrder = connectorConfig.isLogMiningDroppedTableRecovery();
     }
 
     @VisibleForTesting
@@ -934,6 +937,9 @@ public class OracleConnection extends JdbcConnection {
                 attributes.add(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_DATA_OBJECT_ID).value(dataObjectId).create());
                 results.put(tableId, attributes);
             });
+            if (recordColumnOrder && results.containsKey(tableId)) {
+                results.get(tableId).add(OracleDatabaseSchema.columnOrderAttribute(isColumnOrderOfSegment(tableId)));
+            }
             return results;
         }
         catch (SQLException e) {
@@ -950,6 +956,20 @@ public class OracleConnection extends JdbcConnection {
             }
             consumer.apply(rs.getLong(1), rs.getLong(2));
         });
+    }
+
+    /**
+     * Checks in the catalog whether every column of the table has the same number in the segment as its position in the
+     * table, which is not the case with unused, invisible, hidden or virtual columns.
+     */
+    public boolean isColumnOrderOfSegment(TableId tableId) throws SQLException {
+        return prepareQueryAndMap(
+                "SELECT COUNT(*) FROM ALL_TAB_COLS c WHERE NVL(c.COLUMN_ID, 0) <> NVL(c.SEGMENT_COLUMN_ID, 0) "
+                        + "AND c.OWNER=? AND c.TABLE_NAME=?",
+                ps -> {
+                    ps.setString(1, tableId.schema());
+                    ps.setString(2, tableId.table());
+                }, rs -> rs.next() && rs.getLong(1) == 0);
     }
 
     public Long getTableObjectId(TableId tableId) throws SQLException {

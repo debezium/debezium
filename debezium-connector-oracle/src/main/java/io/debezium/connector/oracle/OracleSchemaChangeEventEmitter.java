@@ -5,11 +5,14 @@
  */
 package io.debezium.connector.oracle;
 
+import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +35,8 @@ import io.debezium.schema.SchemaChangeEvent;
 import io.debezium.text.MultipleParsingExceptions;
 import io.debezium.text.ParsingException;
 
+import oracle.jdbc.OracleTypes;
+
 /**
  * {@link SchemaChangeEventEmitter} implementation based on Oracle.
  *
@@ -41,6 +46,30 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
 
     private static final Logger LOGGER = LoggerFactory.getLogger(OracleSchemaChangeEventEmitter.class);
 
+    private static final Pattern ALTER_TABLE_STATEMENT = Pattern.compile(
+            "\\s*+(?:(?:/\\*.*?\\*/|--[^\\n]*+\\n)\\s*+)*+ALTER\\s++TABLE\\b", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    // Both patterns err on the side of UNKNOWN, a false match only means that a dropped table is not recovered
+    private static final Pattern ALTER_OF_COLUMN_ORDER = Pattern.compile(
+            "\\b(?:UNUSED|INVISIBLE|VISIBLE|DEFAULT|ARCHIVAL)\\b|\\bDROP\\s*+(?:COLUMN\\b|COLUMNS\\b|\\()|\\bAS\\s*+\\(",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern CREATE_OF_OTHER_COLUMN_ORDER = Pattern.compile(
+            "\\bINVISIBLE\\b|\\bAS\\s*+\\(|\\bROW\\s++ARCHIVAL\\b", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern SUPPLEMENTAL_LOG_STATEMENT = Pattern.compile(
+            "\\s*+ALTER\\s++TABLE\\s++\\S++\\s++(?:ADD|DROP)\\s++SUPPLEMENTAL\\s++LOG\\b.*+",
+            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    // Data types whose columns take one position of the segment each, and whose values, which LogMiner reports as
+    // HEXTORAW with the bytes of the column once the table is dropped, the value converters can read
+    private static final Set<Integer> DROPPED_TABLE_DATA_TYPES = Set.of(
+            Types.NUMERIC, Types.DECIMAL, Types.INTEGER, Types.SMALLINT, Types.FLOAT, Types.REAL, Types.DOUBLE,
+            OracleTypes.BINARY_FLOAT, OracleTypes.BINARY_DOUBLE,
+            Types.CHAR, Types.NCHAR, Types.VARCHAR, Types.NVARCHAR,
+            OracleTypes.RAW, Types.VARBINARY,
+            Types.DATE, Types.TIMESTAMP,
+            OracleTypes.INTERVALYM, OracleTypes.INTERVALDS,
+            Types.BLOB, Types.CLOB, Types.NCLOB);
+
+    private Boolean columnOrderOfCatalog;
     private final OraclePartition partition;
     private final OracleOffsetContext offsetContext;
     private final TableId tableId;
@@ -95,6 +124,15 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
         // todo: verify whether this is actually necessary in the emitted SchemaChangeEvent
         final Table tableBefore = schema.tableFor(tableId);
 
+        // Marked before parsing, the parser keeps the attribute, and a statement may fail to parse.
+        // Without the recovery the order is not maintained, so any ALTER TABLE makes a recorded one stale.
+        final boolean columnOrderKnown = schema.isColumnOrderKnown(tableId);
+        if (tableBefore != null && (mayChangeColumnOrder(ddlText)
+                || (!connectorConfig.isLogMiningDroppedTableRecovery() && isAlterTable(ddlText)))) {
+            applyColumnOrder(tableId, false);
+        }
+        boolean parsed = true;
+
         final OracleDdlParser parser = schema.getDdlParser();
         DdlChanges ddlChanges = new DdlChanges();
         try {
@@ -103,6 +141,7 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
             ddlChanges = parser.parse(ddlText, schema.getTables());
         }
         catch (ParsingException | MultipleParsingExceptions e) {
+            parsed = false;
             if (schema.skipUnparseableDdlStatements()) {
                 LOGGER.warn("Ignoring unparsable DDL statement '{}':", ddlText, e);
                 streamingMetrics.incrementWarningCount();
@@ -111,6 +150,12 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
             else {
                 throw e;
             }
+        }
+
+        // No schema change event records the mark, which the recovery would lose
+        if (columnOrderKnown && ddlChanges.isEmpty()
+                && (!schema.isColumnOrderKnown(tableId) || (!parsed && isAlterTable(ddlText)))) {
+            schema.recordUnknownColumnOrder(partition, offsetContext, tableId);
         }
 
         if (!ddlChanges.isEmpty() && (filters.isIncluded(tableId) || !schema.storeOnlyCapturedTables())) {
@@ -153,6 +198,8 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
 
     private SchemaChangeEvent createTableEvent(OraclePartition partition, TableCreatedEvent event) {
         applyTableObjectAttributes(tableId);
+        // The DDL of DBMS_METADATA does not show unused columns, the catalog is asked for such a statement
+        applyColumnOrder(tableId, columnOrderOfCatalog != null ? columnOrderOfCatalog : !CREATE_OF_OTHER_COLUMN_ORDER.matcher(ddlText).find());
         offsetContext.tableEvent(tableId, changeTime);
         return SchemaChangeEvent.ofCreate(
                 partition,
@@ -170,6 +217,10 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
         tableIds.add(event.tableId());
 
         applyTableObjectAttributes(event.tableId());
+        final Table altered = schema.tableFor(event.tableId());
+        if (altered != null && hasColumnOfUnsupportedType(altered)) {
+            applyColumnOrder(event.tableId(), false);
+        }
         offsetContext.tableEvent(tableIds, changeTime);
         if (tableId == null) {
             return SchemaChangeEvent.ofAlter(
@@ -195,6 +246,16 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
     private SchemaChangeEvent dropTableEvent(OraclePartition partition, Table tableSchemaBeforeDrop, TableDroppedEvent event) {
         // intentionally no need to apply table attributes
         offsetContext.tableEvent(tableId, changeTime);
+        if (tableSchemaBeforeDrop != null && connectorConfig.isLogMiningDroppedTableRecovery()
+                && connectorConfig.getAdapter() instanceof AbstractLogMinerStreamingAdapter) {
+            // With another object id this is not the dropped table, so the position of the drop is not moved for it
+            final Attribute recorded = tableSchemaBeforeDrop.attributeWithName(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID);
+            if (recorded != null && !Objects.equals(recorded.asLong(), objectId)) {
+                final TableEditor editor = tableSchemaBeforeDrop.edit();
+                editor.removeAttribute(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID);
+                tableSchemaBeforeDrop = editor.create();
+            }
+        }
         return SchemaChangeEvent.ofDrop(
                 partition,
                 offsetContext,
@@ -216,9 +277,61 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
                 schema.tableFor(event.tableId()));
     }
 
+    /**
+     * Uses the column order that the catalog reports for a {@code CREATE TABLE} statement that is not read from the redo.
+     */
+    public void setColumnOrderOfCatalog(boolean matches) {
+        this.columnOrderOfCatalog = matches;
+    }
+
+    static boolean mayChangeColumnOrder(String ddlText) {
+        return isAlterTable(ddlText) && ALTER_OF_COLUMN_ORDER.matcher(ddlText).find();
+    }
+
+    private static boolean isAlterTable(String ddlText) {
+        return ALTER_TABLE_STATEMENT.matcher(ddlText).lookingAt();
+    }
+
+    /**
+     * Whether the statement can change the columns of a table: any {@code ALTER TABLE} other than one of
+     * supplemental logging.
+     */
+    public static boolean mayChangeColumns(String ddlText) {
+        return isAlterTable(ddlText) && !SUPPLEMENTAL_LOG_STATEMENT.matcher(ddlText).matches();
+    }
+
+    /**
+     * Whether the table has a column that the changes of the dropped table cannot be read with. Object types and
+     * collections take hidden columns in the segment, {@code LONG} columns are stored apart, the bytes of a
+     * {@code ROWID} or {@code UROWID} are not its text, a {@code TIMESTAMP WITH TIME ZONE} may hold the
+     * number of a time zone region instead of an offset, and a {@code TIMESTAMP WITH LOCAL TIME ZONE} is stored in the
+     * time zone of the database, which the value converters do not know.
+     */
+    public static boolean hasColumnOfUnsupportedType(Table table) {
+        // A ROWID column is a VARCHAR in the model when it was read from DDL
+        return table.columns().stream()
+                .anyMatch(column -> column.typeName() == null || "ROWID".equalsIgnoreCase(column.typeName())
+                        || !DROPPED_TABLE_DATA_TYPES.contains(column.jdbcType()));
+    }
+
+    private void applyColumnOrder(TableId tableId, boolean matches) {
+        final Table table = schema.tableFor(tableId);
+        // A recorded order is maintained even without the recovery, which can be enabled again
+        if (table != null && connectorConfig.getAdapter() instanceof AbstractLogMinerStreamingAdapter
+                && (connectorConfig.isLogMiningDroppedTableRecovery()
+                        || table.attributeWithName(OracleDatabaseSchema.ATTRIBUTE_COLUMN_ORDER) != null)) {
+            final TableEditor editor = table.edit();
+            editor.addAttribute(OracleDatabaseSchema.columnOrderAttribute(matches && !hasColumnOfUnsupportedType(table)));
+            schema.getTables().overwriteTable(editor.create());
+        }
+    }
+
     void applyTableObjectAttributes(TableId tableId) {
         if (connectorConfig.getAdapter() instanceof AbstractLogMinerStreamingAdapter) {
-            if (OracleConnectorConfig.LogMiningStrategy.HYBRID.equals(connectorConfig.getLogMiningStrategy())) {
+            // The object ids resolve the changes of a table that was dropped, which the hybrid strategy does by
+            // default, and any strategy does with the dropped table recovery.
+            if (OracleConnectorConfig.LogMiningStrategy.HYBRID.equals(connectorConfig.getLogMiningStrategy())
+                    || connectorConfig.isLogMiningDroppedTableRecovery()) {
                 // todo: centralize this with other attribute set locations
                 final Table table = schema.tableFor(tableId);
                 if (table != null) {

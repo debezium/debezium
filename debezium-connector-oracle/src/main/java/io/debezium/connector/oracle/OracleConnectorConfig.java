@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigDef.Importance;
@@ -676,6 +677,21 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withDefault(false)
             .withValidation(OracleConnectorConfig::validateLogMiningIncludeRedoSql);
 
+    public static final Field LOG_MINING_DROPPED_TABLE_RECOVERY = Field.create("log.mining.dropped.table.recovery")
+            .withDisplayName("Recover changes of tables dropped before their redo is mined")
+            .withType(Type.BOOLEAN)
+            .withWidth(Width.SHORT)
+            .withImportance(Importance.LOW)
+            .withDescription("When enabled, the connector fetches the changes of a table that was dropped (to the recycle bin, or purged) "
+                    + "before its redo was mined, which LogMiner reports with the name 'OBJ# <id>' or 'BIN$...', and resolves the table "
+                    + "by its object id. A change of a dropped object that the connector does not know is skipped, with one warning for "
+                    + "each object. Tables with LOB, XMLTYPE, JSON, extended string, ROWID, UROWID, LONG or "
+                    + "TIMESTAMP WITH [LOCAL] TIME ZONE columns are not recovered, their changes are "
+                    + "skipped with one warning for each table. Applies to the 'online_catalog' and 'redo_log_catalog' strategies only. "
+                    + "Ignored when LogMiner changes are filtered by user name or client id. Defaults to false.")
+            .withDefault(false)
+            .withValidation(OracleConnectorConfig::validateDroppedTableRecovery);
+
     public static final Field LOG_MINING_INCLUDE_INTERNAL_EVENTS = Field.createInternal("log.mining.include.internal.events")
             .withDisplayName("Specifies whether the connector mines INTERNAL events")
             .withType(Type.BOOLEAN)
@@ -942,7 +958,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                     LOG_MINING_LOG_QUERY_MAX_RETRIES, LOG_MINING_LOG_BACKOFF_INITIAL_DELAY_MS,
                     LOG_MINING_LOG_BACKOFF_MAX_DELAY_MS, LOG_MINING_SESSION_MAX_MS, LOG_MINING_WINDOW_MAX_MS, LOG_MINING_TRANSACTION_SNAPSHOT_BOUNDARY_MODE,
                     LOG_MINING_READ_ONLY, LOG_MINING_FLUSH_TABLE_NAME, LOG_MINING_QUERY_FILTER_MODE, LOG_MINING_RESTART_CONNECTION, LOG_MINING_MAX_SCN_DEVIATION_MS,
-                    LOG_MINING_SCHEMA_CHANGES_USERNAME_EXCLUDE_LIST, LOG_MINING_INCLUDE_REDO_SQL, LOG_MINING_INCLUDE_INTERNAL_EVENTS,
+                    LOG_MINING_SCHEMA_CHANGES_USERNAME_EXCLUDE_LIST, LOG_MINING_INCLUDE_REDO_SQL, LOG_MINING_DROPPED_TABLE_RECOVERY, LOG_MINING_INCLUDE_INTERNAL_EVENTS,
                     LOG_MINING_INCLUDE_INTERNAL_EVENTS_REMOVED, OLR_SOURCE, OLR_HOST, OLR_PORT,
                     LOG_MINING_BUFFER_EHCACHE_GLOBAL_CONFIG, LOG_MINING_BUFFER_EHCACHE_TRANSACTIONS_CONFIG, LOG_MINING_BUFFER_EHCACHE_PROCESSED_TRANSACTIONS_CONFIG,
                     LOG_MINING_BUFFER_EHCACHE_SCHEMA_CHANGES_CONFIG, LOG_MINING_BUFFER_EHCACHE_EVENTS_CONFIG,
@@ -1023,6 +1039,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     private final String logMiningInifispanGlobalConfiguration;
     private final Set<String> logMiningSchemaChangesUsernameExcludes;
     private final Boolean logMiningIncludeRedoSql;
+    private final boolean logMiningDroppedTableRecovery;
     private final boolean logMiningIncludeInternalEvents;
     private final Configuration logMiningEhCacheConfiguration;
     private final boolean logMiningUseSqlRelaxedQuoteDetection;
@@ -1116,6 +1133,7 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
         this.logMiningUseSqlRelaxedQuoteDetection = config.getBoolean(LOG_MINING_SQL_RELAXED_QUOTE_DETECTION);
         this.logMiningClientIdIncludes = Strings.setOfTrimmed(config.getString(LOG_MINING_CLIENTID_INCLUDE_LIST), String::new);
         this.logMiningClientIdExcludes = Strings.setOfTrimmed(config.getString(LOG_MINING_CLIENTID_EXCLUDE_LIST), String::new);
+        this.logMiningDroppedTableRecovery = config.getBoolean(LOG_MINING_DROPPED_TABLE_RECOVERY) && !isMiningFilteredBySession(config);
         this.logMiningPathToDictionary = config.getString(LOG_MINING_PATH_DICTIONARY);
         this.logMiningWindowMaxMs = Duration.ofMillis(config.getLong(LOG_MINING_WINDOW_MAX_MS));
 
@@ -2238,6 +2256,14 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
     }
 
     /**
+     * @return whether changes of tables dropped before their redo is mined are recovered by object id, which is never the
+     *         case when LogMiner changes are filtered by user name or client id
+     */
+    public boolean isLogMiningDroppedTableRecovery() {
+        return logMiningDroppedTableRecovery;
+    }
+
+    /**
      * Returns whether to include the redo SQL in the source information block.
      *
      * @return if redo SQL is included in change events
@@ -2725,6 +2751,21 @@ public class OracleConnectorConfig extends HistorizedRelationalDatabaseConnector
                         field.name(), LOB_ENABLED.name()));
                 return 1;
             }
+        }
+        return 0;
+    }
+
+    // An ALTER TABLE of a filtered session is not read, so the column numbers of a dropped table could not be trusted
+    private static boolean isMiningFilteredBySession(Configuration config) {
+        return Stream.of(LOG_MINING_USERNAME_INCLUDE_LIST, LOG_MINING_USERNAME_EXCLUDE_LIST,
+                LOG_MINING_CLIENTID_INCLUDE_LIST, LOG_MINING_CLIENTID_EXCLUDE_LIST)
+                .anyMatch(filter -> !Strings.setOfTrimmed(config.getString(filter), String::new).isEmpty());
+    }
+
+    public static int validateDroppedTableRecovery(Configuration config, Field field, ValidationOutput problems) {
+        if (config.getBoolean(field) && isMiningFilteredBySession(config)) {
+            LOGGER.warn("The '{}' option is ignored, changes of dropped tables are not recovered when LogMiner changes are "
+                    + "filtered by user name or client id.", field.name());
         }
         return 0;
     }
