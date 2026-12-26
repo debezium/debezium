@@ -7,6 +7,10 @@ package io.debezium.processors.reselect;
 
 import java.nio.ByteBuffer;
 import java.sql.SQLException;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -15,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -54,6 +59,7 @@ import io.debezium.relational.ValueConverter;
 import io.debezium.relational.ValueConverterProvider;
 import io.debezium.service.spi.ServiceRegistry;
 import io.debezium.service.spi.ServiceRegistryAware;
+import io.debezium.time.Conversions;
 import io.debezium.util.ByteBuffers;
 import io.debezium.util.Strings;
 
@@ -436,7 +442,38 @@ public class ReselectColumnsPostProcessor implements PostProcessor, BeanRegistry
                 return decimal.getWrappedValue();
             }
         }
-        return key.get(field);
+        final Object value = key.get(field);
+        if (value != null && field.schema() != null && field.schema().name() != null) {
+            return toTemporalQueryValue(field.schema().name(), value);
+        }
+        return value;
+    }
+
+    /**
+     * Debezium encodes temporal columns without a time zone as numbers (for example {@code MicroTimestamp}
+     * is microseconds since the epoch). Bound as is, such a value is a bigint or integer query parameter
+     * that the database cannot compare with the key column, so the re-select query fails. Convert these
+     * values back to the equivalent {@code java.time} value; any other value is returned unchanged.
+     */
+    private static Object toTemporalQueryValue(String schemaName, Object value) {
+        switch (schemaName) {
+            case io.debezium.time.Date.SCHEMA_NAME:
+                return LocalDate.ofEpochDay(((Number) value).longValue());
+            case io.debezium.time.Timestamp.SCHEMA_NAME:
+                return LocalDateTime.ofInstant(Conversions.toInstantFromMillis(((Number) value).longValue()), ZoneOffset.UTC);
+            case io.debezium.time.MicroTimestamp.SCHEMA_NAME:
+                return LocalDateTime.ofInstant(Conversions.toInstantFromMicros(((Number) value).longValue()), ZoneOffset.UTC);
+            case io.debezium.time.NanoTimestamp.SCHEMA_NAME:
+                return LocalDateTime.ofInstant(Conversions.toInstantFromNanos(((Number) value).longValue()), ZoneOffset.UTC);
+            case io.debezium.time.Time.SCHEMA_NAME:
+                return LocalTime.ofNanoOfDay(TimeUnit.MILLISECONDS.toNanos(((Number) value).longValue()));
+            case io.debezium.time.MicroTime.SCHEMA_NAME:
+                return LocalTime.ofNanoOfDay(TimeUnit.MICROSECONDS.toNanos(((Number) value).longValue()));
+            case io.debezium.time.NanoTime.SCHEMA_NAME:
+                return LocalTime.ofNanoOfDay(((Number) value).longValue());
+            default:
+                return value;
+        }
     }
 
     /**
