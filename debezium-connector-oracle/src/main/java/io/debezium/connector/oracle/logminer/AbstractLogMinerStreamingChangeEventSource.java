@@ -1314,7 +1314,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
                         connectorConfig.getPdbName(), failure);
             }
             else {
-                // The view is not accessible (ORA-00942 or ORA-01031) or has no usable row
+                // The view is not accessible (ORA-00942, ORA-01031 or ORA-41900) or has no usable row
                 LOGGER.warn("Cannot read the incarnation of the pluggable database '{}', changes of dropped tables are not "
                         + "recovered. The connector user needs SELECT ON V_$PDB_INCARNATION or the SELECT_CATALOG_ROLE role.",
                         connectorConfig.getPdbName());

@@ -693,7 +693,7 @@ public class OracleDroppedTableSchemaHistoryTest {
     }
 
     @ParameterizedTest
-    @CsvSource({ "0,0", "2,0", "0,942", "0,1031" })
+    @CsvSource({ "0,0", "2,0", "0,942", "0,1031", "0,41900" })
     @FixFor("debezium/dbz#3365")
     public void shouldNotKnowTheIncarnationOfThePluggableDatabase(int rows, int error) throws Exception {
         assertThat(readPdbIncarnation(rows, 0, error == 0 ? null : new SQLException("ORA-" + error, "42000", error))).isNull();

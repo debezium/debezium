@@ -1000,8 +1000,8 @@ public class OracleConnection extends JdbcConnection {
             });
         }
         catch (SQLException e) {
-            // ORA-00942 and ORA-01031, the user has no access to the view
-            if (e.getErrorCode() == 942 || e.getErrorCode() == 1031) {
+            // ORA-00942, ORA-01031 and ORA-41900, the user has no access to the view
+            if (e.getErrorCode() == 942 || e.getErrorCode() == 1031 || e.getErrorCode() == 41900) {
                 return null;
             }
             throw e;
