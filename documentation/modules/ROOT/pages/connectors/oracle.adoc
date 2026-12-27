@@ -5460,7 +5460,8 @@ After the database is opened with `RESETLOGS` (a failover, an incomplete recover
 That is enough only when the database was opened without losing redo.
 If redo was lost, capture the schema again with a new snapshot, because the recorded table structure can be of the lost redo.
 With a pluggable database, the incarnation of the pluggable database (`V$PDB_INCARNATION`) is recorded as well, and a change that is older than that incarnation is not recovered.
-This needs `SELECT ON V_$PDB_INCARNATION` or the `SELECT_CATALOG_ROLE` role, without it no dropped table is recovered and the connector logs a warning.
+This needs `SELECT ON V_$PDB_INCARNATION`, granted with `CONTAINER=ALL` to a common user, or the `SELECT_CATALOG_ROLE` role.
+Without it no dropped table is recovered and the connector logs a warning.
 After a point-in-time recovery or a flashback of a pluggable database, the check keeps a change of a dropped table out of the topic of another table, but it does not guarantee that the change is recovered.
 This relies on the abandoned redo having lower SCNs than the start of the new incarnation, which is observed behavior that Oracle does not document.
 A change of a dropped table that is read while the incarnation cannot be read, for example while the pluggable database is closed, is skipped with a warning and is not recovered.
