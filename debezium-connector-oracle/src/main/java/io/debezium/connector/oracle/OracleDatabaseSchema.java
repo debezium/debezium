@@ -96,6 +96,9 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
     /**
      * Whether redo of an SCN is of the current incarnation of the pluggable database. After a flashback, the redo of the
      * abandoned changes is still mined, and its object ids can be of other tables than they are now.
+     * <p>
+     * The abandoned redo is expected to have lower SCNs than the start of the incarnation. This was observed with Oracle
+     * 19.3 and 23.26, Oracle does not document it.
      */
     public boolean isRedoOfCurrentIncarnation(Scn scn) {
         return incarnationStartScn == null || (scn != null && scn.compareTo(incarnationStartScn) >= 0);
