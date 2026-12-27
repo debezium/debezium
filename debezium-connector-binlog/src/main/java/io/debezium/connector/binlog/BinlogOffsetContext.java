@@ -205,11 +205,15 @@ public class BinlogOffsetContext<T extends BinlogSourceInfo> extends CommonOffse
         if (gtidSet != null && !gtidSet.trim().isEmpty()) {
             // Remove all the newline chars that exist in the GTID set string ...
             String trimmedGtidSet = gtidSet.replace("\n", "").replace("\r", "");
-            // Set the GTID set that we'll use if restarting BEFORE successful completion of the events in this GTID ...
-            // Without a previously completed GTID set, the restart uses the binlog position instead
-            this.restartGtidSet = this.currentGtidSet;
-            // Record the GTID set that includes the current transaction ...
-            this.currentGtidSet = trimmedGtidSet;
+            // After a reconnect inside a transaction, the server sends its GTID again. Then the set does not change, and the transaction is not
+            // complete yet, so a restart must still ask for it.
+            if (!trimmedGtidSet.equals(this.currentGtidSet)) {
+                // Set the GTID set that we'll use if restarting BEFORE successful completion of the events in this GTID ...
+                // Without a previously completed GTID set, the restart uses the binlog position instead
+                this.restartGtidSet = this.currentGtidSet;
+                // Record the GTID set that includes the current transaction ...
+                this.currentGtidSet = trimmedGtidSet;
+            }
         }
     }
 

@@ -41,6 +41,7 @@ public class DatabaseTcpProxy implements Closeable {
     private volatile byte[] requestToArmFailure;
     private volatile boolean requestFailureArmed;
     private volatile boolean requestFailed;
+    private volatile byte[] lastResponse;
 
     private DatabaseTcpProxy(String targetHost, int targetPort) throws IOException {
         this.targetHost = targetHost;
@@ -78,6 +79,14 @@ public class DatabaseTcpProxy implements Closeable {
 
     public boolean hasFailedRequest() {
         return requestFailed;
+    }
+
+    /**
+     * Delivers nothing more on a connection once the database has sent this text there. The connection stays open, and new
+     * connections work, so a client that notices the silence can connect again. This happens once.
+     */
+    public void goSilentAfter(String response) {
+        lastResponse = response.getBytes(StandardCharsets.UTF_8);
     }
 
     /**
@@ -126,6 +135,8 @@ public class DatabaseTcpProxy implements Closeable {
     private void pump(Socket from, Socket to) {
         final Thread thread = new Thread(() -> {
             final byte[] buffer = new byte[8192];
+            int matched = 0;
+            boolean silent = false;
             try {
                 final InputStream input = from.getInputStream();
                 final OutputStream output = to.getOutputStream();
@@ -134,7 +145,7 @@ public class DatabaseTcpProxy implements Closeable {
                     if (read == -1) {
                         break;
                     }
-                    if (blackholed) {
+                    if (blackholed || silent) {
                         // keep draining so that the sender never blocks, but deliver nothing
                         continue;
                     }
@@ -143,7 +154,18 @@ public class DatabaseTcpProxy implements Closeable {
                         closeQuietly(to);
                         return;
                     }
-                    output.write(buffer, 0, read);
+                    int length = read;
+                    final byte[] text = lastResponse;
+                    for (int i = 0; text != null && i < read && !silent; i++) {
+                        // the text can be split over two reads
+                        matched = buffer[i] == text[matched] ? matched + 1 : buffer[i] == text[0] ? 1 : 0;
+                        if (matched == text.length) {
+                            lastResponse = null;
+                            silent = true;
+                            length = i + 1;
+                        }
+                    }
+                    output.write(buffer, 0, length);
                     output.flush();
                 }
             }
