@@ -341,9 +341,10 @@ public class OracleSchemaChangeEventEmitter implements SchemaChangeEventEmitter 
                     editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create());
                     editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_DATA_OBJECT_ID).value(dataObjectId).create());
                     if (connectorConfig.isLogMiningDroppedTableRecovery()) {
-                        // Only the redo of the current incarnation is mined, so the statement and its object id are of it
+                        // The object id is of the current incarnation, unless the statement is in redo that a flashback
+                        // of the pluggable database abandoned
                         final String incarnation = schema.getDatabaseIncarnation();
-                        if (incarnation == null) {
+                        if (incarnation == null || !schema.isRedoOfCurrentIncarnation(offsetContext.getEventScn())) {
                             // Without a value the object id is of no known incarnation
                             editor.removeAttribute(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION);
                         }

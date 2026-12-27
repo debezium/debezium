@@ -6,18 +6,21 @@
 package io.debezium.connector.oracle;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -470,13 +473,13 @@ public class OracleDroppedTableSchemaHistoryTest {
     @FixFor("debezium/dbz#3365")
     public void shouldKeepIncarnationOfObjectIdThroughRestartAndRecordCurrentOneWithDdl(String adapter) throws Exception {
         final OracleDatabaseSchema schema = createSchema(adapter, true);
-        schema.setDatabaseIncarnation("100:2026-01-01 10:00:00");
+        schema.setDatabaseIncarnation("100:2026-01-01 10:00:00", null);
         emit(schema, "CREATE TABLE DBZ3365 (ID NUMBER, A NUMBER)");
 
         final OracleDatabaseSchema recovered = recover(adapter, true, offsetContext(300, null));
         assertThat(incarnation(recovered)).isEqualTo("100:2026-01-01 10:00:00");
 
-        recovered.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        recovered.setDatabaseIncarnation("200:2026-01-02 10:00:00", null);
         emit(recovered, "ALTER TABLE DBZ3365 ADD (C NUMBER)");
         assertThat(incarnation(recovered)).isEqualTo("200:2026-01-02 10:00:00");
         assertThat(incarnation(recover(adapter, true, offsetContext(300, null)))).isEqualTo("200:2026-01-02 10:00:00");
@@ -486,10 +489,10 @@ public class OracleDroppedTableSchemaHistoryTest {
     @FixFor("debezium/dbz#3365")
     public void shouldNotRecordIncarnationThatIsNotKnown() throws Exception {
         final OracleDatabaseSchema schema = createSchema("logminer", true);
-        schema.setDatabaseIncarnation("100:2026-01-01 10:00:00");
+        schema.setDatabaseIncarnation("100:2026-01-01 10:00:00", null);
         emit(schema, "CREATE TABLE DBZ3365 (ID NUMBER, A NUMBER)");
 
-        schema.setDatabaseIncarnation(null);
+        schema.setDatabaseIncarnation(null, null);
         emit(schema, "ALTER TABLE DBZ3365 ADD (C NUMBER)");
 
         assertThat(schema.tableFor(TABLE_ID).attributeWithName(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION)).isNull();
@@ -512,14 +515,14 @@ public class OracleDroppedTableSchemaHistoryTest {
         final OracleDatabaseSchema recovered = recover(true, 300);
         // looked up before the incarnation is known, the result must not be kept
         recovered.getTableIdByObjectId(1L, null);
-        recovered.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        recovered.setDatabaseIncarnation("200:2026-01-02 10:00:00", null);
         assertThat(recovered.getTableIdByObjectId(1L, null)).isEqualTo(currentTable.id());
 
         // marking the lost table does not make it the table of the object id, now or after a restart
         recovered.recordUnknownColumnOrder(partition, offsetContext(300, null), lostTable.id());
         assertThat(recovered.getTableIdByObjectId(1L, null)).isEqualTo(currentTable.id());
         final OracleDatabaseSchema restarted = recover(true, 300);
-        restarted.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        restarted.setDatabaseIncarnation("200:2026-01-02 10:00:00", null);
         assertThat(restarted.getTableIdByObjectId(1L, null)).isEqualTo(currentTable.id());
 
         // nor does registering it while streaming
@@ -533,7 +536,7 @@ public class OracleDroppedTableSchemaHistoryTest {
     public void shouldResolveObjectIdToTableOfCurrentIncarnationOnceItLeftTheCache(String lost, String current) throws Exception {
         objectIdCacheSize = 1;
         final OracleDatabaseSchema schema = createSchema("logminer", true);
-        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00", null);
         schema.getTables().overwriteTable(tableOfIncarnation(current, "200:2026-01-02 10:00:00"));
         schema.getTables().overwriteTable(tableOfIncarnation(lost, "100:2026-01-01 10:00:00"));
         schema.getTables().overwriteTable(table(2));
@@ -551,7 +554,7 @@ public class OracleDroppedTableSchemaHistoryTest {
     @FixFor("debezium/dbz#3365")
     public void shouldResolveObjectIdWithDataObjectIdToTableOfCurrentIncarnation(String lost, String current) throws Exception {
         final OracleDatabaseSchema schema = createSchema("logminer", true);
-        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00", null);
         for (Table table : List.of(tableOfIncarnation(lost, "100:2026-01-01 10:00:00"),
                 tableOfIncarnation(current, "200:2026-01-02 10:00:00"))) {
             schema.getTables().overwriteTable(table.edit()
@@ -566,14 +569,14 @@ public class OracleDroppedTableSchemaHistoryTest {
     @FixFor("debezium/dbz#3365")
     public void shouldKeepCachedLookupsWhenIncarnationIsSetAgain() throws Exception {
         final OracleDatabaseSchema schema = Mockito.spy(createSchema("logminer", true));
-        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00", null);
         schema.getTables().overwriteTable(tableOfIncarnation("DBZ_A", "200:2026-01-02 10:00:00"));
         schema.getTableIdByObjectId(1L, null);
         schema.getTableIdByObjectId(2L, null);
         Mockito.clearInvocations(schema);
 
         // as at a log switch
-        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00");
+        schema.setDatabaseIncarnation("200:2026-01-02 10:00:00", null);
         schema.getTableIdByObjectId(1L, null);
         schema.getTableIdByObjectId(2L, null);
 
@@ -613,7 +616,7 @@ public class OracleDroppedTableSchemaHistoryTest {
             throws Exception {
         miningStrategy = strategy;
         final OracleDatabaseSchema schema = createSchema("logminer", recovery);
-        schema.setDatabaseIncarnation(current);
+        schema.setDatabaseIncarnation(current, null);
         schema.getTables().overwriteTable((recorded == null ? table(1) : tableOfIncarnation("DBZ3365", recorded)));
         assertThat(schema.getTableIdByObjectId(1L, null)).isEqualTo(TABLE_ID);
         // the second lookup is answered from the cache
@@ -633,7 +636,7 @@ public class OracleDroppedTableSchemaHistoryTest {
     public void shouldNotRecordIncarnationWhenRecoveryIsNotEnabled(String strategy) throws Exception {
         miningStrategy = strategy;
         final OracleDatabaseSchema schema = createSchema("logminer", false);
-        schema.setDatabaseIncarnation("100:2026-01-01 10:00:00");
+        schema.setDatabaseIncarnation("100:2026-01-01 10:00:00", null);
 
         emit(schema, "CREATE TABLE DBZ3365 (ID NUMBER, A NUMBER)");
         emit(schema, "ALTER TABLE DBZ3365 ADD (C NUMBER)");
@@ -649,6 +652,7 @@ public class OracleDroppedTableSchemaHistoryTest {
         final List<String> queries = new ArrayList<>();
         final OracleConnection connection = Mockito.spy(new OracleConnection(connectorConfig, false));
         Mockito.doReturn("100:2026-01-01 10:00:00").when(connection).getDatabaseIncarnation();
+        Mockito.doReturn(new OracleConnection.PdbIncarnation("0:2026-01-01 10:00:00", null)).when(connection).getPdbIncarnation();
         Mockito.doAnswer(invocation -> {
             queries.add(invocation.getArgument(0));
             final ResultSet rs = Mockito.mock(ResultSet.class);
@@ -667,11 +671,85 @@ public class OracleDroppedTableSchemaHistoryTest {
         assertThat(queries.get(0)).isEqualTo("SELECT OBJECT_ID, DATA_OBJECT_ID FROM ALL_OBJECTS WHERE OBJECT_NAME=? AND OWNER=? AND OBJECT_TYPE=?");
         assertThat(queries).hasSize(recovery ? 2 : 1);
         Mockito.verify(connection, Mockito.times(recovery ? 1 : 0)).getDatabaseIncarnation();
+        Mockito.verify(connection, Mockito.times(recovery ? 1 : 0)).getPdbIncarnation();
         if (recovery) {
             assertThat(result.get(2).asString()).isEqualTo(otherColumns == 0 ? "MATCHES" : "UNKNOWN");
             assertThat(result.get(3).name()).isEqualTo(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION);
-            assertThat(result.get(3).asString()).isEqualTo("100:2026-01-01 10:00:00");
+            assertThat(result.get(3).asString()).isEqualTo("100:2026-01-01 10:00:00/0:2026-01-01 10:00:00");
+
+            Mockito.doReturn(null).when(connection).getPdbIncarnation();
+            assertThat(connection.getAttributeDetails(TABLE_ID, "TABLE").get(TABLE_ID)).hasSize(3);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "1,0,", "1,1,5000" })
+    @FixFor("debezium/dbz#3365")
+    public void shouldReadTheIncarnationOfThePluggableDatabaseOfTheSession(int rows, int number, Long startScn) throws Exception {
+        final OracleConnection.PdbIncarnation incarnation = readPdbIncarnation(rows, number, null);
+
+        assertThat(incarnation.id()).isEqualTo(number + ":2026-01-01 10:00:00");
+        assertThat(incarnation.startScn()).isEqualTo(startScn == null ? null : Scn.valueOf(startScn));
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "0,0", "2,0", "0,942", "0,1031" })
+    @FixFor("debezium/dbz#3365")
+    public void shouldNotKnowTheIncarnationOfThePluggableDatabase(int rows, int error) throws Exception {
+        assertThat(readPdbIncarnation(rows, 0, error == 0 ? null : new SQLException("ORA-" + error, "42000", error))).isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    public void shouldFailToReadTheIncarnationOfThePluggableDatabaseForAnotherError() {
+        final SQLException failure = new SQLException("ORA-03113", "08000", 3113);
+
+        assertThatThrownBy(() -> readPdbIncarnation(0, 0, failure)).isSameAs(failure);
+    }
+
+    private OracleConnection.PdbIncarnation readPdbIncarnation(int rows, int number, SQLException failure) throws Exception {
+        final ResultSet rs = Mockito.mock(ResultSet.class);
+        final AtomicInteger row = new AtomicInteger();
+        Mockito.when(rs.next()).thenAnswer(invocation -> row.incrementAndGet() <= rows);
+        Mockito.when(rs.getLong(1)).thenReturn((long) number);
+        Mockito.when(rs.getString(2)).thenReturn("2026-01-01 10:00:00");
+        Mockito.when(rs.getString(3)).thenReturn("5000");
+        final Statement statement = Mockito.mock(Statement.class);
+        final List<String> queries = new ArrayList<>();
+        Mockito.when(statement.executeQuery(Mockito.anyString())).thenAnswer(invocation -> {
+            queries.add(invocation.getArgument(0));
+            if (failure != null) {
+                throw failure;
+            }
+            return rs;
+        });
+        final Connection session = Mockito.mock(Connection.class);
+        Mockito.when(session.createStatement()).thenReturn(statement);
+        Mockito.when(statement.getConnection()).thenReturn(session);
+
+        try (OracleConnection connection = new OracleConnection(JdbcConfiguration.empty(), config -> session, false)) {
+            return connection.getPdbIncarnation();
+        }
+        finally {
+            // a session of the root container would get the row of the root
+            assertThat(queries).hasSize(1).allMatch(query -> query.endsWith("SYS_CONTEXT('USERENV', 'CON_ID') > 1"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "logminer", "logminer_unbuffered" })
+    @FixFor("debezium/dbz#3365")
+    public void shouldNotRecordIncarnationWithStatementOlderThanTheIncarnationOfThePluggableDatabase(String adapter) throws Exception {
+        final OracleDatabaseSchema schema = createSchema(adapter, true);
+        // the statement is read at SCN 200
+        schema.setDatabaseIncarnation("100:2026-01-01 10:00:00", Scn.valueOf(200));
+        emit(schema, "CREATE TABLE DEBEZIUM.DBZ3365 (ID NUMBER(9,0))");
+        assertThat(schema.tableFor(TABLE_ID).attributeWithName(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION).asString())
+                .isEqualTo("100:2026-01-01 10:00:00");
+
+        schema.setDatabaseIncarnation("100:2026-01-01 10:00:00", Scn.valueOf(201));
+        emit(schema, "ALTER TABLE DEBEZIUM.DBZ3365 ADD (DATA VARCHAR2(50))");
+        assertThat(schema.tableFor(TABLE_ID).attributeWithName(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION)).isNull();
     }
 
     @Test

@@ -5459,7 +5459,10 @@ Changes of a dropped table are recovered only when the object id was recorded in
 After the database is opened with `RESETLOGS` (a failover, an incomplete recovery or `FLASHBACK DATABASE`), an object id can belong to another table, so the changes of dropped tables that were recorded before are skipped with a warning until the connector reads the next DDL statement of the table or the schema is captured again.
 That is enough only when the database was opened without losing redo.
 If redo was lost, capture the schema again with a new snapshot, because the recorded table structure can be of the lost redo.
-The check does not cover a point-in-time recovery or a flashback of a single pluggable database, and it does not cover a different database that is reached with the same connection settings.
+With a pluggable database, the incarnation of the pluggable database (`V$PDB_INCARNATION`) is recorded as well, and a change that is older than that incarnation is not recovered.
+This needs `SELECT ON V_$PDB_INCARNATION` or the `SELECT_CATALOG_ROLE` role, without it no dropped table is recovered and the connector logs a warning.
+After a point-in-time recovery or a flashback of a pluggable database, the changes that the operation abandoned are still in the redo and can still be emitted.
+The check does not cover a pluggable database that is unplugged, plugged or cloned, and it does not cover a different database that is reached with the same connection settings.
 Disable the option, or capture the schema again, after such an operation.
 
 The following changes are not recovered.

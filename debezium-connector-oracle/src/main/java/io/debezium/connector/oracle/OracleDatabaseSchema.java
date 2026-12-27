@@ -75,12 +75,14 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
 
     /** The incarnation of the database that is mined, {@code null} until it is read with the dropped table recovery */
     private String databaseIncarnation;
+    /** Where the incarnation of the pluggable database starts, {@code null} if redo of any SCN is of it */
+    private Scn incarnationStartScn;
 
     public String getDatabaseIncarnation() {
         return databaseIncarnation;
     }
 
-    public void setDatabaseIncarnation(String databaseIncarnation) {
+    public void setDatabaseIncarnation(String databaseIncarnation, Scn incarnationStartScn) {
         if (!Objects.equals(this.databaseIncarnation, databaseIncarnation)) {
             // The cached lookups were made without preferring the tables of this incarnation
             objectIdToTableId.keySet().clear();
@@ -88,6 +90,15 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
             lastObjectTableIdLookup = null;
         }
         this.databaseIncarnation = databaseIncarnation;
+        this.incarnationStartScn = incarnationStartScn;
+    }
+
+    /**
+     * Whether redo of an SCN is of the current incarnation of the pluggable database. After a flashback, the redo of the
+     * abandoned changes is still mined, and its object ids can be of other tables than they are now.
+     */
+    public boolean isRedoOfCurrentIncarnation(Scn scn) {
+        return incarnationStartScn == null || (scn != null && scn.compareTo(incarnationStartScn) >= 0);
     }
 
     static Attribute columnOrderAttribute(boolean matches) {

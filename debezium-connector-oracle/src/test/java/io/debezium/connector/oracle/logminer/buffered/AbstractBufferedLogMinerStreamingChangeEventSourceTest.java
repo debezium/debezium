@@ -124,7 +124,9 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     private static final String ORA_00310 = "ORA-00310: archived log contains sequence 10; sequence 11 required";
     private static final String ZERO_TXN_ID = "0000000000000000";
 
-    private static final String INCARNATION = "1920977:2026-01-01 10:00:00";
+    private static final String DATABASE_INCARNATION = "1920977:2026-01-01 10:00:00";
+    private static final OracleConnection.PdbIncarnation PDB_INCARNATION = new OracleConnection.PdbIncarnation("0:2026-01-01 10:00:00", null);
+    private static final String INCARNATION = PDB_INCARNATION.appendTo(DATABASE_INCARNATION);
 
     protected ChangeEventSourceContext context;
     protected EventDispatcher<OraclePartition, TableId> dispatcher;
@@ -2375,7 +2377,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     @ParameterizedTest
     @ValueSource(strings = {
             // another RESETLOGS SCN, the same SCN at another time, and a history without the incarnation
-            "1920978:2026-01-01 10:00:00", "1920977:2026-01-02 10:00:00", "none"
+            "1920978:2026-01-01 10:00:00/0:2026-01-01 10:00:00", "1920977:2026-01-02 10:00:00/0:2026-01-01 10:00:00",
+            "1920977:2026-01-01 10:00:00/1:2026-01-03 10:00:00", "1920977:2026-01-01 10:00:00", "none"
     })
     @FixFor("debezium/dbz#3365")
     void shouldSkipWithWarningChangeOfDroppedTableRecordedInAnotherIncarnation(String recorded) throws Exception {
@@ -2401,7 +2404,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     @FixFor("debezium/dbz#3365")
     void shouldEmitRowToTableOfCurrentIncarnationWhenLostTableHasTheSameObjectId(String lost, String current) throws Exception {
         // the history is recovered before the incarnation of the database is read
-        schema.setDatabaseIncarnation(null);
+        schema.setDatabaseIncarnation(null, null);
         registerTableWithObjectId(current, 250285L);
         registerTableWithObjectId(lost, 250285L);
         final TableId lostId = TableId.parse("ORCLPDB1.DEBEZIUM." + lost);
@@ -2409,7 +2412,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
                 .removeAttribute(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION)
                 .addAttribute(incarnationAttribute("1:2000-01-01 00:00:00"))
                 .create());
-        schema.setDatabaseIncarnation(INCARNATION);
+        schema.setDatabaseIncarnation(INCARNATION, null);
 
         try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_.").build())) {
             final LogMinerEventRow event = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L);
@@ -2422,10 +2425,118 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
 
     @Test
     @FixFor("debezium/dbz#3365")
+    void shouldNotRecoverChangeOlderThanTheIncarnationOfThePluggableDatabase() throws Exception {
+        final OracleConnection.PdbIncarnation flashedBack = new OracleConnection.PdbIncarnation("1:2026-01-03 10:00:00", Scn.valueOf(100));
+        schema.setDatabaseIncarnation(flashedBack.appendTo(DATABASE_INCARNATION), flashedBack.startScn());
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final TableId tableId = TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KNOWN");
+        schema.refresh(schema.tableFor(tableId).edit()
+                .addAttribute(incarnationAttribute(flashedBack.appendTo(DATABASE_INCARNATION)))
+                .create());
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            Mockito.when(source.lookup.getPdbIncarnation()).thenReturn(flashedBack);
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(99, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("is older than the current incarnation")).hasSize(1);
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(100, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldReadThePluggableDatabaseIncarnationAtMostOnceForEachMiningSession() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1, Instant.now()));
+            Mockito.verify(source.lookup, Mockito.never()).getPdbIncarnation();
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(4, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+            source.processEvent(getDdlLogMinerEventRow(5, TRANSACTION_ID_1));
+            Mockito.verify(source.lookup, Mockito.times(1)).getPdbIncarnation();
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(3);
+
+            // flashed back while the connector runs, seen from the next mining session
+            Mockito.when(source.lookup.getPdbIncarnation())
+                    .thenReturn(new OracleConnection.PdbIncarnation("1:2026-01-03 10:00:00", Scn.valueOf(6)));
+            source.startMiningSession(Scn.ONE, Scn.valueOf(10), 1);
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(7, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+
+            Mockito.verify(source.lookup, Mockito.times(2)).getPdbIncarnation();
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(3);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldReadThePluggableDatabaseIncarnationBeforeATableStatement() throws Exception {
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.TEST_TABLE").build())) {
+            source.processEvent(getStartLogMinerEventRow(1, TRANSACTION_ID_1));
+            source.processEvent(getDdlLogMinerEventRow(2, TRANSACTION_ID_1));
+            source.processEvent(getCommitLogMinerEventRow(3, TRANSACTION_ID_1, 1));
+
+            Mockito.verify(source.lookup, Mockito.times(1)).getPdbIncarnation();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldRecoverNothingWhenThePluggableDatabaseIncarnationIsNotKnown() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            Mockito.when(source.lookup.getPdbIncarnation()).thenReturn(null);
+            source.prepareJdbcConnection(false);
+            source.prepareJdbcConnection(true);
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(schema.getDatabaseIncarnation()).isNull();
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Cannot read the incarnation of the pluggable database")).hasSize(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldReadThePluggableDatabaseIncarnationAgainWithANewSession() throws Exception {
+        registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
+            Mockito.when(source.lookup.getPdbIncarnation())
+                    .thenThrow(new SQLException("ORA-03113: end-of-file on communication channel"))
+                    .thenReturn(PDB_INCARNATION);
+            source.prepareJdbcConnection(false);
+            assertThat(schema.getDatabaseIncarnation()).isEqualTo(INCARNATION);
+
+            // the pluggable database is closed, the connector goes on without the recovery
+            Mockito.when(source.lookup.getPdbIncarnation()).thenThrow(new DebeziumException("Failed to set session container"));
+            source.prepareJdbcConnection(true);
+            assertThat(schema.getDatabaseIncarnation()).isNull();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldNotReadThePluggableDatabaseIncarnationWithoutOne() throws Exception {
+        try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN")
+                .with(OracleConnectorConfig.PDB_NAME, "")
+                .build())) {
+            source.prepareJdbcConnection(false);
+
+            Mockito.verify(source.lookup, Mockito.never()).getPdbIncarnation();
+            assertThat(schema.getDatabaseIncarnation()).isEqualTo(DATABASE_INCARNATION);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3365")
     void shouldReadIncarnationAgainWhenReconnected() throws Exception {
         registerTableWithObjectId("DBZ_KNOWN", 250285L);
         final OracleConnection connection = connectionFactory.mainConnection();
-        Mockito.when(connection.getDatabaseIncarnation()).thenReturn(INCARNATION, "1920978:2026-01-02 10:00:00");
+        Mockito.when(connection.getDatabaseIncarnation()).thenReturn(DATABASE_INCARNATION, "1920978:2026-01-02 10:00:00");
         try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
             source.prepareJdbcConnection(false);
             source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
@@ -2445,7 +2556,10 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             source.prepareJdbcConnection(false);
             source.prepareJdbcConnection(true);
 
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250285", 250285L));
+
             Mockito.verify(connection, Mockito.never()).getDatabaseIncarnation();
+            Mockito.verify(source.lookup, Mockito.never()).getPdbIncarnation();
         }
     }
 
@@ -3431,7 +3545,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
                 new CustomConverterRegistry(emptyList()),
                 new OracleTaskContext(configuration, connectorConfig));
         // as read by the streaming source when it prepares its session
-        schema.setDatabaseIncarnation(INCARNATION);
+        schema.setDatabaseIncarnation(INCARNATION, null);
 
         Table table = OracleRelationalMetadataFactory.INSTANCE.tableEditor()
                 .tableId(TableId.parse("ORCLPDB1.DEBEZIUM.TEST_TABLE"))
@@ -3474,6 +3588,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
                     .thenThrow(new SQLException("ORA-01555 Snapshot too old", null, 1555));
         }
         Mockito.when(connection.isArchiveLogDestinationValid(eq("LOG_ARCHIVE_DEST_1"))).thenReturn(true);
+        Mockito.when(connection.getDatabaseIncarnation()).thenReturn(DATABASE_INCARNATION);
 
         final OracleConnectionFactory factory = Mockito.mock(StandardOracleConnectionFactory.class);
         Mockito.when(factory.mainConnection()).thenReturn(connection);
@@ -3878,6 +3993,8 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         int recycleBinQueries;
         SQLException recycleBinFailure;
         long now = 1_000_000L;
+        /** The connection, in the pluggable database, that reads its incarnation */
+        final OracleConnection lookup = Mockito.mock(OracleConnection.class);
 
         public BufferedStreamingChangeEventSource(
                                                   OracleConnectorConfig connectorConfig,
@@ -3889,6 +4006,23 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
                                                   OracleOffsetContext offsetContext) {
             super(connectorConfig, connectionFactory, dispatcher, null, Clock.SYSTEM, schema, connectorConfig.getJdbcConfig(), metrics);
             this.context = context;
+            try {
+                Mockito.when(lookup.getPdbIncarnation()).thenReturn(PDB_INCARNATION);
+            }
+            catch (SQLException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Override
+        protected OracleConnection getLookupConnection() {
+            return lookup;
+        }
+
+        @Override
+        public boolean startMiningSession(Scn startScn, Scn endScn, int attempts) throws SQLException {
+            // Necessary for mock purposes only
+            return super.startMiningSession(startScn, endScn, attempts);
         }
 
         @Override

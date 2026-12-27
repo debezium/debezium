@@ -139,6 +139,9 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     private final OracleConnectionFactory connectionFactory;
     private final OracleConnection streamingConnection;
     private OracleConnection lookupConnection;
+    /** Whether the incarnation was read since the mining session was started */
+    private boolean incarnationRead;
+    private boolean unknownIncarnationLogged;
     // private final OracleConnection jdbcConnection;
     private final EventDispatcher<OraclePartition, TableId> dispatcher;
     private final ErrorHandler errorHandler;
@@ -326,9 +329,10 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         return value[0];
     }
 
-    private OracleConnection getLookupConnection() throws SQLException {
+    @VisibleForTesting
+    protected OracleConnection getLookupConnection() throws SQLException {
         // The streaming connection is busy with the mining session, and is not in the pluggable database.
-        // This connection also serves the recycle bin lookups.
+        // This connection also serves the recycle bin lookups and reads the incarnation of the pluggable database.
         if (lookupConnection == null) {
             lookupConnection = new OracleConnection(getConfig(), false);
         }
@@ -1257,7 +1261,67 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
 
         if (isDroppedTableRecovery()) {
             // Read for each session, the database can be opened with RESETLOGS between two of them
-            getSchema().setDatabaseIncarnation(streamingConnection.getDatabaseIncarnation());
+            readIncarnation();
+        }
+    }
+
+    /**
+     * Sets the incarnation in the schema, that of the database together with that of the pluggable database if one is
+     * used. If the latter is not known, the incarnation is not known and dropped tables are not recovered.
+     */
+    private void readIncarnation() throws SQLException {
+        String incarnation = streamingConnection.getDatabaseIncarnation();
+        Scn startScn = null;
+        if (isUsingPluggableDatabase()) {
+            final OracleConnection.PdbIncarnation pdbIncarnation = readPdbIncarnation();
+            if (pdbIncarnation == null) {
+                if (!unknownIncarnationLogged) {
+                    LOGGER.warn("Cannot read the incarnation of the pluggable database '{}', changes of dropped tables are not "
+                            + "recovered. The connector user needs SELECT ON V_$PDB_INCARNATION or the SELECT_CATALOG_ROLE role.",
+                            connectorConfig.getPdbName());
+                }
+                incarnation = null;
+            }
+            else {
+                incarnation = pdbIncarnation.appendTo(incarnation);
+                startScn = pdbIncarnation.startScn();
+            }
+            unknownIncarnationLogged = pdbIncarnation == null;
+        }
+        getSchema().setDatabaseIncarnation(incarnation, startScn);
+        incarnationRead = true;
+    }
+
+    private OracleConnection.PdbIncarnation readPdbIncarnation() {
+        try {
+            try {
+                return getLookupConnection().getPdbIncarnation();
+            }
+            catch (SQLException e) {
+                // The session is lost when the pluggable database is closed, so it is read again with a new one
+                closeLookupConnection();
+                return getLookupConnection().getPdbIncarnation();
+            }
+        }
+        catch (SQLException | DebeziumException e) {
+            LOGGER.debug("Failed to read the incarnation of the pluggable database.", e);
+            closeLookupConnection();
+            return null;
+        }
+    }
+
+    /**
+     * Reads the incarnation again, at most once for a mining session, before an object id is recorded or used. A
+     * pluggable database can be flashed back while the mining connection, which is in the root container, stays open.
+     */
+    private void refreshPdbIncarnation() {
+        if (isDroppedTableRecovery() && isUsingPluggableDatabase() && !incarnationRead) {
+            try {
+                readIncarnation();
+            }
+            catch (SQLException e) {
+                throw new DebeziumException("Failed to read the incarnation of the database", e);
+            }
         }
     }
 
@@ -1442,6 +1506,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             LOGGER.debug("Starting mining session [startScn={}, endScn={}, strategy={}, attempts={}/{}]",
                     startScn, endScn, connectorConfig.getLogMiningStrategy(), attempts, MINING_START_RETRIES);
 
+            incarnationRead = false;
             metrics.setLastMiningSessionRange(startScn, endScn);
             sessionContext.startSession(startScn, endScn, isUsingCommittedDataOnly());
             metrics.setLastMiningSessionStartDuration(sessionContext.getLastSessionStartTime());
@@ -1534,6 +1599,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     protected void dispatchSchemaChangeEvent(TableId tableId, long objectId, String ddl, Instant changeTime,
                                              TruncateReceiver truncateReceiver)
             throws InterruptedException {
+        refreshPdbIncarnation();
         getEventDispatcher().dispatchSchemaChangeEvent(
                 getPartition(),
                 getOffsetContext(),
@@ -1654,6 +1720,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
      * @return true if the event should be skipped, false otherwise
      */
     private boolean isDroppedObjectSkippedWithRecovery(LogMinerEventRow event) {
+        refreshPdbIncarnation();
         final String name = event.getTableId().table();
         long objectId = getDroppedTableObjectId(event.getObjectId(), name);
         TableId resolvedTableId = getSchema().getTableIdByObjectId(objectId, null);
@@ -1692,7 +1759,7 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
             return true;
         }
 
-        final String reason = getReasonNotRecovered(resolvedTableId);
+        final String reason = getReasonNotRecovered(resolvedTableId, event.getScn());
         if (reason != null) {
             logSkippedDroppedTable(event, resolvedTableId, objectId, reason);
             return true;
@@ -1701,14 +1768,19 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
     }
 
     /**
-     * Get the reason why the changes of a captured table cannot be recovered once it is dropped.
+     * Get the reason why a change of a captured table cannot be recovered once it is dropped.
      *
      * @param tableId the table, which must be in the schema
+     * @param scn the SCN of the change
      * @return the reason for the warning, or {@code null} if the changes can be recovered
      */
-    private String getReasonNotRecovered(TableId tableId) {
+    private String getReasonNotRecovered(TableId tableId, Scn scn) {
         if (!isObjectIdOfCurrentIncarnation(getSchema().tableFor(tableId))) {
             return "its object id was not recorded in the current database incarnation, so the change may belong to another table";
+        }
+
+        if (!getSchema().isRedoOfCurrentIncarnation(scn)) {
+            return "the change is older than the current incarnation of the pluggable database, so it may belong to another table";
         }
 
         if (!getSchema().getLobColumnsForTable(tableId).isEmpty()) {
