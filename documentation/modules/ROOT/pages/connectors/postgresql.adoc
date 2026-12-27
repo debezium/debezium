@@ -2508,6 +2508,7 @@ Details are in the following topics:
 * xref:enabling-postgresql-failover-slots[]
 * xref:setting-up-postgresql-permissions-required-by-debezium-connectors[]
 * xref:setting-privileges-to-permit-debezium-user-to-create-postgresql-publications[]
+* xref:using-postgresql-publications-that-filter-columns-or-rows[]
 * xref:configuring-postgresql-to-allow-replication-with-the-connector-host[]
 * xref:supported-postgresql-topologies[]
 * xref:configuring-postgresql-to-manage-debezium-wal-disk-space-consumption[]
@@ -3002,6 +3003,52 @@ ALTER TABLE __<table_name>__ OWNER TO REPLICATION_GROUP;
 ----
 
 For {prodname} to specify the capture configuration, the value of xref:postgresql-publication-autocreate-mode[`publication.autocreate.mode`] must be set to `filtered`.
+
+// Type: concept
+// ModuleID: using-postgresql-publications-that-filter-columns-or-rows
+// Title: Using PostgreSQL publications that filter columns or rows
+[[postgresql-publication-filtering]]
+=== Using publications that filter columns or rows
+
+In PostgreSQL 15 and later, a publication can limit the data that it publishes for a table to a subset of columns (a link:https://www.postgresql.org/docs/current/logical-replication-col-lists.html[column list]), or to rows that match a condition (a link:https://www.postgresql.org/docs/current/logical-replication-row-filter.html[row filter]).
+The {prodname} connector can stream changes from these publications when you use the `pgoutput` plug-in.
+However, PostgreSQL applies the filters only to the changes that it streams.
+The connector does not read the filters from the publication, and they do not apply to snapshots, which query the tables directly.
+
+Column lists::
+If a publication specifies a column list for a table, configure the connector to capture the same columns by setting either the xref:postgresql-property-column-include-list[`column.include.list`] or the xref:postgresql-property-column-exclude-list[`column.exclude.list`] property.
++
+For example, the following publication omits the `notes` column of the `inventory.orders` table:
++
+[source,sql]
+----
+CREATE PUBLICATION dbz_publication FOR TABLE inventory.orders (id, customer_id, status);
+----
++
+The following connector configuration excludes the same column:
++
+[source,properties]
+----
+publication.name=dbz_publication
+publication.autocreate.mode=disabled
+column.exclude.list=inventory.orders.notes
+----
++
+If the connector configuration does not match the column list, snapshot events contain the values of the unpublished columns, and the schema of streaming events can include columns for which PostgreSQL sends no value.
+In streaming events, such columns are set to `null`, or, if the column is required, to a placeholder value.
+If a required column has no value, the connector can also fail with an error.
+
+Row filters::
+Snapshots capture all rows of a table, including rows that the publication filters out.
+To apply the same condition to the initial snapshot, set the xref:postgresql-property-snapshot-select-statement-overrides[`snapshot.select.statement.overrides`] property.
+For ad hoc snapshots, specify the condition in the `additional-conditions` field of the signal.
+
+When you use a publication that filters columns or rows, the following requirements also apply:
+
+* Create the publication manually, and do not set xref:postgresql-publication-autocreate-mode[`publication.autocreate.mode`] to `filtered`.
+In `filtered` mode, the connector redefines the tables in an existing publication, which removes any column lists and row filters.
+* If the publication publishes `UPDATE` or `DELETE` operations, the column list must include all columns in the replica identity of the table, and a row filter can reference only columns that are in the replica identity.
+Otherwise, PostgreSQL rejects `UPDATE` and `DELETE` operations on the table.
 
 // Type: procedure
 // ModuleID: configuring-postgresql-to-allow-replication-with-the-connector-host
@@ -3684,6 +3731,9 @@ To match the name of a column, {prodname} applies the regular expression that yo
 That is, the expression is used to match the entire name string of the column; it does not match substrings that might be present in a column name.
 If you include this property in the configuration, do not also set the `column.exclude.list` property.
 
+If the publication specifies a column list for a table, set this property to match it.
+For more information, see xref:postgresql-publication-filtering[Using publications that filter columns or rows].
+
 |[[postgresql-property-column-exclude-list]]<<postgresql-property-column-exclude-list, `+column.exclude.list+`>>
 |No default
 |An optional, comma-separated list of regular expressions that match the fully-qualified names of columns that should be excluded from change event record values.
@@ -3692,6 +3742,9 @@ Fully-qualified names for columns are of the form _schemaName_._tableName_._colu
 To match the name of a column, {prodname} applies the regular expression that you specify as an _anchored_ regular expression.
 That is, the expression is used to match the entire name string of the column; it does not match substrings that might be present in a column name.
 If you include this property in the configuration, do not set the `column.include.list` property.
+
+If the publication specifies a column list for a table, set this property to match it.
+For more information, see xref:postgresql-publication-filtering[Using publications that filter columns or rows].
 
 |[[postgresql-property-skip-messages-without-change]]<<postgresql-property-skip-messages-without-change, `+skip.messages.without.change+`>>
 |`false`
