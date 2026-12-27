@@ -232,6 +232,25 @@ public class ConnectionIT implements Testing {
         }
     }
 
+    @Test
+    @FixFor("debezium/dbz#3365")
+    void shouldReadTheIncarnationOfThePluggableDatabaseOnlyInIt() throws SQLException {
+        assumeTrue(TestHelper.isUsingPdb(), "Requires a pluggable database");
+
+        final String pdbName = new OracleConnectorConfig(TestHelper.defaultConfig().build()).getPdbName();
+        try (OracleConnection conn = TestHelper.defaultConnection()) {
+            conn.setSessionToPdb(pdbName);
+            final OracleConnection.PdbIncarnation incarnation = conn.getPdbIncarnation();
+            assertThat(incarnation).isNotNull();
+            assertThat(incarnation.id()).matches("\\d+:\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}");
+            assertThat(incarnation.startScn() == null).isEqualTo(incarnation.id().startsWith("0:"));
+
+            // in the root container the view reports the root
+            conn.resetSessionToCdb();
+            assertThat(conn.getPdbIncarnation()).isNull();
+        }
+    }
+
     private static String getSessionContainerName(OracleConnection conn) throws SQLException {
         return conn.queryAndMap("SELECT SYS_CONTEXT('USERENV','CON_NAME') FROM DUAL", rs -> {
             assertThat(rs.next()).isTrue();
