@@ -16,7 +16,8 @@ import io.debezium.connector.jdbc.type.JdbcType;
  * Kafka Connect has only one type for binary data ({@code BYTES}), which {@link BytesType} writes as {@code BLOB}.
  * When the source connector sends the column type ({@code column.propagate.source.type} or
  * {@code datatype.propagate.source.type}), a {@code RAW} key column is created as {@code RAW(n)}: a {@code BLOB}
- * cannot be a primary key. The values are bound like any other bytes, see {@link BytesType}.
+ * cannot be a primary key. Key values are bound without a SQL type by
+ * {@link OracleDatabaseDialect}, other values as BLOB, see {@link BytesType}.
  */
 class RawType extends AbstractBytesType {
 

@@ -166,6 +166,215 @@ public class JdbcSinkBinaryKeyIT extends AbstractJdbcSinkTest {
         run(factory, new Scenario("record_key").keyBuffer(true).emptyKey(true).dataSize(10, 20));
     }
 
+    // ---- composite keys with a DATE column, the upsert is joined by hash ----
+
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3334")
+    public void testLargeValueWithDateKey(SinkRecordFactory factory) throws Exception {
+        runDateKey(factory, null, true, 25_000);
+        runDateKey(factory, null, false, 2_001);
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3334")
+    public void testLargeValueWithRawAndDateKey(SinkRecordFactory factory) throws Exception {
+        runDateKey(factory, "raw(16)", true, 25_000);
+        runDateKey(factory, "raw(16)", false, 2_001);
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3334")
+    public void testEmptyAndFullNonKeyRawColumnWithoutPropagation(SinkRecordFactory factory) throws Exception {
+        runDateKey(factory, null, true, 0);
+        runDateKey(factory, "number", false, 32_767);
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3334")
+    public void testLargeValueWithDateKeyWithoutIndex(SinkRecordFactory factory) throws Exception {
+        runDateKey(factory, null, false, true, 25_000);
+        runDateKey(factory, "number", false, false, 2_001);
+    }
+
+    // ---- update mode and mixed batches with a binary key ----
+
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3334")
+    public void testUpdateInsertModeWithByteBufferKey(SinkRecordFactory factory) throws Exception {
+        run(factory, new Scenario("record_key").keyBuffer(true).rawOnKey(true).dataSize(2001, 40_000)
+                .insertMode(JdbcSinkConnectorConfig.InsertMode.UPDATE));
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3334")
+    public void testBatchWithUpsertsAndDeletes(SinkRecordFactory factory) throws Exception {
+        final Map<String, String> properties = dateKeySinkConfig();
+        startSinkConnector(properties);
+        assertSinkConnectorIsRunning();
+
+        final String topicName = topicName("server1", "schema", randomTableName());
+        final Schema keySchema = SchemaBuilder.struct().field("id", Schema.BYTES_SCHEMA).build();
+        final Schema valueSchema = SchemaBuilder.struct()
+                .field("id", Schema.BYTES_SCHEMA)
+                .field("data", Schema.OPTIONAL_BYTES_SCHEMA)
+                .build();
+        final java.util.List<JdbcKafkaSinkRecord> records = new java.util.ArrayList<>();
+        final int[] keys = { 1, 2, 3, 2, 1 };
+        for (int offset = 0; offset < keys.length; offset++) {
+            final boolean delete = offset == keys.length - 1;
+            final byte[] key = data(16, keys[offset]);
+            final SinkRecordBuilder.SinkRecordTypeBuilder builder = delete ? SinkRecordBuilder.delete(getConfig(properties))
+                    : SinkRecordBuilder.create(getConfig(properties));
+            builder.flat(factory.isFlattened())
+                    .name("prefix")
+                    .topic(topicName)
+                    .offset(offset)
+                    .partition(0)
+                    .keySchema(keySchema)
+                    .recordSchema(valueSchema)
+                    .sourceSchema(factory.basicSourceSchema())
+                    .source("ts_ms", (int) java.time.Instant.now().getEpochSecond())
+                    .key("id", ByteBuffer.wrap(key));
+            if (delete) {
+                builder.before("id", ByteBuffer.wrap(key));
+            }
+            else {
+                builder.after("id", ByteBuffer.wrap(key)).after("data", ByteBuffer.wrap(data(2001 + offset, offset)));
+            }
+            records.add(builder.build());
+        }
+        final String table = destinationTableName(records.get(0));
+        getSink().execute(String.format("CREATE TABLE %s (id raw(16) not null, data blob, primary key(id))", table));
+        consume(records);
+
+        try (Connection connection = dataSource().getConnection();
+                PreparedStatement statement = connection.prepareStatement("SELECT id, data FROM " + table + " ORDER BY dbms_lob.getlength(data)");
+                ResultSet rs = statement.executeQuery()) {
+            // key 1 is deleted, key 3 keeps the value of record 2, key 2 the value of record 3
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getBytes(1)).isEqualTo(data(16, 3));
+            assertThat(rs.getBytes(2)).isEqualTo(data(2003, 2));
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getBytes(1)).isEqualTo(data(16, 2));
+            assertThat(rs.getBytes(2)).isEqualTo(data(2004, 3));
+            assertThat(rs.next()).isFalse();
+        }
+    }
+
+    private Map<String, String> dateKeySinkConfig() {
+        final Map<String, String> properties = getDefaultSinkConfig();
+        properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.NONE.getValue());
+        properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, "record_key");
+        properties.put(JdbcSinkConnectorConfig.INSERT_MODE, JdbcSinkConnectorConfig.InsertMode.UPSERT.getValue());
+        properties.put(JdbcSinkConnectorConfig.DELETE_ENABLED, "true");
+        properties.put(JdbcSinkConnectorConfig.FLUSH_MAX_RETRIES, "0");
+        return properties;
+    }
+
+    /**
+     * A table with a key that contains a DATE column, a nullable CLOB that stays NULL, a BLOB and a non-key RAW column,
+     * without source type propagation. The DATE is bound as TIMESTAMP, so Oracle can join the upsert by hash, where a
+     * RAW bind above 2000 bytes for a BLOB column fails with ORA-00600.
+     *
+     * @param firstKeyType the Oracle type of the key column before the DATE column, {@code null} for none
+     */
+    private void runDateKey(SinkRecordFactory factory, String firstKeyType, boolean byteBuffer, int size) throws Exception {
+        runDateKey(factory, firstKeyType, true, byteBuffer, size);
+    }
+
+    private void runDateKey(SinkRecordFactory factory, String firstKeyType, boolean primaryKey, boolean byteBuffer, int size)
+            throws Exception {
+        final Map<String, String> properties = dateKeySinkConfig();
+        startSinkConnector(properties);
+        assertSinkConnectorIsRunning();
+
+        final String topicName = topicName("server1", "schema", randomTableName());
+        final Schema dateType = io.debezium.time.Timestamp.schema();
+        final long date = java.time.Instant.parse("2026-12-01T00:00:00Z").toEpochMilli();
+        final Scenario s = new Scenario("record_key").keyBuffer(byteBuffer);
+        final SchemaBuilder keyBuilder = SchemaBuilder.struct();
+        final SchemaBuilder valueBuilder = SchemaBuilder.struct();
+        Object first = null;
+        if (firstKeyType != null) {
+            final Schema firstSchema = firstKeyType.startsWith("number") ? Schema.INT32_SCHEMA
+                    : firstKeyType.startsWith("raw") ? Schema.BYTES_SCHEMA : Schema.STRING_SCHEMA;
+            first = firstKeyType.startsWith("number") ? (Object) 7 : firstKeyType.startsWith("raw") ? wrap(s, KEY.clone()) : "K7";
+            keyBuilder.field("code", firstSchema);
+            valueBuilder.field("code", firstSchema);
+        }
+        final Schema keySchema = keyBuilder.field("id", dateType).build();
+        final Schema valueSchema = valueBuilder.field("id", dateType)
+                .field("note", Schema.OPTIONAL_STRING_SCHEMA)
+                .field("data", Schema.OPTIONAL_BYTES_SCHEMA)
+                .field("mark", Schema.OPTIONAL_BYTES_SCHEMA)
+                .build();
+        final byte[] data = data(size, 3);
+        final byte[] mark = data(Math.min(size, 2000), 4);
+        String table = null;
+        for (int offset = 1; offset <= 3; offset++) {
+            final boolean delete = offset == 3;
+            final SinkRecordBuilder.SinkRecordTypeBuilder builder = delete ? SinkRecordBuilder.delete(getConfig(properties))
+                    : SinkRecordBuilder.create(getConfig(properties));
+            builder.flat(factory.isFlattened())
+                    .name("prefix")
+                    .topic(topicName)
+                    .offset(offset)
+                    .partition(0)
+                    .keySchema(keySchema)
+                    .recordSchema(valueSchema)
+                    .sourceSchema(factory.basicSourceSchema())
+                    .source("ts_ms", (int) java.time.Instant.now().getEpochSecond())
+                    .key("id", date);
+            if (first != null) {
+                builder.key("code", first);
+            }
+            if (delete) {
+                builder.before("id", date);
+                if (first != null) {
+                    builder.before("code", first);
+                }
+            }
+            else {
+                builder.after("id", date).after("data", wrap(s, data)).after("mark", wrap(s, mark));
+                if (first != null) {
+                    builder.after("code", first);
+                }
+            }
+            final JdbcKafkaSinkRecord record = builder.build();
+            if (table == null) {
+                table = destinationTableName(record);
+                // without a primary key there is no index on the key columns at all
+                getSink().execute(String.format("CREATE TABLE %s (%sid date not null, note clob, data blob, mark raw(2000)%s)",
+                        table, firstKeyType == null ? "" : "code " + firstKeyType + " not null, ",
+                        !primaryKey ? "" : firstKeyType == null ? ", primary key(id)" : ", primary key(code, id)"));
+            }
+            // the first record inserts the row, the second one updates it, the third one deletes it
+            consume(record);
+            try (Connection connection = dataSource().getConnection();
+                    PreparedStatement statement = connection.prepareStatement("SELECT note, data, mark FROM " + table);
+                    ResultSet rs = statement.executeQuery()) {
+                if (delete) {
+                    assertThat(rs.next()).isFalse();
+                    continue;
+                }
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isNull();
+                assertThat(rs.getBytes(2)).isEqualTo(data);
+                // an empty RAW is NULL in Oracle
+                assertThat(rs.getBytes(3)).isEqualTo(mark.length == 0 ? null : mark);
+                assertThat(rs.next()).isFalse();
+            }
+        }
+        stopSinkConnector();
+        getSink().execute("DROP TABLE " + table);
+    }
+
     // ---- DDL created by the sink ----
 
     @ParameterizedTest
@@ -186,7 +395,7 @@ public class JdbcSinkBinaryKeyIT extends AbstractJdbcSinkTest {
         if ("record_value".equals(s.pkMode)) {
             properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_FIELDS, "id");
         }
-        properties.put(JdbcSinkConnectorConfig.INSERT_MODE, JdbcSinkConnectorConfig.InsertMode.UPSERT.getValue());
+        properties.put(JdbcSinkConnectorConfig.INSERT_MODE, s.insertMode.getValue());
         properties.put(JdbcSinkConnectorConfig.DELETE_ENABLED, "true");
         // Fail fast: a failed statement must fail the test at once instead of being retried
         properties.put(JdbcSinkConnectorConfig.FLUSH_MAX_RETRIES, "0");
@@ -215,6 +424,11 @@ public class JdbcSinkBinaryKeyIT extends AbstractJdbcSinkTest {
             // An empty RAW is NULL in Oracle, so an empty key cannot be stored; the record must fail and not be silently dropped
             assertThatThrownBy(() -> consume(insert)).isInstanceOf(RuntimeException.class);
             return;
+        }
+
+        if (s.insertMode == JdbcSinkConnectorConfig.InsertMode.UPDATE) {
+            // an update only changes a row that exists
+            getSink().execute(String.format("INSERT INTO %s (id) VALUES (HEXTORAW('%s'))", s.table, java.util.HexFormat.of().formatHex(KEY)));
         }
 
         // insert (MERGE, not matched)
@@ -344,6 +558,7 @@ public class JdbcSinkBinaryKeyIT extends AbstractJdbcSinkTest {
         private int size2;
         private boolean createTable = true;
         private String schemaEvolution = JdbcSinkConnectorConfig.SchemaEvolutionMode.NONE.getValue();
+        private JdbcSinkConnectorConfig.InsertMode insertMode = JdbcSinkConnectorConfig.InsertMode.UPSERT;
         private String table;
 
         private Scenario(String pkMode) {
@@ -373,6 +588,11 @@ public class JdbcSinkBinaryKeyIT extends AbstractJdbcSinkTest {
         private Scenario dataSize(int first, int second) {
             this.size1 = first;
             this.size2 = second;
+            return this;
+        }
+
+        private Scenario insertMode(JdbcSinkConnectorConfig.InsertMode value) {
+            this.insertMode = value;
             return this;
         }
 
