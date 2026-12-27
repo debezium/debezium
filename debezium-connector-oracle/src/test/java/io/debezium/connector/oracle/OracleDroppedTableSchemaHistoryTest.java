@@ -707,13 +707,24 @@ public class OracleDroppedTableSchemaHistoryTest {
         assertThatThrownBy(() -> readPdbIncarnation(0, 0, failure)).isSameAs(failure);
     }
 
+    @Test
+    @FixFor("debezium/dbz#3365")
+    public void shouldNotKnowTheIncarnationOfThePluggableDatabaseWithoutTheScnWhereItStarts() throws Exception {
+        assertThat(readPdbIncarnation(1, 1, null, null)).isNull();
+    }
+
     private OracleConnection.PdbIncarnation readPdbIncarnation(int rows, int number, SQLException failure) throws Exception {
+        return readPdbIncarnation(rows, number, "5000", failure);
+    }
+
+    private OracleConnection.PdbIncarnation readPdbIncarnation(int rows, int number, String startScn, SQLException failure)
+            throws Exception {
         final ResultSet rs = Mockito.mock(ResultSet.class);
         final AtomicInteger row = new AtomicInteger();
         Mockito.when(rs.next()).thenAnswer(invocation -> row.incrementAndGet() <= rows);
         Mockito.when(rs.getLong(1)).thenReturn((long) number);
         Mockito.when(rs.getString(2)).thenReturn("2026-01-01 10:00:00");
-        Mockito.when(rs.getString(3)).thenReturn("5000");
+        Mockito.when(rs.getString(3)).thenReturn(startScn);
         final Statement statement = Mockito.mock(Statement.class);
         final List<String> queries = new ArrayList<>();
         Mockito.when(statement.executeQuery(Mockito.anyString())).thenAnswer(invocation -> {

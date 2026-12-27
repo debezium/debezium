@@ -2497,6 +2497,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
             assertThat(schema.getDatabaseIncarnation()).isNull();
             assertThat(logInterceptor.getLogEntriesThatContainsMessage("Cannot read the incarnation of the pluggable database")).hasSize(1);
+            assertThat(logInterceptor.containsWarnMessage("needs SELECT ON V_$PDB_INCARNATION")).isTrue();
         }
     }
 
@@ -2504,6 +2505,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     @FixFor("debezium/dbz#3365")
     void shouldReadThePluggableDatabaseIncarnationAgainWithANewSession() throws Exception {
         registerTableWithObjectId("DBZ_KNOWN", 250285L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
         try (var source = getChangeEventSource(getRecoveryConfig("DEBEZIUM\\.DBZ_KNOWN").build())) {
             Mockito.when(source.lookup.getPdbIncarnation())
                     .thenThrow(new SQLException("ORA-03113: end-of-file on communication channel"))
@@ -2515,6 +2517,12 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
             Mockito.when(source.lookup.getPdbIncarnation()).thenThrow(new DebeziumException("Failed to set session container"));
             source.prepareJdbcConnection(true);
             assertThat(schema.getDatabaseIncarnation()).isNull();
+            assertThat(logInterceptor.getLoggingEvents("Cannot read the incarnation of the pluggable database"))
+                    .singleElement()
+                    .satisfies(entry -> {
+                        assertThat(entry.getFormattedMessage()).doesNotContain("V_$PDB_INCARNATION");
+                        assertThat(entry.getThrowableProxy().getMessage()).isEqualTo("Failed to set session container");
+                    });
         }
     }
 

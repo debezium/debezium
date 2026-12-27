@@ -974,8 +974,8 @@ public class OracleConnection extends JdbcConnection {
      * Get the current incarnation of the pluggable database that the session is in. It is not kept, a flashback of the
      * pluggable database does not end the sessions of the root container.
      *
-     * @return the incarnation, or {@code null} if it is not known, because the session is not in a pluggable database or
-     *         the user cannot read {@code V$PDB_INCARNATION}
+     * @return the incarnation, or {@code null} if it is not known, because the session is not in a pluggable database,
+     *         the user cannot read {@code V$PDB_INCARNATION} or the view does not report where the incarnation starts
      * @throws SQLException if a database exception occurred
      */
     public PdbIncarnation getPdbIncarnation() throws SQLException {
@@ -989,8 +989,13 @@ public class OracleConnection extends JdbcConnection {
                     return null;
                 }
                 final long number = rs.getLong(1);
-                final PdbIncarnation incarnation = new PdbIncarnation(number + ":" + rs.getString(2),
-                        number == 0 ? null : Scn.valueOf(rs.getString(3)));
+                final String beginTime = rs.getString(2);
+                final String startScn = rs.getString(3);
+                if (number > 0 && startScn == null) {
+                    return null;
+                }
+                final PdbIncarnation incarnation = new PdbIncarnation(number + ":" + beginTime,
+                        number == 0 ? null : Scn.valueOf(startScn));
                 return rs.next() ? null : incarnation;
             });
         }

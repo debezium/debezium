@@ -1275,39 +1275,53 @@ public abstract class AbstractLogMinerStreamingChangeEventSource
         if (isUsingPluggableDatabase()) {
             final OracleConnection.PdbIncarnation pdbIncarnation = readPdbIncarnation();
             if (pdbIncarnation == null) {
-                if (!unknownIncarnationLogged) {
-                    LOGGER.warn("Cannot read the incarnation of the pluggable database '{}', changes of dropped tables are not "
-                            + "recovered. The connector user needs SELECT ON V_$PDB_INCARNATION or the SELECT_CATALOG_ROLE role.",
-                            connectorConfig.getPdbName());
-                }
                 incarnation = null;
             }
             else {
                 incarnation = pdbIncarnation.appendTo(incarnation);
                 startScn = pdbIncarnation.startScn();
             }
-            unknownIncarnationLogged = pdbIncarnation == null;
         }
         getSchema().setDatabaseIncarnation(incarnation, startScn);
         incarnationRead = true;
     }
 
+    /**
+     * @return the incarnation of the pluggable database, or {@code null} with a warning, which is not repeated until
+     *         the incarnation was read again, if it is not known
+     */
     private OracleConnection.PdbIncarnation readPdbIncarnation() {
+        OracleConnection.PdbIncarnation incarnation = null;
+        Exception failure = null;
         try {
             try {
-                return getLookupConnection().getPdbIncarnation();
+                incarnation = getLookupConnection().getPdbIncarnation();
             }
             catch (SQLException e) {
                 // The session is lost when the pluggable database is closed, so it is read again with a new one
                 closeLookupConnection();
-                return getLookupConnection().getPdbIncarnation();
+                incarnation = getLookupConnection().getPdbIncarnation();
             }
         }
         catch (SQLException | DebeziumException e) {
-            LOGGER.debug("Failed to read the incarnation of the pluggable database.", e);
             closeLookupConnection();
-            return null;
+            failure = e;
         }
+
+        if (incarnation == null && !unknownIncarnationLogged) {
+            if (failure != null) {
+                LOGGER.warn("Cannot read the incarnation of the pluggable database '{}', changes of dropped tables are not recovered.",
+                        connectorConfig.getPdbName(), failure);
+            }
+            else {
+                // The view is not accessible (ORA-00942 or ORA-01031) or has no usable row
+                LOGGER.warn("Cannot read the incarnation of the pluggable database '{}', changes of dropped tables are not "
+                        + "recovered. The connector user needs SELECT ON V_$PDB_INCARNATION or the SELECT_CATALOG_ROLE role.",
+                        connectorConfig.getPdbName());
+            }
+        }
+        unknownIncarnationLogged = incarnation == null;
+        return incarnation;
     }
 
     /**

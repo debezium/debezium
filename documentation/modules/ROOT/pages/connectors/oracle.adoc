@@ -5455,7 +5455,7 @@ The property does not add tracking of the tables that the connector does not cap
 After such a table is purged, the connector might not be able to identify it, and its changes are then skipped with the warning that is described below, regardless of `event.processing.failure.handling.mode`.
 
 The connector records the database incarnation (`RESETLOGS_CHANGE#` and `RESETLOGS_TIME` of `V$DATABASE`) with the object id of each table.
-Changes of a dropped table are recovered only when the object id was recorded in the current incarnation.
+Changes of a dropped table are recovered only when the object id was recorded in the current incarnation, except with the `hybrid` mining strategy, which does not check the incarnation.
 After the database is opened with `RESETLOGS` (a failover, an incomplete recovery or `FLASHBACK DATABASE`), an object id can belong to another table, so the changes of dropped tables that were recorded before are skipped with a warning until the connector reads the next DDL statement of the table or the schema is captured again.
 That is enough only when the database was opened without losing redo.
 If redo was lost, capture the schema again with a new snapshot, because the recorded table structure can be of the lost redo.
