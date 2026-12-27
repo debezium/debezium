@@ -217,6 +217,15 @@ class PassthroughBufferTest {
             assertThat(batches).isNotEmpty();
             assertThat(batches.get(0).get(0).record().isTruncate()).isFalse();
         }
+
+        @FixFor("debezium/dbz#3363")
+        @Test
+        void shouldStartNewBatchWhenFieldsChangeWithoutKey() {
+            buffer.enqueue(collectionId, TestSinkRecords.withFields("topic", null, null, "x"));
+            buffer.enqueue(collectionId, TestSinkRecords.withFields("topic", null, null, "y"));
+
+            assertThat(buffer.forcePoll()).hasSize(2);
+        }
     }
 
     @Nested
@@ -446,6 +455,36 @@ class PassthroughBufferTest {
             assertThat(allRecords.get(0).record()).isSameAs(insert1);
             assertThat(allRecords.get(1).record()).isSameAs(truncate);
             assertThat(allRecords.get(2).record()).isSameAs(insert2);
+        }
+
+        @FixFor("debezium/dbz#3363")
+        @Test
+        void shouldStartNewBatchWhenFieldsChange() {
+            buffer.enqueue(collectionId, TestSinkRecords.withFields("topic", "id", "key1", "x"));
+            buffer.enqueue(collectionId, TestSinkRecords.withFields("topic", "id", "key2", "y"));
+
+            assertThat(buffer.forcePoll()).hasSize(2);
+        }
+
+        @FixFor("debezium/dbz#3363")
+        @Test
+        void shouldSeparateTopicsWithDifferentSchemasWritingToOneTable() {
+            buffer.enqueue(collectionId, TestSinkRecords.withFields("topic_a", "id", "1", "x"));
+            buffer.enqueue(collectionId, TestSinkRecords.withFields("topic_b", "other_id", "1", "y"));
+
+            assertThat(buffer.forcePoll()).hasSize(2);
+        }
+
+        @FixFor("debezium/dbz#3363")
+        @Test
+        void shouldNotStartNewBatchForDelete() {
+            buffer.enqueue(collectionId, TestSinkRecords.keyed("topic", "key1"));
+            buffer.enqueue(collectionId, TestSinkRecords.delete("topic", "key2"));
+            buffer.enqueue(collectionId, TestSinkRecords.keyed("topic", "key3"));
+
+            List<Batch> batches = buffer.forcePoll();
+            assertThat(batches).hasSize(1);
+            assertThat(batches.get(0)).hasSize(3);
         }
     }
 }

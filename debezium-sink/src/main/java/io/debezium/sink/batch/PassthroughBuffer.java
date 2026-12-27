@@ -5,9 +5,6 @@
  */
 package io.debezium.sink.batch;
 
-import java.util.ArrayList;
-import java.util.List;
-
 import io.debezium.metadata.CollectionId;
 import io.debezium.sink.DebeziumSinkRecord;
 import io.debezium.sink.SinkConnectorConfig;
@@ -29,7 +26,7 @@ import io.debezium.sink.SinkConnectorConfig;
 public class PassthroughBuffer extends AbstractBuffer implements Buffer {
 
     private final boolean keyed;
-    private final List<Batch> completedBatches = new ArrayList<>();
+
     private long sequence = 0;
 
     public PassthroughBuffer(SinkConnectorConfig connectorConfig, boolean keyed) {
@@ -39,6 +36,8 @@ public class PassthroughBuffer extends AbstractBuffer implements Buffer {
 
     @Override
     public void enqueue(CollectionId collectionId, DebeziumSinkRecord record) {
+        sealOnSchemaChange(collectionId, record);
+
         if (keyed) {
             BatchKey key = new BatchKey(
                     collectionId,
@@ -65,26 +64,5 @@ public class PassthroughBuffer extends AbstractBuffer implements Buffer {
             completedBatches.addAll(splitByBatchSize(records, true));
         }
         records.put(new BatchKey(collectionId, record.key()), new BatchRecord(collectionId, record));
-    }
-
-    @Override
-    public List<Batch> poll() {
-        if (!completedBatches.isEmpty()) {
-            List<Batch> result = new ArrayList<>(completedBatches);
-            completedBatches.clear();
-            result.addAll(splitByBatchSize(records, false));
-            return result;
-        }
-        return super.poll();
-    }
-
-    @Override
-    public List<Batch> forcePoll() {
-        List<Batch> result = new ArrayList<>(completedBatches);
-        completedBatches.clear();
-        if (!records.isEmpty()) {
-            result.addAll(splitByBatchSize(records, true));
-        }
-        return result;
     }
 }

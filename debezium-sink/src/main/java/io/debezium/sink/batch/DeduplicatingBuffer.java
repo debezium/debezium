@@ -42,6 +42,8 @@ public class DeduplicatingBuffer extends AbstractBuffer implements Buffer {
 
     @Override
     public void enqueue(CollectionId collectionId, DebeziumSinkRecord record) {
+        sealOnSchemaChange(collectionId, record);
+
         if (keyed) {
             records.put(
                     new BatchKey(collectionId,

@@ -9,6 +9,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
 
+import org.apache.kafka.connect.data.Schema;
+import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.sink.SinkRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -96,6 +99,92 @@ class DeduplicatingBufferTest {
             assertThat(buffer.size()).isEqualTo(1);
             List<Batch> batches = buffer.forcePoll();
             assertThat(batches.get(0).get(0).record()).isSameAs(truncateRecord);
+        }
+
+        @FixFor("debezium/dbz#3363")
+        @Test
+        void shouldKeepBothRecordsWhenSameKeyHasDifferentFields() {
+            KafkaDebeziumSinkRecord withX = TestSinkRecords.withFields("topic", "id", "key1", "x");
+            KafkaDebeziumSinkRecord withY = TestSinkRecords.withFields("topic", "id", "key1", "y");
+
+            buffer.enqueue(collectionId, withX);
+            buffer.enqueue(collectionId, withY);
+
+            List<Batch> batches = buffer.forcePoll();
+
+            var records = batches.stream()
+                    .flatMap(batch -> batch.stream().map(BatchRecord::record))
+                    .toList();
+
+            assertThat(records).containsExactly(withX, withY);
+        }
+
+        @FixFor("debezium/dbz#3363")
+        @Test
+        void shouldSeparateTopicsWithDifferentSchemasWritingToOneTable() {
+            KafkaDebeziumSinkRecord first = TestSinkRecords.withFields("topic_a", "id", "1", "x");
+            KafkaDebeziumSinkRecord second = TestSinkRecords.withFields("topic_b", "other_id", "1", "y");
+
+            buffer.enqueue(collectionId, first);
+            buffer.enqueue(collectionId, second);
+
+            List<Batch> batches = buffer.forcePoll();
+            assertThat(batches).hasSize(2);
+            assertThat(batches.get(0).get(0).record()).isSameAs(first);
+            assertThat(batches.get(1).get(0).record()).isSameAs(second);
+        }
+
+        @FixFor("debezium/dbz#3363")
+        @Test
+        void shouldNotStartNewBatchForDelete() {
+            KafkaDebeziumSinkRecord before = TestSinkRecords.keyed("topic", "key1");
+            Schema keySchema = before.keySchema();
+
+            // A delete has no value schema, which must not count as a schema change
+            KafkaDebeziumSinkRecord delete = new KafkaDebeziumSinkRecord(
+                    new SinkRecord("topic", 0, keySchema, new Struct(keySchema).put("id", "key2"), null, null, 1),
+                    ".*CloudEvents\\.Envelope$");
+
+            buffer.enqueue(collectionId, before);
+            buffer.enqueue(collectionId, delete);
+            buffer.enqueue(collectionId, TestSinkRecords.keyed("topic", "key3"));
+
+            List<Batch> batches = buffer.forcePoll();
+            assertThat(batches).hasSize(1);
+            assertThat(batches.get(0)).hasSize(3);
+        }
+
+        @FixFor("debezium/dbz#3363")
+        @Test
+        void shouldNotStartNewBatchWhenAnotherTableHasDifferentFields() {
+            CollectionId tableA = new CollectionId("table_a");
+            CollectionId tableB = new CollectionId("table_b");
+
+            buffer.enqueue(tableA, TestSinkRecords.withFields("topic_a", "id", "1", "x"));
+            buffer.enqueue(tableB, TestSinkRecords.withFields("topic_b", "id", "1", "y"));
+            buffer.enqueue(tableA, TestSinkRecords.withFields("topic_a", "id", "2", "x"));
+
+            List<Batch> batches = buffer.forcePoll();
+            assertThat(batches).hasSize(1);
+            assertThat(batches.get(0)).hasSize(3);
+        }
+
+        @FixFor("debezium/dbz#3363")
+        @Test
+        void pollShouldReleaseSealedBatchBeforeBatchSizeisReached() {
+            KafkaDebeziumSinkRecord withX = TestSinkRecords.withFields("topic", "id", "key1", "x");
+            KafkaDebeziumSinkRecord withY = TestSinkRecords.withFields("topic", "id", "key1", "y");
+
+            buffer.enqueue(collectionId, withX);
+            buffer.enqueue(collectionId, withY);
+
+            List<Batch> sealed = buffer.poll();
+            assertThat(sealed).hasSize(1);
+            assertThat(sealed.get(0).get(0).record()).isSameAs(withX);
+
+            List<Batch> remaining = buffer.forcePoll();
+            assertThat(remaining).hasSize(1);
+            assertThat(remaining.get(0).get(0).record()).isSameAs(withY);
         }
     }
 
@@ -185,6 +274,15 @@ class DeduplicatingBufferTest {
             assertThat(batches.get(0).get(0).collectionId()).isEqualTo(table2);
             assertThat(batches.get(0).get(1).collectionId()).isEqualTo(table1);
             assertThat(batches.get(0).get(1).record()).isSameAs(truncateRecord);
+        }
+
+        @FixFor("debezium/dbz#3363")
+        @Test
+        void shouldStartNewBatchWhenFieldsChangeWithoutKey() {
+            buffer.enqueue(collectionId, TestSinkRecords.withFields("topic", null, null, "x"));
+            buffer.enqueue(collectionId, TestSinkRecords.withFields("topic", null, null, "y"));
+
+            assertThat(buffer.forcePoll()).hasSize(2);
         }
     }
 }

@@ -7,10 +7,15 @@ package io.debezium.sink.batch;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+
+import org.apache.kafka.connect.data.Schema;
 
 import io.debezium.metadata.CollectionId;
+import io.debezium.sink.DebeziumSinkRecord;
 import io.debezium.sink.SinkConnectorConfig;
 import io.debezium.util.BufferExtractor;
 
@@ -19,6 +24,12 @@ public abstract class AbstractBuffer implements Buffer {
     protected final LinkedHashMap<BatchKey, BatchRecord> records = new LinkedHashMap<>();
     protected final SinkConnectorConfig connectorConfig;
     private final int batchSize;
+    protected final List<Batch> completedBatches = new ArrayList<>();
+    private final Map<CollectionId, RecordSchemas> lastSchemas = new HashMap<>();
+
+    private record RecordSchemas(Schema key, Schema value) {
+
+    }
 
     public AbstractBuffer(SinkConnectorConfig connectorConfig) {
         this.connectorConfig = connectorConfig;
@@ -48,7 +59,13 @@ public abstract class AbstractBuffer implements Buffer {
 
     @Override
     public List<Batch> poll() {
-        int batchSize = getBatchSize();
+        if (!completedBatches.isEmpty()) {
+            List<Batch> result = new ArrayList<>(completedBatches);
+            completedBatches.clear();
+            result.addAll(splitByBatchSize(records, false));
+            return result;
+        }
+
         if (batchSize <= records.size()) {
             return Collections.singletonList(new Batch(BufferExtractor.extractFirstEntries(records, batchSize)));
         }
@@ -57,7 +74,23 @@ public abstract class AbstractBuffer implements Buffer {
 
     @Override
     public List<Batch> forcePoll() {
-        return splitByBatchSize(records, true);
+        List<Batch> result = new ArrayList<>(completedBatches);
+        completedBatches.clear();
+        result.addAll(splitByBatchSize(records, true));
+        return result;
+    }
+
+    protected void sealOnSchemaChange(CollectionId collectionId, DebeziumSinkRecord record) {
+        if (record.isDelete()) {
+            return;
+        }
+
+        RecordSchemas current = new RecordSchemas(record.keySchema(), record.valueSchema());
+        RecordSchemas previous = lastSchemas.put(collectionId, current);
+
+        if (previous != null && !previous.equals(current)) {
+            completedBatches.addAll(splitByBatchSize(records, true));
+        }
     }
 
 }

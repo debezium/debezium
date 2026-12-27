@@ -100,4 +100,24 @@ public final class TestSinkRecords {
                 .field("name", Schema.OPTIONAL_STRING_SCHEMA)
                 .build();
     }
+
+    // A flat record with one string field in the value; keyField == null means no key
+    public static KafkaDebeziumSinkRecord withFields(String topic, String keyField, String id, String valueField) {
+        Schema keySchema = null;
+        Struct key = null;
+        if (keyField != null) {
+            keySchema = SchemaBuilder.struct().field(keyField, Schema.STRING_SCHEMA).build();
+            key = new Struct(keySchema).put(keyField, id);
+        }
+        Schema valueSchema = SchemaBuilder.struct().field(valueField, Schema.STRING_SCHEMA).build();
+        Struct value = new Struct(valueSchema).put(valueField, "v");
+        return new KafkaDebeziumSinkRecord(new SinkRecord(topic, 0, keySchema, key, valueSchema, value, 0), CE_PATTERN);
+    }
+
+    // A delte: has a key, but no value and no value schema
+    public static KafkaDebeziumSinkRecord delete(String topic, String id) {
+        Schema keySchema = SchemaBuilder.struct().field("id", SchemaBuilder.STRING_SCHEMA).build();
+        Struct key = new Struct(keySchema).put("id", id);
+        return new KafkaDebeziumSinkRecord(new SinkRecord(topic, 0, keySchema, key, null, null, 0), CE_PATTERN);
+    }
 }
