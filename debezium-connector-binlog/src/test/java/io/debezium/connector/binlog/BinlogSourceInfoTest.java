@@ -739,6 +739,23 @@ public abstract class BinlogSourceInfoTest<S extends BinlogSourceInfo, O extends
         assertThat(offsetContext.getOffset()).doesNotContainKey(BinlogOffsetContext.GTID_SET_KEY);
     }
 
+    @FixFor("debezium/dbz#3386")
+    @Test
+    void shouldNotCompleteTransactionWhenItsGtidComesAgain() {
+        final String completed = "036d85a9-64e5-11e6-9b48-42010af0000c:1-2";
+        final String withOpenTransaction = "036d85a9-64e5-11e6-9b48-42010af0000c:1-3";
+        offsetContext.setCompletedGtidSet(completed);
+        offsetContext.startGtid("036d85a9-64e5-11e6-9b48-42010af0000c:3", withOpenTransaction);
+        offsetContext.startNextTransaction();
+        // The client reconnects, and the server sends the transaction again from its start
+        offsetContext.startGtid("036d85a9-64e5-11e6-9b48-42010af0000c:3", withOpenTransaction);
+        offsetContext.startNextTransaction();
+        assertThat(offsetContext.getOffset().get(BinlogOffsetContext.GTID_SET_KEY)).isEqualTo(completed);
+
+        offsetContext.commitTransaction();
+        assertThat(offsetContext.getOffset().get(BinlogOffsetContext.GTID_SET_KEY)).isEqualTo(withOpenTransaction);
+    }
+
     @Test
     void shouldHaveTimestamp() {
         sourceWith(offset(100, 5, true));
