@@ -980,7 +980,7 @@ public class OracleConnection extends JdbcConnection {
      */
     public PdbIncarnation getPdbIncarnation() throws SQLException {
         // In the root container the view reports the root, so only a row of a pluggable database is accepted
-        final String query = "SELECT PDB_INCARNATION#, TO_CHAR(BEGIN_TIME, 'YYYY-MM-DD HH24:MI:SS'), BEGIN_RESETLOGS_SCN "
+        final String query = "SELECT PDB_INCARNATION#, TO_CHAR(BEGIN_RESETLOGS_TIME, 'YYYY-MM-DD HH24:MI:SS'), BEGIN_RESETLOGS_SCN "
                 + "FROM V$PDB_INCARNATION WHERE STATUS = 'CURRENT' "
                 + "AND CON_ID = SYS_CONTEXT('USERENV', 'CON_ID') AND SYS_CONTEXT('USERENV', 'CON_ID') > 1";
         try {
