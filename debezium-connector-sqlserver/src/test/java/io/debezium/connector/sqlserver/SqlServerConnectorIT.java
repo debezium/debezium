@@ -2575,11 +2575,16 @@ public class SqlServerConnectorIT extends AbstractAsyncEngineConnectorTest {
         // Wait for snapshot completion
         consumeRecordsByTopic(1);
 
+        // Wait until the streaming phase has run and skipped streaming before stopping the connector
+        final String message = "Streaming is disabled for snapshot mode initial_only";
+        Awaitility.await()
+                .atMost(TestHelper.waitTimeForLogEntries(), TimeUnit.SECONDS)
+                .untilAsserted(() -> assertThat(logInterceptor.containsMessage(message)).isTrue());
+
         // should be no more records
         assertNoRecordsToConsume();
 
-        final String message = "Streaming is disabled for snapshot mode initial_only";
-        stopConnector(value -> assertThat(logInterceptor.containsMessage(message)).isTrue());
+        stopConnector();
     }
 
     @Test
