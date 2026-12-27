@@ -609,6 +609,7 @@ public class IncrementalSnapshotIT extends AbstractIncrementalSnapshotTest<Postg
         // Testing.Print.enable();
 
         // the publication column list leaves out 'excl', which sits between published columns
+        TestHelper.dropPublication();
         TestHelper.execute(
                 "CREATE TABLE s1.collist_table (pk int, aa integer, excl integer, bb integer, PRIMARY KEY(pk));",
                 "CREATE PUBLICATION " + ReplicationConnection.Builder.DEFAULT_PUBLICATION_NAME

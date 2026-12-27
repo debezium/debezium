@@ -6,13 +6,16 @@
 
 package io.debezium.connector.postgresql;
 
+import static io.debezium.junit.EqualityCheck.LESS_THAN;
 import static io.debezium.pipeline.signal.actions.AbstractSnapshotSignal.SnapshotType.BLOCKING;
+import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.sql.SQLException;
 import java.util.List;
 
+import org.apache.kafka.connect.data.Struct;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,8 +23,12 @@ import org.junit.jupiter.api.Test;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
 import io.debezium.connector.postgresql.PostgresConnectorConfig.SnapshotMode;
+import io.debezium.connector.postgresql.connection.ReplicationConnection;
+import io.debezium.connector.postgresql.junit.SkipWhenDecoderPluginNameIsNot;
+import io.debezium.connector.postgresql.junit.SkipWhenDecoderPluginNameIsNot.DecoderPluginName;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.JdbcConnection;
+import io.debezium.junit.SkipWhenDatabaseVersion;
 import io.debezium.pipeline.AbstractBlockingSnapshotTest;
 import io.debezium.pipeline.signal.channels.FileSignalChannel;
 import io.debezium.pipeline.source.AbstractSnapshotChangeEventSource;
@@ -55,6 +62,8 @@ public class BlockingSnapshotIT extends AbstractBlockingSnapshotTest<PostgresCon
     @AfterEach
     void after() {
         stopConnector();
+        TestHelper.dropDefaultReplicationSlot();
+        TestHelper.dropPublication();
     }
 
     protected Configuration.Builder config() {
@@ -215,5 +224,51 @@ public class BlockingSnapshotIT extends AbstractBlockingSnapshotTest<PostgresCon
 
         assertStreamingRecordsArePresent(ROW_COUNT, consumeRecordsByTopic(ROW_COUNT, 10));
 
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2375")
+    @SkipWhenDecoderPluginNameIsNot(value = DecoderPluginName.PGOUTPUT, reason = "Publication column lists only apply to pgoutput")
+    @SkipWhenDatabaseVersion(check = LESS_THAN, major = 15, reason = "Publication column lists are supported only on Postgres 15+")
+    void decodeStreamingAgainstPublicationColumnListAfterBlockingSnapshot() throws Exception {
+        // Testing.Print.enable();
+
+        // the publication column list leaves out 'excl', which sits between published columns
+        TestHelper.dropPublication();
+        TestHelper.execute(
+                "CREATE TABLE s1.collist_table (pk int, aa integer, excl integer, bb integer, PRIMARY KEY(pk));",
+                "CREATE PUBLICATION " + ReplicationConnection.Builder.DEFAULT_PUBLICATION_NAME
+                        + " FOR TABLE s1.debezium_signal, s1.collist_table (pk, aa, bb);");
+
+        startConnector(x -> x
+                .with(PostgresConnectorConfig.PUBLICATION_AUTOCREATE_MODE, PostgresConnectorConfig.AutoCreateMode.DISABLED.getValue())
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "s1.collist_table")
+                .with(PostgresConnectorConfig.COLUMN_EXCLUDE_LIST, "s1.collist_table.excl"));
+
+        // the first change sends the RELATION message for the table in this replication session
+        TestHelper.execute("INSERT INTO s1.collist_table (pk, aa, excl, bb) VALUES (1, 10, 100, 1000)");
+        assertNextColumnListRecord("c", 1, 10, 1000);
+
+        // the snapshot refreshes the table from JDBC metadata, with all its columns
+        sendAdHocSnapshotSignalWithAdditionalConditionWithSurrogateKey("", "", BLOCKING, "s1.collist_table");
+        assertNextColumnListRecord("r", 1, 10, 1000);
+
+        // pgoutput does not resend the RELATION message, so the tuple still holds only the published columns
+        TestHelper.execute("INSERT INTO s1.collist_table (pk, aa, excl, bb) VALUES (2, 20, 200, 2000)");
+        assertNextColumnListRecord("c", 2, 20, 2000);
+    }
+
+    private void assertNextColumnListRecord(String operation, int pk, int aa, int bb) throws InterruptedException {
+        final var topicName = "test_server.s1.collist_table";
+
+        final var records = consumeRecordsByTopicUntil((cnt, r) -> r.topic().equals(topicName)).recordsForTopic(topicName);
+        assertThat(records).hasSize(1);
+        final Struct value = (Struct) records.get(0).value();
+        assertThat(value.getString("op")).isEqualTo(operation);
+        final Struct after = value.getStruct("after");
+        assertThat(after.schema().field("excl")).isNull();
+        assertThat(after.getInt32("pk")).isEqualTo(pk);
+        assertThat(after.getInt32("aa")).isEqualTo(aa);
+        assertThat(after.getInt32("bb")).isEqualTo(bb);
     }
 }
