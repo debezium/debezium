@@ -9,13 +9,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.IntStream;
 
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceConnector;
@@ -23,10 +26,13 @@ import org.apache.kafka.connect.source.SourceRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
 import io.debezium.connector.binlog.util.BinlogTestConnection;
+import io.debezium.connector.binlog.util.DatabaseTcpProxy;
 import io.debezium.connector.binlog.util.TestHelper;
 import io.debezium.connector.binlog.util.UniqueDatabase;
 import io.debezium.doc.FixFor;
@@ -245,6 +251,58 @@ public abstract class BinlogTransactionMetadataIT<C extends SourceConnector> ext
         assertEndTransaction(endRecords.get(0), txId, 2 * insertsPerTable, Collect.hashMapOf(
                 databaseName + ".customers", insertsPerTable,
                 databaseName + ".products", insertsPerTable));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 0, 100 })
+    @FixFor("debezium/dbz#3377")
+    public void shouldKeepTheOrderNumbersWhenTheClientReconnectsInsideTransaction(int bufferSize) throws Exception {
+        assumeTrue(DATABASE.defaultConfig().build().getString("database.ssl.mode").startsWith("disable"), "The proxy looks for a text in the traffic");
+
+        try (DatabaseTcpProxy proxy = DatabaseTcpProxy.forward(
+                System.getProperty("database.hostname", "localhost"),
+                Integer.parseInt(System.getProperty("database.port", "3306")))) {
+            config = DATABASE.defaultConfig()
+                    .with(BinlogConnectorConfig.HOSTNAME, proxy.getHostname())
+                    .with(BinlogConnectorConfig.PORT, proxy.getPort())
+                    .with(BinlogConnectorConfig.SNAPSHOT_MODE, BinlogConnectorConfig.SnapshotMode.NO_DATA)
+                    .with(BinlogConnectorConfig.INCLUDE_SCHEMA_CHANGES, false)
+                    .with(BinlogConnectorConfig.PROVIDE_TRANSACTION_METADATA, true)
+                    .with(BinlogConnectorConfig.BUFFER_SIZE_FOR_BINLOG_READER, bufferSize)
+                    // The heartbeat period is shorter than this. MySQL 5.7 sends a heartbeat for each event that it skips if the period is below one second,
+                    // and these would fill the buffer.
+                    .with(BinlogConnectorConfig.KEEP_ALIVE_INTERVAL_MS, 2_000)
+                    .build();
+
+            start(getConnectorClass(), config);
+            assertConnectorIsRunning();
+            waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
+
+            // The connection goes silent in the third row. So the client connects again, and the server sends the transaction again.
+            proxy.goSilentAfter("robot 3");
+            try (BinlogTestConnection db = getTestDatabaseConnection(DATABASE.getDatabaseName());
+                    JdbcConnection connection = db.connect()) {
+                connection.setAutoCommit(false);
+                connection.execute(IntStream.rangeClosed(1, 4)
+                        .mapToObj(i -> "INSERT INTO products (name, description, weight) VALUES ('robot " + i + "', 'Toy robot', 1.304);")
+                        .toArray(String[]::new));
+            }
+
+            final String transactionTopic = DATABASE.getServerName() + ".transaction";
+            final List<SourceRecord> records = consumeRecordsByTopicUntil((count, record) -> transactionTopic.equals(record.topic())
+                    && TransactionStatus.END.name().equals(((Struct) record.value()).getString("status")), Duration.ofSeconds(60)).allRecordsInOrder();
+
+            // The first two rows come twice, with the same numbers. They can come once more if the server is slow, because the client then connects again.
+            assertThat(records.stream()
+                    .filter(record -> !transactionTopic.equals(record.topic()))
+                    .map(record -> (Struct) record.value())
+                    .map(value -> value.getStruct("after").getString("name") + "=" + value.getStruct("transaction").getInt64("total_order")))
+                    .containsOnly("robot 1=1", "robot 2=2", "robot 3=3", "robot 4=4")
+                    .filteredOn("robot 1=1"::equals).hasSizeGreaterThanOrEqualTo(2);
+            assertEndTransaction(records.get(records.size() - 1), assertBeginTransaction(records.get(0)), 4,
+                    Collect.hashMapOf(DATABASE.getDatabaseName() + ".products", 4));
+            stopConnector();
+        }
     }
 
     @Test
