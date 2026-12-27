@@ -72,6 +72,7 @@ import io.debezium.heartbeat.DatabaseHeartbeatImpl;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.junit.Flaky;
 import io.debezium.junit.logging.LogInterceptor;
+import io.debezium.pipeline.source.AbstractSnapshotChangeEventSource;
 import io.debezium.pipeline.spi.Offsets;
 import io.debezium.relational.RelationalDatabaseConnectorConfig;
 import io.debezium.relational.RelationalDatabaseSchema;
@@ -87,7 +88,10 @@ import io.debezium.relational.history.SchemaHistoryListener;
 import io.debezium.relational.history.TableChanges;
 import io.debezium.schema.DatabaseSchema;
 import io.debezium.storage.file.history.FileSchemaHistory;
+import io.debezium.util.LoggingContext;
 import io.debezium.util.Testing;
+
+import ch.qos.logback.classic.spi.ILoggingEvent;
 
 /**
  * Integration test for the Debezium SQL Server connector.
@@ -3111,9 +3115,22 @@ public class SqlServerConnectorIT extends AbstractAsyncEngineConnectorTest {
 
     @Test
     void shouldStopRetriableRestartsAtConfiguredMaximumDuringSnapshot() throws Exception {
+        // The task fails right after the snapshot of testDB1 completes, so the SnapshotCompleted metric
+        // is true only briefly; wait for the log message instead. The interceptor has to exist before the
+        // connector starts, and captures the MDC on the logging thread, as it names the snapshotted database.
+        final LogInterceptor snapshotLogInterceptor = new LogInterceptor(AbstractSnapshotChangeEventSource.class) {
+            @Override
+            protected void append(ILoggingEvent loggingEvent) {
+                loggingEvent.prepareForDeferredProcessing();
+                super.append(loggingEvent);
+            }
+        };
         shouldStopRetriableRestartsAtConfiguredMaximum(() -> {
             connection.execute("ALTER DATABASE " + TestHelper.TEST_DATABASE_2 + " SET OFFLINE WITH ROLLBACK IMMEDIATE");
-            TestHelper.waitForDatabaseSnapshotToBeCompleted(TestHelper.TEST_DATABASE_1);
+            Awaitility.await("Snapshot of " + TestHelper.TEST_DATABASE_1 + " not completed")
+                    .atMost(60, TimeUnit.SECONDS)
+                    .until(() -> snapshotLogInterceptor.getLoggingEvents("Snapshot completed").stream()
+                            .anyMatch(event -> TestHelper.TEST_DATABASE_1.equals(event.getMDCPropertyMap().get(LoggingContext.DATABASE_NAME))));
         });
     }
 
