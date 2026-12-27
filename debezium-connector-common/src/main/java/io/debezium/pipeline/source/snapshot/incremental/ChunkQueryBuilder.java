@@ -64,6 +64,16 @@ public interface ChunkQueryBuilder<T extends DataCollectionId> {
     PreparedStatement readTableChunkStatement(IncrementalSnapshotContext<T> context, Table table, String sql) throws SQLException;
 
     /**
+     * Same as {@link #readTableChunkStatement(IncrementalSnapshotContext, Table, String)} but allocates the statement on
+     * the given connection, for callers that run on a connection other than the builder's own (the parallel snapshot
+     * workers). A builder that cannot read through another connection does not support the parallel snapshot.
+     */
+    default PreparedStatement readTableChunkStatement(IncrementalSnapshotContext<T> context, Table table, String sql, JdbcConnection connection)
+            throws SQLException {
+        throw new UnsupportedOperationException(getClass().getName() + " cannot read a chunk through another connection");
+    }
+
+    /**
      * Builds a query for reading the maximum primary key value from a table.
      */
     String buildMaxPrimaryKeyQuery(IncrementalSnapshotContext<T> context, Table table, Optional<String> additionalCondition);
@@ -97,6 +107,25 @@ public interface ChunkQueryBuilder<T extends DataCollectionId> {
      */
     default OptionalLong countRows(IncrementalSnapshotContext<T> context, Table table, Optional<String> additionalCondition, Object[] maximumKey) {
         return OptionalLong.empty();
+    }
+
+    /**
+     * Same as {@link #estimateRowCount(IncrementalSnapshotContext, Table)} but reads the estimate through the given
+     * connection, for callers that run on a connection other than the builder's own (the parallel snapshot workers).
+     * The default implementation ignores the connection and delegates to the single-connection variant.
+     */
+    default OptionalLong estimateRowCount(IncrementalSnapshotContext<T> context, Table table, JdbcConnection connection) {
+        return estimateRowCount(context, table);
+    }
+
+    /**
+     * Same as {@link #countRows(IncrementalSnapshotContext, Table, Optional, Object[])} but runs the count through the
+     * given connection, for callers that run on a connection other than the builder's own (the parallel snapshot
+     * workers). The default implementation ignores the connection and delegates to the single-connection variant.
+     */
+    default OptionalLong countRows(IncrementalSnapshotContext<T> context, Table table, Optional<String> additionalCondition, Object[] maximumKey,
+                                   JdbcConnection connection) {
+        return countRows(context, table, additionalCondition, maximumKey);
     }
 
     /**
