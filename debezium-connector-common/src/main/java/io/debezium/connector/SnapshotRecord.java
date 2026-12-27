@@ -5,6 +5,8 @@
  */
 package io.debezium.connector;
 
+import java.util.Locale;
+
 import org.apache.kafka.connect.data.Struct;
 
 /**
@@ -48,7 +50,7 @@ public enum SnapshotRecord {
                 && io.debezium.data.Enum.LOGICAL_NAME.equals(source.schema().field(AbstractSourceInfo.SNAPSHOT_KEY).schema().name())) {
             final String snapshotString = source.getString(AbstractSourceInfo.SNAPSHOT_KEY);
             if (snapshotString != null) {
-                return SnapshotRecord.valueOf(snapshotString.toUpperCase());
+                return SnapshotRecord.valueOf(snapshotString.toUpperCase(Locale.ROOT));
             }
         }
         return null;
@@ -56,7 +58,7 @@ public enum SnapshotRecord {
 
     public void toSource(Struct source) {
         if (this != SnapshotRecord.FALSE) {
-            source.put(AbstractSourceInfo.SNAPSHOT_KEY, name().toLowerCase());
+            source.put(AbstractSourceInfo.SNAPSHOT_KEY, name().toLowerCase(Locale.ROOT));
         }
     }
 }
