@@ -30,6 +30,7 @@ import io.debezium.embedded.async.AbstractAsyncEngineConnectorTest;
 import io.debezium.engine.DebeziumEngine;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.pipeline.signal.actions.AbstractSnapshotSignal;
+import io.debezium.schema.AbstractTopicNamingStrategy;
 import io.debezium.util.Strings;
 
 public abstract class AbstractSnapshotTest<T extends SourceConnector> extends AbstractAsyncEngineConnectorTest {
@@ -220,6 +221,10 @@ public abstract class AbstractSnapshotTest<T extends SourceConnector> extends Ab
                                                                       boolean assertRecords)
             throws InterruptedException {
         final Map<Integer, V> dbChanges = new HashMap<>();
+        // Heartbeats are not progress, so a run of heartbeat-only results may last as long as a run of empty ones
+        final long maximumHeartbeatsOnlyNanos = TimeUnit.MILLISECONDS.toNanos(pollTimeoutInMs) * waitTimeForRecordsAfterNulls()
+                * MAXIMUM_NO_RECORDS_CONSUMES;
+        long lastProgressNanos = System.nanoTime();
         int noRecords = 0;
         for (;;) {
             final SourceRecords records = consumeRecordsByTopic(1, assertRecords);
@@ -231,6 +236,13 @@ public abstract class AbstractSnapshotTest<T extends SourceConnector> extends Ab
                 continue;
             }
             noRecords = 0;
+            if (records.allRecordsInOrder().stream().allMatch(AbstractSnapshotTest::isHeartbeat)) {
+                assertThat(System.nanoTime() - lastProgressNanos)
+                        .describedAs(String.format("Only heartbeat records received for too long, %d < %d", dbChanges.size(), recordCount))
+                        .isLessThanOrEqualTo(maximumHeartbeatsOnlyNanos);
+                continue;
+            }
+            lastProgressNanos = System.nanoTime();
             if (dataRecords == null || dataRecords.isEmpty()) {
                 continue;
             }
@@ -251,6 +263,10 @@ public abstract class AbstractSnapshotTest<T extends SourceConnector> extends Ab
 
         assertThat(dbChanges).hasSize(recordCount);
         return dbChanges;
+    }
+
+    private static boolean isHeartbeat(SourceRecord record) {
+        return record.topic().startsWith(AbstractTopicNamingStrategy.DEFAULT_HEARTBEAT_TOPIC_PREFIX);
     }
 
     protected Map<Integer, SourceRecord> consumeRecordsMixedWithIncrementalSnapshot(int recordCount) throws InterruptedException {
