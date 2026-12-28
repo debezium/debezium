@@ -116,7 +116,8 @@ public class MongoDbRequiredImagesIT extends AbstractMongoConnectorIT {
                         if (event.getCommandName().equals("aggregate")) {
                             final var firstStage = event.getCommand().getArray("pipeline").get(0).asDocument();
                             if (firstStage.containsKey("$changeStream")) {
-                                options.set(firstStage.getDocument("$changeStream"));
+                                // The event document is only valid during the callback, so keep a copy.
+                                options.set(firstStage.getDocument("$changeStream").clone());
                             }
                         }
                     }
