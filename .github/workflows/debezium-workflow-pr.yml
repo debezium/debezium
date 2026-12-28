@@ -386,6 +386,13 @@ jobs:
           -DskipTests=true
           -DskipITs=true
 
+      # Caches maven-fluido-skin, which Checkstyle resolves at run time, to avoid re-downloads.
+      # A style violation fails the goal only after the skin is fetched, hence continue-on-error.
+      - name: Download dependencies (Checkstyle)
+        if: steps.maven-cache-check.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: ./core/mvnw -B -ntp checkstyle:checkstyle -f core/pom.xml -pl debezium-util
+
       - name: Download dependencies (Debezium Quarkus)
         continue-on-error: true
         run: >
