@@ -82,7 +82,9 @@ import io.debezium.connector.binlog.BinlogConnectorConfig.SecureConnectionMode;
 import io.debezium.connector.binlog.event.EventDataDeserializationExceptionData;
 import io.debezium.connector.binlog.event.RowDeserializers;
 import io.debezium.connector.binlog.event.StopEventDataDeserializer;
+import io.debezium.connector.binlog.event.StreamingTransactionPayloadEventData;
 import io.debezium.connector.binlog.event.TransactionPayloadDeserializer;
+import io.debezium.connector.binlog.event.TransactionPayloadEventReader;
 import io.debezium.connector.binlog.gtid.GtidSet;
 import io.debezium.connector.binlog.jdbc.BinlogConnectorConnection;
 import io.debezium.connector.binlog.jdbc.BinlogValueConverters;
@@ -538,15 +540,17 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
                     // DBZ-2663 Handle for transaction payload and capture the table map event and add it to the map
                     if (event.getHeader().getEventType() == EventType.TRANSACTION_PAYLOAD) {
                         TransactionPayloadEventData transactionPayloadEventData = event.getData();
-                        /**
-                         * Loop over the uncompressed events in the transaction payload event and add the table map
-                         * event in the map of table events
-                         **/
-                        for (Event uncompressedEvent : transactionPayloadEventData.getUncompressedEvents()) {
-                            if (uncompressedEvent.getHeader().getEventType() == EventType.TABLE_MAP
-                                    && uncompressedEvent.getData() != null) {
-                                TableMapEventData tableMapEvent = uncompressedEvent.getData();
-                                tableMapEventByTableId.put(tableMapEvent.getTableId(), tableMapEvent);
+                        // A streaming payload registers its table map events while its events are read.
+                        // Decoding all of them here would hold the whole transaction in memory
+                        if (!(transactionPayloadEventData instanceof StreamingTransactionPayloadEventData)) {
+                            // Loop over the uncompressed events in the transaction payload event and add the table map
+                            // event in the map of table events
+                            for (Event uncompressedEvent : transactionPayloadEventData.getUncompressedEvents()) {
+                                if (uncompressedEvent.getHeader().getEventType() == EventType.TABLE_MAP
+                                        && uncompressedEvent.getData() != null) {
+                                    TableMapEventData tableMapEvent = uncompressedEvent.getData();
+                                    tableMapEventByTableId.put(tableMapEvent.getTableId(), tableMapEvent);
+                                }
                             }
                         }
                     }
@@ -1035,19 +1039,74 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
      * This method should be called whenever a transaction payload event is encountered by the mysql binlog connector.
      * A Transaction payload event is propagated from the binlog connector when compression is turned on over binlog.
      * This method loops over the individual events in the compressed binlog and calls handleEvent for each of them.
+     * The events of a {@link StreamingTransactionPayloadEventData} are decompressed while looping over them. If that fails,
+     * the connector is stopped or the rest of the transaction is skipped, depending on the
+     * {@link EventProcessingFailureHandlingMode}. The events before the failure have already been emitted by then.
      *
      * @param partition     the partition; never null
      * @param offsetContext the offset context; never null
      * @param context
      * @param event         the transaction payload event; never null
+     * @throws InterruptedException if this thread is interrupted while blocking
      */
-    protected void handleTransactionPayload(P partition, O offsetContext, ChangeEventSourceContext context, Event event) {
+    protected void handleTransactionPayload(P partition, O offsetContext, ChangeEventSourceContext context, Event event) throws InterruptedException {
         TransactionPayloadEventData transactionPayloadEventData = event.getData();
+        if (transactionPayloadEventData instanceof StreamingTransactionPayloadEventData) {
+            // Decode and handle the events one at a time, so that the memory needed does not grow with the
+            // size of the transaction and the change event queue can apply back-pressure
+            try (TransactionPayloadEventReader reader = ((StreamingTransactionPayloadEventData) transactionPayloadEventData).openEventReader()) {
+                Event uncompressedEvent;
+                while ((uncompressedEvent = reader.next()) != null) {
+                    handleEvent(partition, effectiveOffsetContext, context, uncompressedEvent);
+                    if (eventHandlers.isEmpty()) {
+                        // The handlers are cleared after a failure or an interruption, so there is no point
+                        // in decoding the rest of the transaction
+                        break;
+                    }
+                }
+            }
+            catch (DebeziumException e) {
+                // Only failures to read the payload arrive here, handleEvent() deals with those of the event handlers
+                handleTransactionPayloadFailure(partition, effectiveOffsetContext, event, e);
+            }
+            return;
+        }
         // Loop over the uncompressed events in the transaction payload event and add the table map
         // event in the map of table events
         for (Event uncompressedEvent : transactionPayloadEventData.getUncompressedEvents()) {
             handleEvent(partition, effectiveOffsetContext, context, uncompressedEvent);
         }
+    }
+
+    /**
+     * Handle a failure to read the events of a compressed transaction. Unless the failure handling mode is
+     * {@link EventProcessingFailureHandlingMode#FAIL}, the rest of the transaction is skipped and streaming continues with
+     * the next one.
+     *
+     * @param partition     the partition; never null
+     * @param offsetContext the offset context; never null
+     * @param event         the transaction payload event; never null
+     * @param failure       the failure; never null
+     * @throws InterruptedException if this thread is interrupted while blocking
+     */
+    private void handleTransactionPayloadFailure(P partition, O offsetContext, Event event, DebeziumException failure) throws InterruptedException {
+        metrics.onErroneousEvent(partition, "source = " + event);
+        if (eventDeserializationFailureHandlingMode == EventProcessingFailureHandlingMode.FAIL) {
+            throw failure;
+        }
+        if (eventDeserializationFailureHandlingMode == EventProcessingFailureHandlingMode.WARN) {
+            LOGGER.warn("Error while reading compressed transaction at offset {}. The rest of the transaction will be skipped, "
+                    + "events before the failure may have been emitted already: {}", offsetContext.getOffset(), event, failure);
+        }
+        else {
+            LOGGER.debug("Skipping the rest of the compressed transaction {}", event, failure);
+        }
+
+        // The event that ends the transaction is among the skipped ones. Without completing the transaction here, a restart
+        // would return to it, and events left to skip in it would be skipped in the next transaction instead.
+        handleTransactionCompletion(partition, offsetContext, event);
+        initialEventsToSkip = 0;
+        startingRowNumber = 0;
     }
 
     /**
