@@ -6,6 +6,7 @@
 package io.debezium.testing.testcontainers;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -15,10 +16,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -55,9 +56,10 @@ public class ApicurioRegistryTestIT {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ApicurioRegistryTestIT.class);
 
-    private static final List<String> capturedLogs = Collections.synchronizedList(new ArrayList<>());
+    // shared between the test thread and the log consumer thread
+    private static final List<String> capturedLogs = new CopyOnWriteArrayList<>();
 
-    private static final List<Pattern> logMatchers = Collections.synchronizedList(new ArrayList<>());
+    private static final List<Pattern> logMatchers = new CopyOnWriteArrayList<>();
 
     private static final Network NETWORK = Network.SHARED;
 
@@ -215,7 +217,7 @@ public class ApicurioRegistryTestIT {
         }
     }
 
-    @FixFor("DBZ-5282")
+    @FixFor({ "DBZ-5282", "debezium/dbz#3394" })
     @Test
     public void shouldNotErrorWithBadHeader() {
         logMatchers.add(Pattern.compile(".*" + INVALID_HEADER_NAME_LOG + ".*", Pattern.DOTALL));
@@ -241,9 +243,12 @@ public class ApicurioRegistryTestIT {
         debeziumContainer.registerConnector(connectorName, config);
         debeziumContainer.ensureConnectorTaskState(connectorName, 0, Connector.State.FAILED);
 
-        // in debezium 1.9, the invalid header log would be found due the use of the older apicurio jar
-        assertThat(capturedLogs).hasSize(1);
+        // the log consumer follows the container output on its own stream, so the error can arrive after the task state
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(() -> assertThat(capturedLogs).anyMatch(log -> log.contains(TROUBLE_MAKER_LOG)));
+
         assertThat(capturedLogs).allMatch(log -> log.contains(TROUBLE_MAKER_LOG));
+        // DBZ-5282: the older Apicurio client failed with an invalid header name before reaching the truststore
         assertThat(capturedLogs).noneMatch(log -> log.contains(INVALID_HEADER_NAME_LOG));
     }
 
