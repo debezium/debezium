@@ -10,7 +10,9 @@ import java.util.Arrays;
 import io.debezium.DebeziumException;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.OracleDatabaseSchema;
+import io.debezium.connector.oracle.OracleValueConverters;
 import io.debezium.connector.oracle.logminer.LogMinerHelper;
+import io.debezium.relational.Column;
 import io.debezium.relational.Table;
 
 /**
@@ -67,10 +69,12 @@ public class LogMinerDmlParser implements DmlParser {
     private static final int WHERE_LENGTH = WHERE.length();
 
     private final boolean useRelaxedQuotes;
+    private final boolean lobEnabled;
     private int rowArchivalColumnIndex = -1;
 
     public LogMinerDmlParser(OracleConnectorConfig connectorConfig) {
         this.useRelaxedQuotes = connectorConfig.getLogMiningUseSqlRelaxedQuoteDetection();
+        this.lobEnabled = connectorConfig.isLobEnabled();
     }
 
     @Override
@@ -450,7 +454,7 @@ public class LogMinerDmlParser implements DmlParser {
                     String s = sql.substring(start, index);
                     if (!s.equals(UNSUPPORTED_TYPE) && !s.equals(NULL)) {
                         int position = getColumnIndexByName(columnNames[columnIndex], table);
-                        values[position] = s;
+                        values[position] = resolveEmptyLobFunction(s, columnNames[columnIndex], table);
                     }
                 }
 
@@ -679,7 +683,7 @@ public class LogMinerDmlParser implements DmlParser {
                     else if (value.equals(UNSUPPORTED)) {
                         continue;
                     }
-                    setColumnValue(currentColumnName, value, table, newValues);
+                    setColumnValue(currentColumnName, resolveEmptyLobFunction(value, currentColumnName, table), table, newValues);
                     start = index + 1;
                     inColumnValue = false;
                     inSpecial = false;
@@ -861,11 +865,33 @@ public class LogMinerDmlParser implements DmlParser {
         return index;
     }
 
-    private void setColumnValue(String columnName, String columnValue, Table table, Object[] values) {
+    private void setColumnValue(String columnName, Object columnValue, Table table, Object[] values) {
         if (!OracleDatabaseSchema.ROW_ARCHIVAL_COLUMN_NAME.equals(columnName)) {
             int position = getColumnIndexByName(columnName, table);
             values[position] = columnValue;
         }
+    }
+
+    /**
+     * Resolves an {@code EMPTY_CLOB()} or {@code EMPTY_BLOB()} function call that is assigned to a LOB column.
+     * <p>
+     * LogMiner reports the function call as the initial value of a LOB column, and the actual value follows
+     * in later redo entries. When LOB support is disabled, the entries that write out-of-row values are not
+     * mined, so it is unknown whether the column is empty, and its value is unavailable.
+     *
+     * @param value the unquoted value from the SQL statement, should not be {@code null}
+     * @param columnName the name of the assigned column, should not be {@code null}
+     * @param table the relational table, should not be {@code null}
+     * @return {@link OracleValueConverters#UNAVAILABLE_VALUE} if the column's value is unknown, otherwise the value as-is
+     */
+    private Object resolveEmptyLobFunction(String value, String columnName, Table table) {
+        if (!lobEnabled && (OracleValueConverters.EMPTY_CLOB_FUNCTION.equals(value) || OracleValueConverters.EMPTY_BLOB_FUNCTION.equals(value))) {
+            final Column column = table.columns().get(getColumnIndexByName(columnName, table));
+            if (OracleDatabaseSchema.isCharacterOrBinaryLobColumn(column)) {
+                return OracleValueConverters.UNAVAILABLE_VALUE;
+            }
+        }
+        return value;
     }
 
     /**

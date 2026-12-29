@@ -1854,8 +1854,8 @@ public class OracleClobDataTypeIT extends AbstractAsyncEngineConnectorTest {
             after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
             assertThat(after.get("ID")).isEqualTo(3);
             if (logMinerAdapter) {
-                // With LogMiner, the first event only contains the initialization of id
-                assertThat(after.get("DATA")).isNull();
+                // With LogMiner, the first event does not have the value yet, so it contains the placeholder
+                assertThat(after.get("DATA")).isEqualTo(getUnavailableValuePlaceholder(config));
             }
             else {
                 // Xstream combines the insert and subsequent LogMiner update into a single insert event
@@ -1881,8 +1881,9 @@ public class OracleClobDataTypeIT extends AbstractAsyncEngineConnectorTest {
             assertThat(after.get("ID")).isEqualTo(4);
             if (logMinerAdapter) {
                 // the second insert won't emit an update due to the clob field being set by using the
-                // SELECT_LOB_LOCATOR, LOB_WRITE, and LOB_TRIM operators when using LogMiner and the
-                assertThat(after.get("DATA")).isNull();
+                // SELECT_LOB_LOCATOR, LOB_WRITE, and LOB_TRIM operators when using LogMiner,
+                // which are not mined, so the event contains the placeholder.
+                assertThat(after.get("DATA")).isEqualTo(getUnavailableValuePlaceholder(config));
             }
             else {
                 // Xstream gets this value; it will be supplied.

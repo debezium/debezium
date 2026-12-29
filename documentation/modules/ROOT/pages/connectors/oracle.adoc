@@ -1622,6 +1622,8 @@ With this property enabled, the connector can capture the following data types:
 For more information about how the connector supports extended strings, see xref:support-for-extended-max-string-size[Extended max string size].
 
 When `lob.enabled` is set to `false` (the default), snapshot events include the current LOB column values, but streamed change events represent LOB columns with the xref:oracle-property-unavailable-value-placeholder[`unavailable.value.placeholder`] constant.
+When Oracle stores a new `CLOB`, `NCLOB`, or `BLOB` value in the row, or when the new value is `NULL`, the redo log contains the value in a separate entry, and the connector emits it in an update event that follows the event with the placeholder.
+The connector does not emit values that Oracle stores outside of the row.
 Disabling mining of LOB values reduces the volume of data that LogMiner processes by excluding LOB-specific redo log entries.
 
 When `lob.enabled` is `true`, the connector mines additional redo log operation types that Oracle uses to represent LOB writes.
@@ -5449,7 +5451,7 @@ endif::community[]
 |`false`
 |Controls whether or not large object (CLOB or BLOB) column values are emitted in change events.
 
-By default, change events have large object columns, but the columns contain no values.
+By default, streamed change events have large object columns, but the columns contain the xref:oracle-property-unavailable-value-placeholder[`unavailable.value.placeholder`] value, unless the redo log provides the value without mining LOB-specific entries.
 There is a certain amount of overhead in processing and managing large object column types and payloads.
 To capture large object values and serialized them in change events, set this option to `true`.
 

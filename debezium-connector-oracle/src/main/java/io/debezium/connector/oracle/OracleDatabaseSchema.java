@@ -284,6 +284,14 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
     }
 
     /**
+     * Returns whether the provided relational column model is a CLOB, NCLOB, or BLOB data type.
+     * Other types that Oracle stores as a LOB, such as JSON, are not included.
+     */
+    public static boolean isCharacterOrBinaryLobColumn(Column column) {
+        return isClobColumn(column) || isBlobColumn(column);
+    }
+
+    /**
      * Return whether the provided relational column model is a XML data type.
      */
     private static boolean isXmlColumn(Column column) {

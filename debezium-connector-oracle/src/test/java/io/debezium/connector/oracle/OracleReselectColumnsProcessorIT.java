@@ -27,9 +27,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.debezium.DebeziumException;
 import io.debezium.config.Configuration;
+import io.debezium.connector.oracle.junit.SkipWhenAdapterNameIsNot;
 import io.debezium.connector.oracle.junit.SkipWhenLogMiningStrategyIs;
 import io.debezium.connector.oracle.util.TestHelper;
 import io.debezium.data.Envelope;
@@ -593,6 +596,63 @@ public class OracleReselectColumnsProcessorIT extends AbstractReselectProcessorT
         finally {
             TestHelper.dropTable(connection, "dbz3050");
             TestHelper.dropTable(connection, "dbz3050b");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    @FixFor("debezium/dbz#3336")
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.ANY_LOGMINER, reason = "Other adapters provide the value")
+    public void testInsertedLobsReselectedWhenLobIsDisabled(boolean optional) throws Exception {
+        TestHelper.dropTable(connection, "dbz3336");
+        try {
+            final LogInterceptor logInterceptor = getReselectLogInterceptor();
+
+            final String nullability = optional ? "" : " not null";
+            connection.execute("CREATE TABLE dbz3336 (id numeric(9,0) primary key, cdata clob" + nullability + ", bdata blob" + nullability + ")");
+            TestHelper.streamTable(connection, "dbz3336");
+
+            // Only the unavailable value placeholder triggers the re-selection
+            final String tableName = TestHelper.getDatabaseName() + ".DEBEZIUM.DBZ3336";
+            final Configuration config = getConfigurationBuilder()
+                    .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.DBZ3336")
+                    .with(OracleConnectorConfig.LOB_ENABLED, "false")
+                    .with("post.processors.reselector.reselect.columns.include.list", "DEBEZIUM.DBZ3336:CDATA,DEBEZIUM.DBZ3336:BDATA")
+                    .with("post.processors.reselector.reselect.null.values", "false")
+                    .build();
+            start(OracleConnector.class, config);
+            assertConnectorIsRunning();
+
+            waitForStreamingStarted();
+
+            // Values stored out of row, which are not mined
+            final String clobData = RandomStringUtils.randomAlphabetic(10000);
+            final Clob clob = connection.connection().createClob();
+            clob.setString(1, clobData);
+            final byte[] blobData = RandomStringUtils.randomAlphabetic(10000).getBytes(StandardCharsets.UTF_8);
+            final Blob blob = connection.connection().createBlob();
+            blob.setBytes(1, blobData);
+            connection.prepareQuery("INSERT INTO dbz3336 (id,cdata,bdata) values (1,?,?)", ps -> {
+                ps.setClob(1, clob);
+                ps.setBlob(2, blob);
+            }, null);
+            connection.commit();
+
+            final List<SourceRecord> tableRecords = consumeRecordsByTopic(1).recordsForTopic("server1.DEBEZIUM.DBZ3336");
+            assertThat(tableRecords).hasSize(1);
+
+            final SourceRecord insert = tableRecords.get(0);
+            VerifyRecord.isValidInsert(insert, "ID", 1);
+
+            final Struct after = ((Struct) insert.value()).getStruct(Envelope.FieldName.AFTER);
+            assertThat(after.get("CDATA")).isEqualTo(clobData);
+            assertThat(after.get("BDATA")).isEqualTo(ByteBuffer.wrap(blobData));
+
+            assertColumnReselectedForUnavailableValue(logInterceptor, tableName, "CDATA");
+            assertColumnReselectedForUnavailableValue(logInterceptor, tableName, "BDATA");
+        }
+        finally {
+            TestHelper.dropTable(connection, "dbz3336");
         }
     }
 

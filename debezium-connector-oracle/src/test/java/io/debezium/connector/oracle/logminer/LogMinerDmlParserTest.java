@@ -818,6 +818,37 @@ public class LogMinerDmlParserTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3336")
+    public void shouldParseEmptyLobFunctionsAsUnavailableOnlyWhenLobIsDisabled() throws Exception {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.TEST"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("C").type("CLOB").jdbcType(OracleTypes.CLOB).optional(false).create())
+                .addColumn(Column.editor().name("N").type("NCLOB").jdbcType(OracleTypes.NCLOB).optional(true).create())
+                .addColumn(Column.editor().name("B").type("BLOB").jdbcType(OracleTypes.BLOB).optional(true).create())
+                .addColumn(Column.editor().name("V").type("VARCHAR2").jdbcType(OracleTypes.VARCHAR).length(20).optional(true).create())
+                .create();
+        final String insert = "insert into \"DEBEZIUM\".\"TEST\"(\"ID\",\"C\",\"N\",\"B\",\"V\") "
+                + "values ('1',EMPTY_CLOB(),EMPTY_CLOB(),EMPTY_BLOB(),'EMPTY_CLOB()');";
+        final String insertLast = "insert into \"DEBEZIUM\".\"TEST\"(\"ID\",\"B\") values ('1',EMPTY_BLOB());";
+        final String update = "update \"DEBEZIUM\".\"TEST\" set \"C\" = EMPTY_CLOB(), \"N\" = NULL, \"B\" = EMPTY_BLOB(), "
+                + "\"V\" = 'EMPTY_CLOB()' where \"ID\" = '1';";
+
+        for (boolean lobEnabled : new boolean[]{ false, true }) {
+            final OracleConnectorConfig config = new OracleConnectorConfig(Configuration.create()
+                    .with(OracleConnectorConfig.LOB_ENABLED, lobEnabled)
+                    .build());
+            final Object clob = lobEnabled ? "EMPTY_CLOB()" : OracleValueConverters.UNAVAILABLE_VALUE;
+            final Object blob = lobEnabled ? "EMPTY_BLOB()" : OracleValueConverters.UNAVAILABLE_VALUE;
+            for (LogMinerDmlParser parser : new LogMinerDmlParser[]{ new LogMinerDmlParser(config), new LogMinerColumnResolverDmlParser(config) }) {
+                assertThat(parser.parse(insert, table).getNewValues()).containsExactly("1", clob, clob, blob, "EMPTY_CLOB()");
+                assertThat(parser.parse(insertLast, table).getNewValues()).containsExactly("1", null, null, blob, null);
+                assertThat(parser.parse(update, table).getNewValues()).containsExactly("1", clob, null, blob, "EMPTY_CLOB()");
+            }
+        }
+    }
+
+    @Test
     @FixFor("dbz#1884")
     public void shouldParseJsonAsBinaryInsert() throws Exception {
         final LogMinerDmlParser parser = new LogMinerDmlParser(new OracleConnectorConfig(Configuration.empty()));
