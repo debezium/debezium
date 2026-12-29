@@ -638,4 +638,9 @@ public class IncrementalSnapshotIT extends AbstractIncrementalSnapshotTest<Postg
             populate4PkTable(connection, "s1.a4");
         }
     }
+
+    @Override
+    protected boolean supportsIncrementalSnapshotStatePreservation() {
+        return true;
+    }
 }

@@ -173,4 +173,9 @@ public class IncrementalSnapshotWithRecompileIT extends AbstractIncrementalSnaps
     public void stopCurrentIncrementalSnapshotWithoutCollectionsAndTakeNewNewIncrementalSnapshotAfterRestart() throws Exception {
         super.stopCurrentIncrementalSnapshotWithoutCollectionsAndTakeNewNewIncrementalSnapshotAfterRestart();
     }
+
+    @Override
+    protected boolean supportsIncrementalSnapshotStatePreservation() {
+        return true;
+    }
 }

@@ -226,4 +226,9 @@ public class IncrementalSnapshotCaseSensitiveIT extends AbstractIncrementalSnaps
         }
         return super.getWaitDurationInSeconds();
     }
+
+    @Override
+    protected boolean supportsIncrementalSnapshotStatePreservation() {
+        return true;
+    }
 }

@@ -562,4 +562,9 @@ public abstract class BinlogIncrementalSnapshotIT<C extends SourceConnector>
         });
         return records;
     }
+
+    @Override
+    protected boolean supportsIncrementalSnapshotStatePreservation() {
+        return true;
+    }
 }
