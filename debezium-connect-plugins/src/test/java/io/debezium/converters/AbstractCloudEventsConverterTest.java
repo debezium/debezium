@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceConnector;
@@ -32,6 +33,7 @@ import io.debezium.transforms.outbox.EventRouter;
  *
  * @author Roman Kudryashov
  */
+@SuppressKafkaInternalApiUsage("HeaderFrom, InsertHeader cannot be inlined, tests use the Kafka SMTs")
 public abstract class AbstractCloudEventsConverterTest<T extends SourceConnector> extends AbstractAsyncEngineConnectorTest {
 
     protected abstract Class<T> getConnectorClass();

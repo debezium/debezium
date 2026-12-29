@@ -5,6 +5,7 @@
  */
 package io.debezium.transforms.extractnewstate;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.connector.ConnectRecord;
 import org.apache.kafka.connect.transforms.ExtractField;
 
@@ -17,6 +18,7 @@ import io.debezium.data.Envelope;
  * @param <R> the subtype of {@link ConnectRecord} on which this transformation will operate
  * @author Harvey Yue
  */
+@SuppressKafkaInternalApiUsage("ExtractField can be inlined")
 public interface ExtractRecordStrategy<R extends ConnectRecord<R>> {
 
     R handleTruncateRecord(R record);

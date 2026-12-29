@@ -17,6 +17,7 @@ import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.connector.ConnectRecord;
 import org.apache.kafka.connect.data.Schema;
@@ -54,6 +55,7 @@ import io.debezium.transforms.ConnectRecordUtil;
  * @author Sairam Polavarapu
  * @author Renato mefi
  */
+@SuppressKafkaInternalApiUsage("Requirements, ExtractField, Flatten can be inlined")
 public class ExtractNewDocumentState<R extends ConnectRecord<R>> extends AbstractExtractNewRecordState<R> implements ConfigDescriptor {
 
     public enum ArrayEncoding implements EnumeratedValue {

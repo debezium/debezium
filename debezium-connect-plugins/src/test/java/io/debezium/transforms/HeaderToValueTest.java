@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Schema;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import io.debezium.data.Envelope;
 import io.debezium.doc.FixFor;
 
+@SuppressKafkaInternalApiUsage("Requirements can be inlined")
 public class HeaderToValueTest {
 
     public static final Schema VALUE_SCHEMA = SchemaBuilder.struct()

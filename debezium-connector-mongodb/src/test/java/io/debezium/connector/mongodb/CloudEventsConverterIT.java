@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
@@ -34,6 +35,7 @@ import io.debezium.doc.FixFor;
  *
  * @author Jiri Pechanec
  */
+@SuppressKafkaInternalApiUsage("HeaderFrom, InsertHeader cannot be inlined, tests use the Kafka SMTs")
 public class CloudEventsConverterIT extends AbstractMongoConnectorIT {
 
     protected static final String SERVER_NAME = "mongo1";

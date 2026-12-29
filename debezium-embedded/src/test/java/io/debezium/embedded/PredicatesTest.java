@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.util.Properties;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.transforms.predicates.HasHeaderKey;
 import org.apache.kafka.connect.transforms.predicates.Predicate;
@@ -22,6 +23,7 @@ import io.debezium.config.Configuration;
 /**
  * @author Jeremy Ford
  */
+@SuppressKafkaInternalApiUsage("HasHeaderKey, TopicNameMatches cannot be inlined, tests use the Kafka SMTs")
 public class PredicatesTest {
 
     @Test

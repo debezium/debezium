@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.file.FileStreamSourceConnector;
 import org.apache.kafka.connect.header.ConnectHeaders;
@@ -69,6 +70,7 @@ import io.debezium.util.Throwables;
 /**
  * @author Randall Hauch
  */
+@SuppressKafkaInternalApiUsage("FileStreamSource, SafeObjectInputStream, JsonDeserializer cannot be inlined")
 public class EmbeddedEngineTest extends AbstractAsyncEngineConnectorTest {
 
     private static final int NUMBER_OF_LINES = 10;

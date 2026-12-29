@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.connector.ConnectRecord;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
@@ -45,6 +46,7 @@ import io.debezium.transforms.ExtractChangedRecordState;
 /**
  * Component integration tests using real SMTs and schema-enabled JSON converters.
  */
+@SuppressKafkaInternalApiUsage("JsonConverter cannot be inlined, remove once public")
 class MongoToRelationalMapperIntegrationTest {
 
     private static final String PROJECTION = """

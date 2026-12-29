@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.components.Versioned;
 import org.apache.kafka.connect.connector.ConnectRecord;
@@ -45,6 +46,7 @@ import io.debezium.metadata.ConfigDescriptor;
  *
  * @author Chris Cranford
  */
+@SuppressKafkaInternalApiUsage("Requirements can be inlined")
 public class VectorToJsonConverter<R extends ConnectRecord<R>> implements Transformation<R>, Versioned, ConfigDescriptor {
 
     private static final String DOUBLE_VECTOR_NAME = DoubleVector.LOGICAL_NAME;

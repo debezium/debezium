@@ -14,6 +14,7 @@ import java.util.function.Consumer;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.network.SocketServerConfigs;
@@ -35,6 +36,7 @@ import kafka.server.KafkaConfig;
  * @author Randall Hauch
  */
 @ThreadSafe
+@SuppressKafkaInternalApiUsage("ServerLogConfigs can be inlined, Time cannot, KafkaRaftServer needs it")
 public class KafkaServer {
 
     public static final int DEFAULT_BROKER_ID = 1;

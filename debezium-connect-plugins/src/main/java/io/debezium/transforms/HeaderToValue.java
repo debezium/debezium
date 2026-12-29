@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.connect.components.Versioned;
@@ -35,6 +36,7 @@ import io.debezium.config.Field;
 import io.debezium.metadata.ConfigDescriptor;
 import io.debezium.util.BoundedConcurrentHashMap;
 
+@SuppressKafkaInternalApiUsage("Requirements can be inlined")
 public class HeaderToValue<R extends ConnectRecord<R>> implements Transformation<R>, Versioned, ConfigDescriptor {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(HeaderToValue.class);

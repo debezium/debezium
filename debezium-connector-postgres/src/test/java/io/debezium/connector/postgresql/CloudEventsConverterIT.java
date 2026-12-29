@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
@@ -39,6 +40,7 @@ import io.debezium.transforms.outbox.EventRouter;
  *
  * @author Roman Kudryashov
  */
+@SuppressKafkaInternalApiUsage("HeaderFrom cannot be inlined, tests use the Kafka SMT")
 public class CloudEventsConverterIT extends AbstractCloudEventsConverterTest<PostgresConnector> {
 
     private static final String SETUP_SCHEMA = "DROP SCHEMA IF EXISTS s1 CASCADE;" +

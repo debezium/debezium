@@ -8,6 +8,7 @@ package io.debezium.connector.jdbc.transforms;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.components.Versioned;
 import org.apache.kafka.connect.connector.ConnectRecord;
@@ -46,6 +47,7 @@ import io.debezium.util.Strings;
  * @author Gustavo Lira
  * @param <R> The record type
  */
+@SuppressKafkaInternalApiUsage("SchemaUtil can be inlined")
 public class FieldNameTransformation<R extends ConnectRecord<R>> implements Transformation<R>, Versioned, ConfigDescriptor {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(FieldNameTransformation.class);

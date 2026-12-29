@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.components.Versioned;
 import org.apache.kafka.connect.connector.ConnectRecord;
@@ -33,6 +34,7 @@ import io.debezium.schema.SchemaChangeEvent;
  * This SMT to filter schema change event
  * @param <R>
  */
+@SuppressKafkaInternalApiUsage("Requirements can be inlined")
 public class SchemaChangeEventFilter<R extends ConnectRecord<R>> implements Transformation<R>, Versioned, ConfigDescriptor {
     private static final Logger LOGGER = LoggerFactory.getLogger(SchemaChangeEventFilter.class);
 

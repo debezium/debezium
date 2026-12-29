@@ -8,6 +8,7 @@ package io.debezium.converters.recordandmetadata;
 
 import java.util.function.Supplier;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.connect.data.Schema;
@@ -21,6 +22,7 @@ import io.debezium.converters.CloudEventsConverterConfig.MetadataSourceValue;
 import io.debezium.converters.spi.CloudEventsMaker;
 import io.debezium.data.Envelope;
 
+@SuppressKafkaInternalApiUsage("JsonConverter cannot be inlined, remove once public")
 public class RecordAndMetadataHeaderImpl extends RecordAndMetadataBaseImpl implements RecordAndMetadata {
 
     private final Headers headers;

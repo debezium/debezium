@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.runtime.WorkerConfig;
 import org.apache.kafka.connect.storage.OffsetBackingStore;
 import org.apache.kafka.connect.util.Callback;
@@ -20,6 +21,7 @@ import org.apache.kafka.connect.util.Callback;
  * An {@link OffsetBackingStore} wrapper that throws on the first {@code set()} call
  * to emulate offset storage failures. Useful for testing engine resilience.
  */
+@SuppressKafkaInternalApiUsage("offset storage cannot be inlined")
 public class FailureEmulatingOffsetBackingStore implements OffsetBackingStore {
 
     public static final AtomicInteger counter = new AtomicInteger();

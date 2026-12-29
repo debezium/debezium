@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.connector.ConnectRecord;
 import org.apache.kafka.connect.data.Field;
@@ -56,6 +57,7 @@ import io.debezium.util.BoundedConcurrentHashMap;
  *
  * @author Sungho Hwang
  */
+@SuppressKafkaInternalApiUsage("Requirements, ExtractField, RegexRouter can be inlined")
 public class EventRouterDelegate<R extends ConnectRecord<R>> {
 
     @FunctionalInterface

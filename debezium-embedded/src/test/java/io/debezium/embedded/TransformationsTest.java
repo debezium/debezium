@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.Properties;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
@@ -27,6 +28,7 @@ import io.debezium.config.Configuration;
 /**
  * @author Jeremy Ford
  */
+@SuppressKafkaInternalApiUsage("HasHeaderKey, ReplaceField cannot be inlined, tests use the Kafka SMTs")
 public class TransformationsTest {
 
     @Test

@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.cache.Cache;
 
 import io.debezium.annotation.NotThreadSafe;
@@ -22,6 +23,7 @@ import io.debezium.annotation.NotThreadSafe;
  * @author Chris Cranford
  */
 @NotThreadSafe
+@SuppressKafkaInternalApiUsage("Cache can be inlined")
 public class LRUCacheMap<K, V> implements Cache<K, V> {
 
     private final LinkedHashMap<K, V> delegate;

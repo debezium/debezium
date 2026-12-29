@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.connect.components.Versioned;
@@ -56,6 +57,7 @@ import ai.docling.serve.client.DoclingServeClientBuilderFactory;
  *
  * @author vjuranek
  */
+@SuppressKafkaInternalApiUsage("Requirements can be inlined")
 public class FieldToDocling<R extends ConnectRecord<R>> implements Transformation<R>, Versioned, ConfigDescriptor {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(FieldToDocling.class);
