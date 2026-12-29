@@ -442,7 +442,7 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
         final SignalBasedIncrementalSnapshotContext<TableId> context = snapshotInProgressOf("public.a", "public.b");
 
         seedWindowWithOneRow(source);
-        when(chunkResultSetMetaData.getColumnName(1)).thenReturn("added_column");
+        when(chunkResultSet.next()).thenThrow(new IllegalStateException("row cannot be read"));
 
         source.readChunk(null, offsetContext);
 
@@ -454,6 +454,29 @@ public class AbstractIncrementalSnapshotChangeEventSourceTest {
                 .containsExactly(new TableId("public", null, "b"));
         // A non-SQL failure does not abort a transaction. Rolling back would close the streaming result
         // set of connectors that share this connection (DB2) and stop the connector.
+        verify(jdbcConnection, never()).rollback();
+    }
+
+    /**
+     * A result set carrying a column the cached table does not know means a DDL landed after the schema
+     * was cached. The chunk is deferred instead of the table being abandoned: the window is closed empty so
+     * that streaming can deliver the schema change, and the same table is read again in the next window.
+     */
+    @Test
+    @FixFor("debezium/dbz#2452")
+    public void shouldDeferChunkWhenResultSetCarriesUnknownColumn() throws Exception {
+        final ChunkReadingSource source = chunkReadingSource();
+        final SignalBasedIncrementalSnapshotContext<TableId> context = snapshotInProgressOf("public.a", "public.b");
+
+        seedWindowWithOneRow(source);
+        when(chunkResultSetMetaData.getColumnName(1)).thenReturn("added_column");
+
+        source.readChunk(null, offsetContext);
+
+        assertThat(source.window).isEmpty();
+        assertThat(source.windowCloseCount).isEqualTo(1);
+        assertThat(context.getDataCollections()).extracting(DataCollection::getId)
+                .containsExactly(new TableId("public", null, "a"), new TableId("public", null, "b"));
         verify(jdbcConnection, never()).rollback();
     }
 
