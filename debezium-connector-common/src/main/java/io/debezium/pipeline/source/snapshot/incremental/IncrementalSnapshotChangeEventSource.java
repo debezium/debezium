@@ -8,6 +8,8 @@ package io.debezium.pipeline.source.snapshot.incremental;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.kafka.connect.data.Struct;
+
 import io.debezium.pipeline.signal.SignalPayload;
 import io.debezium.pipeline.signal.actions.snapshotting.SnapshotConfiguration;
 import io.debezium.pipeline.spi.OffsetContext;
@@ -29,7 +31,22 @@ public interface IncrementalSnapshotChangeEventSource<P extends Partition, T ext
 
     void resumeSnapshot(P partition, OffsetContext offsetContext) throws InterruptedException;
 
-    void processMessage(P partition, DataCollectionId dataCollectionId, Object key, OffsetContext offsetContext) throws InterruptedException;
+    /**
+     * Processes a streamed event before it is emitted.
+     *
+     * @param value the envelope of the event; values the database did not provide may be filled in from the snapshot
+     */
+    void processMessage(P partition, DataCollectionId dataCollectionId, Object key, Struct value, OffsetContext offsetContext) throws InterruptedException;
+
+    /**
+     * Processes a streamed event without its value, so no values are filled in from the snapshot.
+     *
+     * @deprecated override and call {@link #processMessage(Partition, DataCollectionId, Object, Struct, OffsetContext)} instead
+     */
+    @Deprecated
+    default void processMessage(P partition, DataCollectionId dataCollectionId, Object key, OffsetContext offsetContext) throws InterruptedException {
+        processMessage(partition, dataCollectionId, key, null, offsetContext);
+    }
 
     void init(P partition, OffsetContext offsetContext);
 

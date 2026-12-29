@@ -59,6 +59,12 @@ public class PostgresSignalBasedIncrementalSnapshotChangeEventSource
     }
 
     @Override
+    protected boolean unavailableValueMeansUnchanged() {
+        // The placeholder is only emitted for TOASTed columns that the update did not change
+        return true;
+    }
+
+    @Override
     protected Table refreshTableSchema(Table table) throws SQLException {
         LOGGER.debug("Refreshing table '{}' schema for incremental snapshot.", table.id());
         schema.refreshFromIncrementalSnapshot(jdbcConnection, table.id());

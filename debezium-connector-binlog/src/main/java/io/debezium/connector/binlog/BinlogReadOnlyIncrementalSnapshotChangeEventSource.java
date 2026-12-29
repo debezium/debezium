@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
+import org.apache.kafka.connect.data.Struct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -64,7 +65,7 @@ public abstract class BinlogReadOnlyIncrementalSnapshotChangeEventSource<P exten
     }
 
     @Override
-    public void processMessage(P partition, DataCollectionId dataCollectionId, Object key, OffsetContext offsetContext)
+    public void processMessage(P partition, DataCollectionId dataCollectionId, Object key, Struct value, OffsetContext offsetContext)
             throws InterruptedException {
         if (getContext() == null) {
             LOGGER.warn("Context is null, skipping message processing");
@@ -77,7 +78,7 @@ public abstract class BinlogReadOnlyIncrementalSnapshotChangeEventSource<P exten
             readChunk(partition, offsetContext);
         }
         else if (!window.isEmpty() && getContext().deduplicationNeeded()) {
-            deduplicateWindow(dataCollectionId, key);
+            deduplicateWindow(dataCollectionId, key, value);
         }
     }
 
