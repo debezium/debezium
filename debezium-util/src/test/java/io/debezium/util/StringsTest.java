@@ -532,6 +532,62 @@ public class StringsTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3200")
+    public void convertDotAndUnderscoreStringToCamelCaseShouldKeepExistingCamelCase() {
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("firstName"))
+                .isEqualTo("firstName");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("inventory.customerOrders"))
+                .isEqualTo("inventoryCustomerOrders");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("order_lineItem"))
+                .isEqualTo("orderLineItem");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("public.orderItems.unitPrice"))
+                .isEqualTo("publicOrderItemsUnitPrice");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("FirstName"))
+                .isEqualTo("firstName");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("order_ID"))
+                .isEqualTo("orderId");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3200")
+    public void convertDotAndUnderscoreStringToCamelCaseShouldLowerCaseLeadingAcronym() {
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("URLPath"))
+                .isEqualTo("urlPath");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("URL_path"))
+                .isEqualTo("urlPath");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("customer_XMLData"))
+                .isEqualTo("customerXMLData");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3200")
+    public void convertDotAndUnderscoreStringToCamelCaseShouldLowerCaseLeadingPluralAcronym() {
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("IDs"))
+                .isEqualTo("ids");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("URLs"))
+                .isEqualTo("urls");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("URLsList"))
+                .isEqualTo("urlsList");
+        assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("IDs_count"))
+                .isEqualTo("idsCount");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3200")
+    public void convertDotAndUnderscoreStringToLegacyCamelCaseShouldLowerCaseRestOfEachWord() {
+        assertThat(Strings.convertDotAndUnderscoreStringToLegacyCamelCase("inventory.customerOrders"))
+                .isEqualTo("inventoryCustomerorders");
+        assertThat(Strings.convertDotAndUnderscoreStringToLegacyCamelCase("dbo.CustomerOrders"))
+                .isEqualTo("dboCustomerorders");
+        assertThat(Strings.convertDotAndUnderscoreStringToLegacyCamelCase("HELLO_WORLD"))
+                .isEqualTo("helloWorld");
+        assertThat(Strings.convertDotAndUnderscoreStringToLegacyCamelCase("_hello_world"))
+                .isEqualTo("helloWorld");
+        assertThat(Strings.convertDotAndUnderscoreStringToLegacyCamelCase("..."))
+                .isEmpty();
+    }
+
+    @Test
     @FixFor("debezium/dbz#2725")
     public void convertDotAndUnderscoreStringToCamelCaseShouldHandleLeadingAndTrailingSeparators() {
         assertThat(Strings.convertDotAndUnderscoreStringToCamelCase("_hello_world"))

@@ -16,6 +16,7 @@ import io.debezium.util.Strings;
  * The transformations are:
  * - SNAKE_CASE: Converts camelCase or PascalCase to snake_case.
  * - CAMEL_CASE: Converts snake_case to camelCase.
+ * - CAMEL_CASE_LEGACY: Converts snake_case to camelCase, lowercasing the rest of each word.
  * - UPPER_CASE: Converts all characters to uppercase.
  * - LOWER_CASE: Converts all characters to lowercase.
  * - DEFAULT: No transformation is applied.
@@ -40,6 +41,7 @@ public class NamingStyleUtils {
         return switch (style) {
             case SNAKE_CASE -> Strings.toSnakeCase(name);
             case CAMEL_CASE -> Strings.convertDotAndUnderscoreStringToCamelCase(name);
+            case CAMEL_CASE_LEGACY -> Strings.convertDotAndUnderscoreStringToLegacyCamelCase(name);
             case UPPER_CASE -> name.toUpperCase(Locale.ROOT);
             case LOWER_CASE -> name.toLowerCase(Locale.ROOT);
             default -> name; // Default: no transformation
