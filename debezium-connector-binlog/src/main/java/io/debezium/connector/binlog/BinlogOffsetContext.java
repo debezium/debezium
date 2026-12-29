@@ -239,6 +239,16 @@ public class BinlogOffsetContext<T extends BinlogSourceInfo> extends CommonOffse
     }
 
     /**
+     * Ends a transaction that is rolled back. A restart skips nothing then.
+     */
+    void rollbackTransaction() {
+        this.restartRowsToSkip = 0;
+        this.restartEventsToSkip = 0;
+        this.inTransaction = false;
+        transactionContext.endTransaction();
+    }
+
+    /**
      * Capture that we're starting a new event.
      */
     public void completeEvent() {

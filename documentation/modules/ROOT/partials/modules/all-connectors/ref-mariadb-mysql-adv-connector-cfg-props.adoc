@@ -22,7 +22,9 @@ Typical examples are using savepoints or mixing temporary and regular table chan
 +
 When a beginning of a transaction is detected then {prodname} tries to roll forward the binlog position and find either `COMMIT` or `ROLLBACK` so it can determine whether to stream the changes from the transaction.
 The size of the binlog buffer defines the maximum number of changes in the transaction that {prodname} can buffer while searching for transaction boundaries.
-If the size of the transaction is larger than the buffer then {prodname} must rewind and re-read the events that have not fit into the buffer while streaming.
+If the size of the transaction is larger than the buffer then {prodname} must rewind and re-read the whole transaction while streaming.
+A connector that reads by GTID and has no GTID yet cannot rewind.
+If its very first transaction is larger than the buffer then {prodname} streams it before its end, even if a `ROLLBACK` follows.
 +
 NOTE: This feature is incubating.
 Feedback is encouraged.

@@ -34,11 +34,10 @@ import io.debezium.pipeline.source.spi.ChangeEventSource.ChangeEventSourceContex
  * <p>
  * If there are more events that can fit to the buffer then:
  * <ul>
- *     <li>Binlog position is recorded for the first event not fitting into the buffer</li>
- *     <li>Binlog position is recorded for the commit event</li>
- *     <li>Buffer content is sent to the final handler</li>
- *     <li>Binlog position is rewound and all events between the above recorded positions are sent to the final handler</li>
+ *     <li>Buffer is emptied</li>
+ *     <li>At the commit event, binlog position is rewound to the start of the transaction and all its events are sent to the final handler</li>
  * </ul>
+ * A connector that reads by GTID and has no GTID yet cannot read its very first transaction again. If that one does not fit, it is sent before its end.
  *
  * @author Jiri Pechanec
  * @author Chris Cranford
@@ -54,12 +53,38 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
     private boolean txStarted = false;
 
     /**
-     * Contains the position of the first event that has not fit into the buffer.
+     * Contains the position of the first event of the transaction.
+     */
+    private BinlogPosition transactionPosition;
+
+    /**
+     * Contains the GTID set that the client had before the transaction, empty if it had no GTID yet, null if it reads by position.
+     */
+    private String gtidSetBeforeTransaction;
+
+    /**
+     * Contains the id of the connection on which the transaction started.
+     */
+    private long transactionConnectionId;
+
+    /**
+     * Contains the position to read the transaction again from, if it has not fit into the buffer.
      */
     private BinlogPosition largeTxNotBufferedPosition;
 
     /**
-     * Contains the position of the last event belonging to the transaction that has not fit into the buffer.
+     * Whether the transaction has not fit into the buffer and cannot be read again. Then its events are sent before its end.
+     */
+    private boolean txSentBeforeEnd = false;
+
+    /**
+     * Whether the transaction is read again into the buffer. That is so when the connection has broken inside it. The server sends it again then, and it can
+     * still be rolled back.
+     */
+    private boolean txBufferedAgain = false;
+
+    /**
+     * Contains the position that the connector went back from, as long as it reads the transaction again.
      */
     private BinlogPosition forwardTillPosition;
 
@@ -82,12 +107,20 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
             return;
         }
 
-        // we're reprocessing events of the current TX between the position where the
-        // buffer was full and the end of the TX; in this case there's nothing to do
-        // besides directly emitting the events
-        if (isReplayingEventsBeyondBufferCapacity()) {
-            streamingChangeEventSource.handleEvent(partition, offsetContext, changeEventSourceContext, event);
-            return;
+        // we're reprocessing the events of a TX that has not fit into the buffer; in this
+        // case there's nothing to do besides directly emitting the events. Only a ROLLBACK
+        // of another TX is not emitted, because the final handler would fail
+        if (isReplayingEventsBeyondBufferCapacity() && !isQuery(event, "ROLLBACK")) {
+            if (txBufferedAgain || isCommit(event)) {
+                // Nothing is replayed when the TX goes into the buffer again. Else the replay ends at the commit event and not at a position,
+                // because another server has other positions, and MariaDB can leave them out
+                forwardTillPosition = null;
+                clear();
+            }
+            if (!txBufferedAgain) {
+                streamingChangeEventSource.handleEvent(partition, offsetContext, changeEventSourceContext, event);
+                return;
+            }
         }
 
         if (event.getHeader().getEventType() == EventType.QUERY) {
@@ -101,7 +134,7 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
                 completeTransaction(partition, offsetContext, true, event);
             }
             else if (sql.equalsIgnoreCase("ROLLBACK")) {
-                rollbackTransaction();
+                rollbackTransaction(offsetContext);
             }
             else {
                 consumeEvent(partition, offsetContext, event);
@@ -132,18 +165,40 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
      * Whether we are replaying TX events from binlog that have not fit into the buffer before
      */
     private boolean isReplayingEventsBeyondBufferCapacity() {
-        if (forwardTillPosition != null) {
-            if (forwardTillPosition.equals(streamingChangeEventSource.getCurrentBinlogPosition())) {
-                forwardTillPosition = null;
-            }
-            return true;
-        }
-        return false;
+        return forwardTillPosition != null;
+    }
+
+    private boolean isCommit(Event event) {
+        return event.getHeader().getEventType() == EventType.XID || isQuery(event, "COMMIT");
+    }
+
+    private boolean isQuery(Event event, String sql) {
+        return event.getHeader().getEventType() == EventType.QUERY
+                && sql.equalsIgnoreCase(streamingChangeEventSource.<QueryEventData> unwrapData(event).getSql().trim());
     }
 
     /**
-     * Adds an event to the buffer if there is a space available. Records binlog position for the first
-     * event that does not fit for later replay.
+     * Adds an event to the buffer. If the transaction does not fit and cannot be read again, it is sent before its end, as without a buffer. That is only the
+     * very first one, because the client cannot go back to an empty GTID set.
+     */
+    private void addToBufferOrSend(P partition, O offsetContext, Event event) {
+        if (buffer.size() == capacity && "".equals(gtidSetBeforeTransaction)) {
+            LOGGER.info("Buffer full, and there is no GTID to go back to, so the transaction is sent before its end");
+            streamingChangeEventSource.getMetrics().onLargeTransaction();
+            buffer.forEach(buffered -> streamingChangeEventSource.handleEvent(partition, offsetContext, changeEventSourceContext, buffered));
+            buffer.clear();
+            txSentBeforeEnd = true;
+        }
+        if (txSentBeforeEnd) {
+            streamingChangeEventSource.handleEvent(partition, offsetContext, changeEventSourceContext, event);
+        }
+        else {
+            addToBuffer(event);
+        }
+    }
+
+    /**
+     * Adds an event to the buffer if there is a space available. Otherwise, the whole transaction is read again later.
      *
      * @param event the event
      */
@@ -163,13 +218,11 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
      * Switches the buffer to operating in full-mode.
      */
     private void switchToBufferFullMode() {
-        largeTxNotBufferedPosition = streamingChangeEventSource.getCurrentBinlogPosition();
-        LOGGER.info("Buffer full, will need to re-read part of the transaction from binlog from {}", largeTxNotBufferedPosition);
+        largeTxNotBufferedPosition = transactionPosition;
+        LOGGER.info("Buffer full, will need to re-read the transaction from binlog from {}", largeTxNotBufferedPosition);
         streamingChangeEventSource.getMetrics().onLargeTransaction();
-        // Position for TABLE_MAP is not stored by com.github.shyiko.mysql.binlog.BinaryLogClient.updateClientBinlogFilenameAndPosition(Event)
-        if (buffer.peek().getHeader().getEventType() == EventType.TABLE_MAP) {
-            buffer.remove();
-        }
+        // The transaction is read again from its start. From the middle of a statement, its rows would be lost, because their TABLE_MAP events come before them
+        buffer.clear();
     }
 
     /**
@@ -188,15 +241,21 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
      */
     private void consumeEvent(P partition, O offsetContext, Event event) {
         if (txStarted) {
-            addToBuffer(event);
+            addToBufferOrSend(partition, offsetContext, event);
         }
         else {
+            if (event.getHeader().getEventType() == EventType.XA_PREPARE) {
+                // The end of a prepared XA transaction. On MariaDB, its BEGIN still waits in the buffer when the other events have gone past it. A full buffer
+                // would drop this BEGIN, and with it the GTID
+                buffer.forEach(waiting -> streamingChangeEventSource.handleEvent(partition, offsetContext, changeEventSourceContext, waiting));
+                buffer.clear();
+            }
             streamingChangeEventSource.handleEvent(partition, offsetContext, changeEventSourceContext, event);
         }
     }
 
     /**
-     * Starts the transaction
+     * Starts the transaction. Records where it starts for later replay.
      *
      * @param partition the partition where the transaction was committed
      * @param offsetContext the offset context
@@ -208,6 +267,9 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
             completeTransaction(partition, offsetContext, false, null);
         }
         else {
+            transactionPosition = streamingChangeEventSource.getCurrentBinlogPosition();
+            gtidSetBeforeTransaction = streamingChangeEventSource.getClientGtidSet();
+            transactionConnectionId = streamingChangeEventSource.getConnectionId();
             txStarted = true;
         }
         addToBuffer(event);
@@ -215,7 +277,7 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
 
     /**
      * Sends all events from the buffer int a final handler. For large transactions it executes rewind
-     * of binlog reader back to the first event that was not stored in the buffer.
+     * of binlog reader back to the start of the transaction.
      *
      * @param partition the partition where the transaction was committed
      * @param offsetContext the offset context
@@ -225,11 +287,20 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
     private void completeTransaction(P partition, O offsetContext, boolean wellFormed, Event event) {
         LOGGER.debug("Committing transaction");
         if (event != null) {
-            addToBuffer(event);
+            addToBufferOrSend(partition, offsetContext, event);
         }
         if (!txStarted) {
             LOGGER.warn("Commit requested but TX was not started before");
             wellFormed = false;
+        }
+        // The next transaction can begin before the end of this one. On a new connection, the old one has broken, and this transaction comes again. On the
+        // same connection, it has no commit event, like a prepared XA transaction on MariaDB. Then it is sent, up to the next commit
+        txBufferedAgain = event == null && streamingChangeEventSource.getConnectionId() != transactionConnectionId;
+        if (isInBufferFullMode() && gtidSetBeforeTransaction != null) {
+            // The client has added the GTID of the transaction, so the server would not send it again
+            streamingChangeEventSource.rewindGtidSet(offsetContext, gtidSetBeforeTransaction);
+            // By default the client sends no position with a GTID set. If it does (debezium/dbz#2914), it must not be behind the GTID event of the transaction
+            largeTxNotBufferedPosition = new BinlogPosition("", 4);
         }
         LOGGER.debug("Executing events from buffer");
         for (Event e : buffer) {
@@ -249,14 +320,17 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
 
     /**
      * Rollback the transaction
+     *
+     * @param offsetContext the offset context
      */
-    private void rollbackTransaction() {
+    private void rollbackTransaction(O offsetContext) {
         LOGGER.debug("Rolling back transaction");
         boolean wellFormed = true;
-        if (!txStarted) {
+        if (!txStarted && !isReplayingEventsBeyondBufferCapacity()) {
             LOGGER.warn("Rollback requested but TX was not started before");
             wellFormed = false;
         }
+        streamingChangeEventSource.handleTransactionRollback(offsetContext);
         streamingChangeEventSource.getMetrics().onRolledBackTransaction();
         if (!wellFormed) {
             streamingChangeEventSource.getMetrics().onNotWellFormedTransaction();
@@ -270,6 +344,7 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
     private void clear() {
         buffer.clear();
         largeTxNotBufferedPosition = null;
+        txSentBeforeEnd = false;
         txStarted = false;
     }
 }

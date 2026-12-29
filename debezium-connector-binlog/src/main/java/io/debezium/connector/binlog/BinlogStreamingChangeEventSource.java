@@ -1482,6 +1482,46 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
     }
 
     /**
+     * @return the GTID set of the client, empty if it has no GTID yet, null if it reads by position
+     */
+    String getClientGtidSet() {
+        return client.getGtidSet();
+    }
+
+    /**
+     * @return the id that the server has given to the current connection
+     */
+    long getConnectionId() {
+        return client.getConnectionId();
+    }
+
+    /**
+     * Goes back to this GTID set. When the client connects again, the server sends all transactions that are not in it.
+     */
+    void rewindGtidSet(O offsetContext, String gtidSet) {
+        client.setGtidSet(gtidSet);
+        offsetContext.setCompletedGtidSet(gtidSet);
+        initializeGtidSet(gtidSet);
+    }
+
+    /**
+     * Ends a transaction that is rolled back. If rows of it have been sent, a stored offset can point into it. After a restart from there, nothing of the
+     * next transaction must be skipped.
+     */
+    void handleTransactionRollback(O offsetContext) {
+        offsetContext.rollbackTransaction();
+        if (client.getGtidSet() != null) {
+            // On MariaDB the GTID event starts the transaction, so the buffer has dropped it too. The next offsets need its GTID. Without it, the server sends
+            // this transaction again when the connector restarts inside the next one
+            offsetContext.setCompletedGtidSet(client.getGtidSet());
+            initializeGtidSet(client.getGtidSet());
+        }
+        initialEventsToSkip = 0;
+        startingRowNumber = 0;
+        skipEvent = false;
+    }
+
+    /**
      * Wraps the specified exception in a {@link DebeziumException}, ensuring that all useful state is captured inside
      * the new exception's message.
      *
