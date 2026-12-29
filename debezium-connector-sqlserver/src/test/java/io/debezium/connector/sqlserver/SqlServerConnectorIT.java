@@ -2946,6 +2946,9 @@ public class SqlServerConnectorIT extends AbstractAsyncEngineConnectorTest {
         connection.execute(
                 "CREATE TABLE account (id int, name varchar(30), amount integer primary key(id))");
         TestHelper.enableTableCdc(connection, "account");
+        // Make sure the capture instance is published before the snapshot records its position,
+        // otherwise streaming detects it as a new capture instance and migrates the schema late
+        TestHelper.waitForMaxLsnPastChangeTablesStartLsn(connection);
 
         final Configuration config = TestHelper.defaultConfig()
                 .with(SqlServerConnectorConfig.SNAPSHOT_MODE, SnapshotMode.INITIAL)
