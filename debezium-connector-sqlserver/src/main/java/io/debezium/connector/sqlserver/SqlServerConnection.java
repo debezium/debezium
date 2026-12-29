@@ -32,7 +32,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -107,6 +107,7 @@ public class SqlServerConnection extends JdbcConnection {
     private static final String GET_ALL_CHANGES_FOR_TABLE_FROM_DIRECT = "FROM #db.cdc.#table AS cdc_data WITH (NOLOCK) LEFT JOIN #db.cdc.lsn_time_mapping ltm WITH (NOLOCK) ON ltm.start_lsn = cdc_data.[__$start_lsn]";
     private static final String GET_ALL_CHANGES_FOR_TABLE_FROM_FUNCTION_ORDER_BY = "ORDER BY cdc_data.[__$start_lsn] ASC, ct.[__$command_id] ASC, cdc_data.[__$seqval] ASC, cdc_data.[__$operation] ASC";
     private static final String GET_ALL_CHANGES_FOR_TABLE_FROM_DIRECT_ORDER_BY = "ORDER BY cdc_data.[__$start_lsn] ASC, cdc_data.[__$command_id] ASC, cdc_data.[__$seqval] ASC, cdc_data.[__$operation] ASC";
+    private static final String GET_CDC_CAPTURE_POLLING_INTERVAL = "SELECT pollinginterval FROM msdb.dbo.cdc_jobs WHERE database_id = DB_ID() AND job_type = N'capture'";
     private static final String GET_CDC_JOB_INFO = "{call sys.sp_cdc_help_jobs}";
     private static final String CDC_JOB_INFO_JOB_TYPE_COLUMN_NAME = "job_type";
     private static final String CDC_JOB_INFO_JOB_TYPE_CAPTURE_VALUE = "capture";
@@ -165,6 +166,7 @@ public class SqlServerConnection extends JdbcConnection {
     private final SqlServerDefaultValueConverter defaultValueConverter;
 
     private boolean optionRecompile;
+    private boolean logScanSessionsFailureReported;
 
     private static final Field AGENT_STATUS_QUERY = Field.create("sqlserver.agent.status.query")
             .withDescription("Query to get the running status of the SQL Server Agent")
@@ -1030,36 +1032,58 @@ public class SqlServerConnection extends JdbcConnection {
     }
 
     public Duration getCdcCapturePollingInterval() {
-        AtomicLong cdcCapturePollingInterval = new AtomicLong(DEFAULT_CDC_POLLING_INTERVAL_SECONDS);
+        Long interval;
         try {
-            call(GET_CDC_JOB_INFO, null, rs -> {
-                while (rs.next()) {
-                    if (rs.getString(CDC_JOB_INFO_JOB_TYPE_COLUMN_NAME).equals(CDC_JOB_INFO_JOB_TYPE_CAPTURE_VALUE)) {
-                        cdcCapturePollingInterval.set(rs.getLong(CDC_JOB_INFO_POLLING_INTERVAL_COLUMN_NAME));
-                    }
-                }
-            });
+            interval = queryAndMap(GET_CDC_CAPTURE_POLLING_INTERVAL, rs -> rs.next() ? rs.getLong(1) : null);
         }
-        catch (SQLException e) {
-            LOGGER.warn("Exception caught while calling sys.sp_cdc_help_jobs", e);
+        catch (SQLException cdcJobsException) {
+            LOGGER.debug("Unable to read the CDC capture polling interval from msdb.dbo.cdc_jobs", cdcJobsException);
+            try {
+                interval = getCdcCapturePollingIntervalFromHelpJobs();
+            }
+            catch (SQLException helpJobsException) {
+                LOGGER.debug("Unable to read the CDC capture polling interval using sys.sp_cdc_help_jobs", helpJobsException);
+                LOGGER.warn("Unable to read the CDC capture polling interval, using the default of {} seconds. "
+                        + "Grant SELECT on msdb.dbo.cdc_jobs to the connector user to use the configured interval. Cause: {}",
+                        DEFAULT_CDC_POLLING_INTERVAL_SECONDS, cdcJobsException.getMessage());
+                return Duration.ofSeconds(DEFAULT_CDC_POLLING_INTERVAL_SECONDS);
+            }
         }
-        long interval = cdcCapturePollingInterval.get();
-        if (interval <= 0) {
+        if (interval == null || interval <= 0) {
             LOGGER.info("CDC capture polling interval is {} (e.g. Azure SQL Database); using default of {} seconds",
                     interval, DEFAULT_CDC_POLLING_INTERVAL_SECONDS);
-            interval = DEFAULT_CDC_POLLING_INTERVAL_SECONDS;
+            return Duration.ofSeconds(DEFAULT_CDC_POLLING_INTERVAL_SECONDS);
         }
         return Duration.ofSeconds(interval);
+    }
+
+    private Long getCdcCapturePollingIntervalFromHelpJobs() throws SQLException {
+        final AtomicReference<Long> interval = new AtomicReference<>();
+        call(GET_CDC_JOB_INFO, null, rs -> {
+            while (rs.next()) {
+                if (CDC_JOB_INFO_JOB_TYPE_CAPTURE_VALUE.equals(rs.getString(CDC_JOB_INFO_JOB_TYPE_COLUMN_NAME))) {
+                    interval.set(rs.getLong(CDC_JOB_INFO_POLLING_INTERVAL_COLUMN_NAME));
+                }
+            }
+        });
+        return interval.get();
     }
 
     public boolean didTransactionEnd() {
         try {
             Optional<String> startLsn = queryAndMap(GET_START_LSN_FOR_LAST_BATCH_SCANNED,
                     rs -> rs.next() ? Optional.of(rs.getString(1)) : Optional.empty());
+            logScanSessionsFailureReported = false;
             return startLsn.isPresent() && startLsn.get().equals(START_LSN_INDICATING_EMPTY_BATCH);
         }
         catch (SQLException e) {
-            LOGGER.warn("Exception caught while querying sys.dm_cdc_log_scan_sessions", e);
+            if (!logScanSessionsFailureReported) {
+                logScanSessionsFailureReported = true;
+                LOGGER.warn("Unable to query sys.dm_cdc_log_scan_sessions, the transaction END event is emitted when the next transaction arrives. "
+                        + "Grant VIEW DATABASE PERFORMANCE STATE to the connector user to emit it as soon as the transaction ends. Cause: {}",
+                        e.getMessage());
+            }
+            LOGGER.debug("Exception caught while querying sys.dm_cdc_log_scan_sessions", e);
             return false;
         }
     }
