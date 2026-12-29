@@ -16,6 +16,7 @@ import org.apache.kafka.connect.data.Struct;
 import org.junit.jupiter.api.Test;
 
 import io.debezium.data.Envelope;
+import io.debezium.doc.FixFor;
 
 public class ConnectRecordUtilTest {
 
@@ -139,5 +140,59 @@ public class ConnectRecordUtilTest {
         Struct newValue = ConnectRecordUtil.makeUpdatedValue(PAYLOAD, newFields, newSchema);
 
         assertThat(newValue.getStruct("after").getStruct("nested2").getString("product")).isEqualTo("another product");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3406")
+    public void testAddNestedFieldDoesNotMatchPrimitiveFieldBySuffix() {
+        List<ConnectRecordUtil.NewEntry> newFields = List.of(new ConnectRecordUtil.NewEntry("after.order_id.trace", Schema.STRING_SCHEMA, "trace-123"));
+        Schema newSchema = ConnectRecordUtil.makeNewSchema(PAYLOAD.schema(), newFields);
+        Struct newValue = ConnectRecordUtil.makeUpdatedValue(PAYLOAD, newFields, newSchema);
+
+        assertThat(newValue.getStruct("after").getInt64("id")).isEqualTo(101L);
+        assertThat(newValue.getStruct("after").getStruct("order_id").getString("trace")).isEqualTo("trace-123");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3406")
+    public void testAddNewNestedParentUnderExistingStruct() {
+        List<ConnectRecordUtil.NewEntry> newFields = List.of(
+                new ConnectRecordUtil.NewEntry("after.meta.traceId", Schema.STRING_SCHEMA, "abc"),
+                new ConnectRecordUtil.NewEntry("after.meta.spanId", Schema.INT32_SCHEMA, 42));
+        Schema newSchema = ConnectRecordUtil.makeNewSchema(PAYLOAD.schema(), newFields);
+        Struct newValue = ConnectRecordUtil.makeUpdatedValue(PAYLOAD, newFields, newSchema);
+
+        Struct meta = newValue.getStruct("after").getStruct("meta");
+        assertThat(meta).isNotNull();
+        assertThat(meta.getString("traceId")).isEqualTo("abc");
+        assertThat(meta.getInt32("spanId")).isEqualTo(42);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3406")
+    public void testAddNestedFieldsToSiblingStructsWithSameChildName() {
+        Schema childSchema = SchemaBuilder.struct().field("existing", Schema.STRING_SCHEMA).build();
+        Schema rootSchema = SchemaBuilder.struct()
+                .field("left", SchemaBuilder.struct().field("meta", childSchema).build())
+                .field("right", SchemaBuilder.struct().field("meta", childSchema).build())
+                .build();
+        Struct rootValue = new Struct(rootSchema)
+                .put("left", new Struct(rootSchema.field("left").schema()).put("meta", new Struct(childSchema).put("existing", "L")))
+                .put("right", new Struct(rootSchema.field("right").schema()).put("meta", new Struct(childSchema).put("existing", "R")));
+
+        List<ConnectRecordUtil.NewEntry> newFields = List.of(
+                new ConnectRecordUtil.NewEntry("left.meta.leftOnly", Schema.STRING_SCHEMA, "l-val"),
+                new ConnectRecordUtil.NewEntry("right.meta.rightOnly", Schema.STRING_SCHEMA, "r-val"));
+        Schema newSchema = ConnectRecordUtil.makeNewSchema(rootSchema, newFields);
+        Struct newValue = ConnectRecordUtil.makeUpdatedValue(rootValue, newFields, newSchema);
+
+        Struct leftMeta = newValue.getStruct("left").getStruct("meta");
+        Struct rightMeta = newValue.getStruct("right").getStruct("meta");
+        assertThat(leftMeta.schema().field("leftOnly")).isNotNull();
+        assertThat(leftMeta.schema().field("rightOnly")).isNull();
+        assertThat(leftMeta.getString("leftOnly")).isEqualTo("l-val");
+        assertThat(rightMeta.schema().field("rightOnly")).isNotNull();
+        assertThat(rightMeta.schema().field("leftOnly")).isNull();
+        assertThat(rightMeta.getString("rightOnly")).isEqualTo("r-val");
     }
 }
