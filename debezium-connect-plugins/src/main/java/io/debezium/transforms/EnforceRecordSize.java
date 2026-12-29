@@ -223,7 +223,8 @@ public class EnforceRecordSize<R extends ConnectRecord<R>> implements Transforma
         }
 
         Struct value = (Struct) record.value();
-        long excess = currentSize - maxBytes;
+        // Fields are truncated by their raw size, so the excess has to be in raw bytes too
+        long excess = rawEstimate - (long) Math.floor(maxBytes / compressionRatio);
 
         List<TruncatableField> beforeFields = getTruncatableFields(value, "before");
         List<TruncatableField> afterFields = getTruncatableFields(value, "after");
