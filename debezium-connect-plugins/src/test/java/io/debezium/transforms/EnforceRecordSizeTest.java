@@ -270,6 +270,40 @@ public class EnforceRecordSizeTest {
     }
 
     @Test
+    public void shouldTruncateToMaxBytesWithCompressionRatioBelowOne() {
+        int maxBytes = 5000;
+        Map<String, String> config = new HashMap<>();
+        config.put(EnforceRecordSize.MAX_BYTES_CONF, String.valueOf(maxBytes));
+        config.put(EnforceRecordSize.COMPRESSION_RATIO_CONF, "0.5");
+        config.put(EnforceRecordSize.MIN_FIELD_SIZE_CONF, "0");
+        transform.configure(config);
+
+        SourceRecord record = createRecordWithStringValue("a".repeat(30000));
+        SourceRecord result = transform.apply(record);
+
+        long resultSize = ApproximateStructSizeCalculator.getApproximateRecordSize(result);
+        assertThat((long) Math.ceil(resultSize * 0.5)).isLessThanOrEqualTo(maxBytes);
+        assertThat(getAfterStruct(result).getString("text_col").length()).isGreaterThan(9000);
+    }
+
+    @Test
+    public void shouldNotOverTruncateWithCompressionRatioAboveOne() {
+        int maxBytes = 20000;
+        Map<String, String> config = new HashMap<>();
+        config.put(EnforceRecordSize.MAX_BYTES_CONF, String.valueOf(maxBytes));
+        config.put(EnforceRecordSize.COMPRESSION_RATIO_CONF, "1.5");
+        config.put(EnforceRecordSize.MIN_FIELD_SIZE_CONF, "0");
+        transform.configure(config);
+
+        SourceRecord record = createRecordWithStringValue("a".repeat(30000));
+        SourceRecord result = transform.apply(record);
+
+        long resultSize = ApproximateStructSizeCalculator.getApproximateRecordSize(result);
+        assertThat((long) Math.ceil(resultSize * 1.5)).isLessThanOrEqualTo(maxBytes);
+        assertThat(getAfterStruct(result).getString("text_col").length()).isGreaterThan(12000);
+    }
+
+    @Test
     public void shouldRejectInvalidCompressionRatio() {
         Map<String, String> config = new HashMap<>();
         config.put(EnforceRecordSize.MAX_BYTES_CONF, "200");
