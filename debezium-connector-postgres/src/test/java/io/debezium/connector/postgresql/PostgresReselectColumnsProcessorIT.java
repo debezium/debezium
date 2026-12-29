@@ -467,4 +467,66 @@ public class PostgresReselectColumnsProcessorIT extends AbstractReselectProcesso
 
         assertColumnReselectedForUnavailableValue(logInterceptor, "s1.dbz9086_toast", "data");
     }
+
+    @Test
+    @FixFor("debezium/dbz#3325")
+    public void testToastColumnReselectedWhenPrimaryKeyHasMicroTimestampColumn() throws Exception {
+        assertToastColumnReselectedWithTemporalKeyColumn("timestamp", "'2026-01-02 03:04:05.123456'");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3325")
+    public void testToastColumnReselectedWhenPrimaryKeyHasMilliTimestampColumn() throws Exception {
+        assertToastColumnReselectedWithTemporalKeyColumn("timestamp(3)", "'2026-01-02 03:04:05.123'");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3325")
+    public void testToastColumnReselectedWhenPrimaryKeyHasDateColumn() throws Exception {
+        assertToastColumnReselectedWithTemporalKeyColumn("date", "'2026-01-02'");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3325")
+    public void testToastColumnReselectedWhenPrimaryKeyHasZonedTimestampColumn() throws Exception {
+        assertToastColumnReselectedWithTemporalKeyColumn("timestamptz", "'2026-01-02 03:04:05.123456+00'");
+    }
+
+    private void assertToastColumnReselectedWithTemporalKeyColumn(String keyColumnType, String keyColumnValue) throws Exception {
+        TestHelper.execute("CREATE TABLE s1.dbz_temporal_key_toast (id int, created_at " + keyColumnType
+                + ", data text, data2 int, PRIMARY KEY (id, created_at));");
+
+        final LogInterceptor logInterceptor = getReselectLogInterceptor();
+
+        Configuration config = getConfigurationBuilder()
+                .with(PostgresConnectorConfig.TABLE_INCLUDE_LIST, "s1\\.dbz_temporal_key_toast")
+                .build();
+
+        start(PostgresConnector.class, config);
+        waitForStreamingStarted();
+
+        final String text = RandomStringUtils.randomAlphabetic(10000);
+
+        TestHelper.execute("INSERT INTO s1.dbz_temporal_key_toast (id,created_at,data,data2) values (1," + keyColumnValue + ",'" + text + "',1);",
+                "UPDATE s1.dbz_temporal_key_toast SET data2 = 2 where id = 1;");
+
+        final SourceRecords sourceRecords = consumeRecordsByTopic(2);
+        final List<SourceRecord> tableRecords = sourceRecords.recordsForTopic("test_server.s1.dbz_temporal_key_toast");
+
+        // Check insert
+        SourceRecord record = tableRecords.get(0);
+        Struct after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(after.get("id")).isEqualTo(1);
+        assertThat(after.get("data")).isEqualTo(text);
+        assertThat(after.get("data2")).isEqualTo(1);
+
+        // Check update: the unchanged TOAST column must be re-selected, not left as the unavailable value placeholder
+        record = tableRecords.get(1);
+        after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(after.get("id")).isEqualTo(1);
+        assertThat(after.get("data")).isEqualTo(text);
+        assertThat(after.get("data2")).isEqualTo(2);
+
+        assertColumnReselectedForUnavailableValue(logInterceptor, "s1.dbz_temporal_key_toast", "data");
+    }
 }
