@@ -100,19 +100,20 @@ public class ConnectRecordUtil {
 
     public static Struct makeUpdatedValue(Struct originalValue, List<NewEntry> newEntries, Schema updatedSchema) {
         List<String> nestedFields = newEntries.stream().filter(e -> e.name().contains(NESTING_SEPARATOR)).map(e -> e.name()).collect(Collectors.toList());
-        return buildUpdatedValue(ROOT_FIELD_NAME, originalValue, newEntries, updatedSchema, nestedFields, 0);
+        return buildUpdatedValue("", originalValue, newEntries, updatedSchema, nestedFields, 0);
     }
 
-    private static Struct buildUpdatedValue(String fieldName, Struct originalValue, List<NewEntry> newEntries, Schema updatedSchema, List<String> nestedFields,
+    private static Struct buildUpdatedValue(String currentPath, Struct originalValue, List<NewEntry> newEntries, Schema updatedSchema, List<String> nestedFields,
                                             int level) {
         Struct updatedValue = new Struct(updatedSchema);
         for (org.apache.kafka.connect.data.Field field : originalValue.schema().fields()) {
             final Object fieldValue = originalValue.getWithoutDefault(field.name());
             if (fieldValue != null) {
-                if (isContainedIn(field.name(), nestedFields)) {
+                final String fieldPath = joinPath(currentPath, field.name());
+                if (hasNestedChild(fieldPath, nestedFields)) {
                     Struct nestedField = requireStruct(fieldValue, "Nested field");
                     updatedValue.put(field.name(),
-                            buildUpdatedValue(field.name(), nestedField, newEntries, updatedSchema.field(field.name()).schema(), nestedFields, level + 1));
+                            buildUpdatedValue(fieldPath, nestedField, newEntries, updatedSchema.field(field.name()).schema(), nestedFields, level + 1));
                 }
                 else {
                     updatedValue.put(field.name(), fieldValue);
@@ -121,17 +122,17 @@ public class ConnectRecordUtil {
         }
 
         for (NewEntry entry : newEntries) {
-            Optional<String> fieldNameToAdd = getFieldName(entry.name(), fieldName, level);
+            Optional<String> fieldNameToAdd = getFieldName(entry.name(), currentPath, level);
             fieldNameToAdd.ifPresent(s -> updatedValue.put(s, entry.value()));
         }
 
-        List<String> newParentFields = getNewParentFieldsAtLevel(fieldName, originalValue.schema(), nestedFields, level);
+        List<String> newParentFields = getNewParentFieldsAtLevel(currentPath, originalValue.schema(), nestedFields, level);
         for (String parentFieldName : newParentFields) {
             if (updatedSchema.field(parentFieldName) != null) {
                 Schema parentSchema = updatedSchema.field(parentFieldName).schema();
                 Struct newParentStruct = new Struct(parentSchema);
                 for (NewEntry entry : newEntries) {
-                    Optional<String> nestedFieldName = getNestedFieldNameForParent(entry.name(), parentFieldName, fieldName, level);
+                    Optional<String> nestedFieldName = getNestedFieldNameForParent(entry.name(), parentFieldName, currentPath, level);
                     if (nestedFieldName.isPresent()) {
                         newParentStruct.put(nestedFieldName.get(), entry.value());
                     }
@@ -147,7 +148,7 @@ public class ConnectRecordUtil {
     public static Schema makeNewSchema(Schema oldSchema, List<NewEntry> newEntries) {
         List<String> nestedFields = newEntries.stream().filter(e -> e.name().contains(NESTING_SEPARATOR)).map(e -> e.name()).collect(Collectors.toList());
         validateNestedFieldsExist(oldSchema, nestedFields);
-        return buildNewSchema(ROOT_FIELD_NAME, oldSchema, newEntries, nestedFields, 0);
+        return buildNewSchema("", oldSchema, newEntries, nestedFields, 0);
     }
 
     private static void validateNestedFieldsExist(Schema schema, List<String> nestedFields) {
@@ -175,7 +176,7 @@ public class ConnectRecordUtil {
         }
     }
 
-    private static Schema buildNewSchema(String fieldName, Schema oldSchema, List<NewEntry> newEntries, List<String> nestedFields, int level) {
+    private static Schema buildNewSchema(String currentPath, Schema oldSchema, List<NewEntry> newEntries, List<String> nestedFields, int level) {
         if (oldSchema.type().isPrimitive()) {
             return oldSchema;
         }
@@ -183,8 +184,9 @@ public class ConnectRecordUtil {
         // Get fields from original schema
         SchemaBuilder newSchemabuilder = SchemaUtil.copySchemaBasics(oldSchema, SchemaBuilder.struct());
         for (org.apache.kafka.connect.data.Field field : oldSchema.fields()) {
-            if (isContainedIn(field.name(), nestedFields)) {
-                newSchemabuilder.field(field.name(), buildNewSchema(field.name(), field.schema(), newEntries, nestedFields, level + 1));
+            final String fieldPath = joinPath(currentPath, field.name());
+            if (hasNestedChild(fieldPath, nestedFields)) {
+                newSchemabuilder.field(field.name(), buildNewSchema(fieldPath, field.schema(), newEntries, nestedFields, level + 1));
             }
             else {
                 newSchemabuilder.field(field.name(), field.schema());
@@ -194,7 +196,7 @@ public class ConnectRecordUtil {
         LOGGER.debug("Fields copied from the old schema {}", newSchemabuilder.fields());
 
         for (NewEntry entry : newEntries) {
-            Optional<String> currentFieldName = getFieldName(entry.name(), fieldName, level);
+            Optional<String> currentFieldName = getFieldName(entry.name(), currentPath, level);
             if (currentFieldName.isPresent()) {
                 final String fieldToAdd = currentFieldName.get();
                 if (newSchemabuilder.field(fieldToAdd) == null) {
@@ -203,12 +205,12 @@ public class ConnectRecordUtil {
             }
         }
 
-        List<String> newParentFields = getNewParentFieldsAtLevel(fieldName, oldSchema, nestedFields, level);
+        List<String> newParentFields = getNewParentFieldsAtLevel(currentPath, oldSchema, nestedFields, level);
         for (String parentFieldName : newParentFields) {
             SchemaBuilder parentSchemaBuilder = SchemaBuilder.struct().optional();
 
             for (NewEntry entry : newEntries) {
-                Optional<String> nestedFieldName = getNestedFieldNameForParent(entry.name(), parentFieldName, fieldName, level);
+                Optional<String> nestedFieldName = getNestedFieldNameForParent(entry.name(), parentFieldName, currentPath, level);
                 if (nestedFieldName.isPresent()) {
                     parentSchemaBuilder = parentSchemaBuilder.field(nestedFieldName.get(), entry.schema());
                 }
@@ -221,56 +223,42 @@ public class ConnectRecordUtil {
         return newSchemabuilder.build();
     }
 
-    private static Optional<String> getFieldName(String destinationFieldName, String fieldName, int level) {
-        String[] nestedNames = destinationFieldName.split(NESTING_SEPARATOR_REGEX);
-        if (isRootField(fieldName, nestedNames)) {
-            return Optional.of(nestedNames[0]);
-        }
+    private static String joinPath(String prefix, String segment) {
+        return prefix.isEmpty() ? segment : prefix + NESTING_SEPARATOR + segment;
+    }
 
-        if (isChildrenOf(fieldName, level, nestedNames)) {
+    private static boolean hasPrefix(String destinationFieldName, String currentPath, int level) {
+        return level == 0 ? currentPath.isEmpty() : destinationFieldName.startsWith(currentPath + NESTING_SEPARATOR);
+    }
+
+    private static Optional<String> getFieldName(String destinationFieldName, String currentPath, int level) {
+        String[] nestedNames = destinationFieldName.split(NESTING_SEPARATOR_REGEX);
+        if (nestedNames.length == level + 1 && hasPrefix(destinationFieldName, currentPath, level)) {
             return Optional.of(nestedNames[level]);
         }
 
         return Optional.empty();
     }
 
-    private static boolean isContainedIn(String fieldName, List<String> nestedFields) {
-        final String fieldNameWithSeparator = fieldName + NESTING_SEPARATOR;
-        return nestedFields.stream().anyMatch(s -> s.contains(fieldNameWithSeparator));
+    private static boolean hasNestedChild(String fieldPath, List<String> nestedFields) {
+        final String prefix = fieldPath + NESTING_SEPARATOR;
+        return nestedFields.stream().anyMatch(s -> s.startsWith(prefix));
     }
 
-    private static boolean isChildrenOf(String fieldName, int level, String[] nestedNames) {
-        if (nestedNames.length != (level + 1)) {
-            return false;
-        }
-        int parentLevel = level == 0 ? 0 : level - 1;
-        return nestedNames[parentLevel].equals(fieldName);
-    }
-
-    private static boolean isRootField(String fieldName, String[] nestedNames) {
-        return nestedNames.length == 1 && fieldName.equals(ROOT_FIELD_NAME);
-    }
-
-    private static List<String> getNewParentFieldsAtLevel(String currentFieldName, Schema oldSchema, List<String> nestedFields, int level) {
+    private static List<String> getNewParentFieldsAtLevel(String currentPath, Schema oldSchema, List<String> nestedFields, int level) {
         List<String> newParents = new java.util.ArrayList<>();
         List<org.apache.kafka.connect.data.Field> existingFields = oldSchema.fields();
 
         for (String nestedField : nestedFields) {
-            String[] parts = nestedField.split("\\.");
+            String[] parts = nestedField.split(NESTING_SEPARATOR_REGEX);
 
-            if (shouldProcessAtLevel(currentFieldName, parts, level)) {
-                int currentLevelIndex = level;
-                if (currentLevelIndex < parts.length) {
-                    String field = parts[currentLevelIndex];
+            if (hasPrefix(nestedField, currentPath, level) && level < parts.length - 1) {
+                String field = parts[level];
+                boolean exists = existingFields.stream()
+                        .anyMatch(f -> f.name().equals(field));
 
-                    if (currentLevelIndex < parts.length - 1) {
-                        boolean exists = existingFields.stream()
-                                .anyMatch(f -> f.name().equals(field));
-
-                        if (!exists && !newParents.contains(field)) {
-                            newParents.add(field);
-                        }
-                    }
+                if (!exists && !newParents.contains(field)) {
+                    newParents.add(field);
                 }
             }
         }
@@ -278,32 +266,13 @@ public class ConnectRecordUtil {
         return newParents;
     }
 
-    private static boolean shouldProcessAtLevel(String fieldName, String[] parts, int level) {
-        if (level == 0 && fieldName.equals(ROOT_FIELD_NAME)) {
-            return true;
-        }
-
-        if (level > 0 && level < parts.length) {
-            return parts[level - 1].equals(fieldName);
-        }
-
-        return false;
-    }
-
     private static Optional<String> getNestedFieldNameForParent(String destinationFieldName, String parentFieldName,
-                                                                String currentFieldName, int level) {
-        String[] parts = destinationFieldName.split("\\.");
+                                                                String currentPath, int level) {
+        String[] parts = destinationFieldName.split(NESTING_SEPARATOR_REGEX);
+        String expectedPrefix = joinPath(currentPath, parentFieldName) + NESTING_SEPARATOR;
 
-        if (level == 0 && currentFieldName.equals(ROOT_FIELD_NAME)) {
-            if (parts.length > 1 && parentFieldName.equals(parts[0])) {
-                return Optional.of(parts[1]);
-            }
-        }
-        else if (level > 0) {
-            String pathSoFar = String.join(NESTING_SEPARATOR, java.util.Arrays.copyOf(parts, Math.min(level + 1, parts.length)));
-            if (pathSoFar.equals(parentFieldName) && level + 1 < parts.length) {
-                return Optional.of(parts[level + 1]);
-            }
+        if (level + 1 < parts.length && destinationFieldName.startsWith(expectedPrefix)) {
+            return Optional.of(parts[level + 1]);
         }
 
         return Optional.empty();
