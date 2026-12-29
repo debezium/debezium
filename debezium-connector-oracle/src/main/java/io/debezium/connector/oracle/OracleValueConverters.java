@@ -379,7 +379,10 @@ public class OracleValueConverters extends JdbcValueConverters {
         }
         if (data instanceof String) {
             String s = (String) data;
-            if (EMPTY_CLOB_FUNCTION.equals(s) || EMPTY_EXTENDED_STRING.equals(s)) {
+            if (EMPTY_CLOB_FUNCTION.equals(s) && (column.jdbcType() == Types.CLOB || column.jdbcType() == Types.NCLOB)) {
+                return "";
+            }
+            else if (EMPTY_CLOB_FUNCTION.equals(s) || EMPTY_EXTENDED_STRING.equals(s)) {
                 return column.isOptional() ? null : "";
             }
             else if (UnistrHelper.isUnistrFunction(s)) {
@@ -403,9 +406,6 @@ public class OracleValueConverters extends JdbcValueConverters {
             if (data instanceof String) {
                 String str = (String) data;
                 if (EMPTY_BLOB_FUNCTION.equals(str)) {
-                    if (column.isOptional()) {
-                        return null;
-                    }
                     data = "";
                 }
                 else if (isHexToRawFunctionCall(str)) {

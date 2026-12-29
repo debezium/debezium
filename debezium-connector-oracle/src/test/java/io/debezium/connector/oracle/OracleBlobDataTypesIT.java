@@ -17,6 +17,7 @@ import java.sql.Blob;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -38,6 +39,7 @@ import io.debezium.data.VerifyRecord;
 import io.debezium.doc.FixFor;
 import io.debezium.embedded.async.AbstractAsyncEngineConnectorTest;
 import io.debezium.junit.logging.LogInterceptor;
+import io.debezium.util.HexConverter;
 import io.debezium.util.IoUtil;
 import io.debezium.util.Testing;
 
@@ -1673,6 +1675,75 @@ public class OracleBlobDataTypesIT extends AbstractAsyncEngineConnectorTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = { "bytes", "base64", "base64-url-safe", "hex" })
+    @FixFor("debezium/dbz#3336")
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.ANY_LOGMINER, reason = "EMPTY_BLOB() and EMPTY_CLOB() are specific to LogMiner")
+    public void shouldStreamEmptyBlobInNullableColumnLikeSnapshot(String binaryHandlingMode) throws Exception {
+        TestHelper.dropTable(connection, "dbz_empty_blob");
+        try {
+            connection.execute("CREATE TABLE dbz_empty_blob (id numeric(9,0), data blob, name varchar2(10), primary key(id))");
+            TestHelper.streamTable(connection, "dbz_empty_blob");
+
+            // Rows read by the snapshot
+            connection.execute("INSERT INTO dbz_empty_blob (id,data) values (1,EMPTY_BLOB())");
+            connection.execute("INSERT INTO dbz_empty_blob (id,data) values (2,NULL)");
+
+            final Configuration config = TestHelper.defaultConfig()
+                    .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.DBZ_EMPTY_BLOB")
+                    .with(OracleConnectorConfig.LOB_ENABLED, true)
+                    .with(OracleConnectorConfig.BINARY_HANDLING_MODE, binaryHandlingMode)
+                    .build();
+
+            start(OracleConnector.class, config);
+            assertConnectorIsRunning();
+            waitForStreamingRunning(TestHelper.CONNECTOR_NAME, TestHelper.SERVER_NAME);
+
+            // The same rows, read from the redo
+            connection.execute("INSERT INTO dbz_empty_blob (id,data) values (11,EMPTY_BLOB())");
+            connection.execute("INSERT INTO dbz_empty_blob (id,data) values (12,NULL)");
+            // Existing values replaced by an empty value, and the other way around
+            connection.execute("INSERT INTO dbz_empty_blob (id,data) values (13,HEXTORAW('0102'))");
+            connection.execute("UPDATE dbz_empty_blob SET data=EMPTY_BLOB() WHERE id=13");
+            connection.execute("UPDATE dbz_empty_blob SET data=EMPTY_BLOB() WHERE id=12");
+            connection.execute("UPDATE dbz_empty_blob SET name='other' WHERE id=11");
+            connection.execute("UPDATE dbz_empty_blob SET data=NULL WHERE id=11");
+            // Writes through the locator of an empty value, in the same transaction
+            connection.execute("DECLARE b BLOB; BEGIN INSERT INTO dbz_empty_blob (id,data) VALUES (14,EMPTY_BLOB()) RETURNING data INTO b; "
+                    + "DBMS_LOB.WRITEAPPEND(b, 2, HEXTORAW('0304')); COMMIT; END;");
+            connection.execute("DECLARE b BLOB; BEGIN UPDATE dbz_empty_blob SET data=EMPTY_BLOB() WHERE id=14 RETURNING data INTO b; "
+                    + "DBMS_LOB.WRITEAPPEND(b, 2, HEXTORAW('0506')); COMMIT; END;");
+            // A value stored out of row, where the redo starts with EMPTY_BLOB()
+            connection.execute("DECLARE b BLOB; BEGIN DBMS_LOB.CREATETEMPORARY(b, TRUE); "
+                    + "FOR i IN 1..5 LOOP DBMS_LOB.WRITEAPPEND(b, 2000, UTL_RAW.CAST_TO_RAW(RPAD('W', 2000, 'W'))); END LOOP; "
+                    + "INSERT INTO dbz_empty_blob (id,data) VALUES (15,b); COMMIT; END;");
+
+            final List<SourceRecord> records = consumeRecordsByTopic(12).recordsForTopic(topicName("DBZ_EMPTY_BLOB"));
+            assertThat(records).hasSize(12);
+
+            final Object empty = encode(binaryHandlingMode, new byte[0]);
+            final Object unavailable = encode(binaryHandlingMode, config.getString(OracleConnectorConfig.UNAVAILABLE_VALUE_PLACEHOLDER).getBytes());
+            final byte[] large = "W".repeat(10000).getBytes();
+            assertBlob(records.get(0), 1, empty);
+            assertBlob(records.get(1), 2, null);
+            assertBlob(records.get(2), 11, empty);
+            assertBlob(records.get(3), 12, null);
+            assertBlob(records.get(4), 13, encode(binaryHandlingMode, new byte[]{ 1, 2 }));
+            assertBlob(records.get(5), 13, empty);
+            assertBlob(records.get(6), 12, empty);
+            assertBlob(records.get(7), 11, unavailable);
+            assertBlob(records.get(8), 11, null);
+            assertBlob(records.get(9), 14, encode(binaryHandlingMode, new byte[]{ 3, 4 }));
+            assertBlob(records.get(10), 14, encode(binaryHandlingMode, new byte[]{ 5, 6 }));
+            assertBlob(records.get(11), 15, encode(binaryHandlingMode, large));
+
+            assertNoRecordsToConsume();
+        }
+        finally {
+            TestHelper.dropTable(connection, "dbz_empty_blob");
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = { true, false })
     @FixFor("debezium/dbz#3336")
     @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.ANY_LOGMINER, reason = "Other adapters provide the value")
@@ -1725,6 +1796,15 @@ public class OracleBlobDataTypesIT extends AbstractAsyncEngineConnectorTest {
         finally {
             TestHelper.dropTable(connection, "dbz_empty_blob");
         }
+    }
+
+    private static Object encode(String binaryHandlingMode, byte[] value) {
+        return switch (binaryHandlingMode) {
+            case "base64" -> Base64.getEncoder().encodeToString(value);
+            case "base64-url-safe" -> Base64.getUrlEncoder().encodeToString(value);
+            case "hex" -> HexConverter.convertToHexString(value);
+            default -> ByteBuffer.wrap(value);
+        };
     }
 
     private static void assertBlob(SourceRecord record, int id, Object data) {

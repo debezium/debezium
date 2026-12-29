@@ -19,6 +19,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.kafka.connect.data.Struct;
@@ -2065,6 +2066,117 @@ public class OracleClobDataTypeIT extends AbstractAsyncEngineConnectorTest {
         finally {
             TestHelper.dropTable(connection, "dbz3645");
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3336")
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.ANY_LOGMINER, reason = "EMPTY_BLOB() and EMPTY_CLOB() are specific to LogMiner")
+    public void shouldStreamEmptyClobInNullableColumnLikeSnapshot() throws Exception {
+        TestHelper.dropTable(connection, "dbz_empty_clob");
+        try {
+            connection.execute("CREATE TABLE dbz_empty_clob (id numeric(9,0), data clob, ndata nclob, name varchar2(10), primary key(id))");
+            TestHelper.streamTable(connection, "dbz_empty_clob");
+
+            // Rows read by the snapshot
+            connection.execute("INSERT INTO dbz_empty_clob (id,data,ndata) values (1,EMPTY_CLOB(),EMPTY_CLOB())");
+            connection.execute("INSERT INTO dbz_empty_clob (id,data,ndata) values (2,NULL,NULL)");
+
+            final Configuration config = TestHelper.defaultConfig()
+                    .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.DBZ_EMPTY_CLOB")
+                    .with(OracleConnectorConfig.LOB_ENABLED, true)
+                    .build();
+
+            start(OracleConnector.class, config);
+            assertConnectorIsRunning();
+            waitForStreamingRunning(TestHelper.CONNECTOR_NAME, TestHelper.SERVER_NAME);
+
+            // The same rows, read from the redo
+            connection.execute("INSERT INTO dbz_empty_clob (id,data,ndata) values (11,EMPTY_CLOB(),EMPTY_CLOB())");
+            connection.execute("INSERT INTO dbz_empty_clob (id,data,ndata) values (12,NULL,NULL)");
+            // Existing values replaced by an empty value, and the other way around
+            connection.execute("INSERT INTO dbz_empty_clob (id,data,ndata) values (13,'abc','abc')");
+            connection.execute("UPDATE dbz_empty_clob SET data=EMPTY_CLOB(), ndata=EMPTY_CLOB() WHERE id=13");
+            connection.execute("UPDATE dbz_empty_clob SET data=EMPTY_CLOB(), ndata=EMPTY_CLOB() WHERE id=12");
+            connection.execute("UPDATE dbz_empty_clob SET name='other' WHERE id=11");
+            connection.execute("UPDATE dbz_empty_clob SET data=NULL, ndata=NULL WHERE id=11");
+            // An explicit NULL next to an empty value, the redo starts with EMPTY_CLOB() for both
+            connection.execute("INSERT INTO dbz_empty_clob (id,data,ndata) values (14,NULL,EMPTY_CLOB())");
+            connection.execute("INSERT INTO dbz_empty_clob (id,data,ndata) values (15,EMPTY_CLOB(),NULL)");
+
+            final List<SourceRecord> records = consumeRecordsByTopic(11).recordsForTopic(topicName("DBZ_EMPTY_CLOB"));
+            assertThat(records).hasSize(11);
+
+            final String unavailable = getUnavailableValuePlaceholder(config);
+            assertClobs(records.get(0), 1, "", "");
+            assertClobs(records.get(1), 2, null, null);
+            assertClobs(records.get(2), 11, "", "");
+            assertClobs(records.get(3), 12, null, null);
+            assertClobs(records.get(4), 13, "abc", "abc");
+            assertClobs(records.get(5), 13, "", "");
+            assertClobs(records.get(6), 12, "", "");
+            assertClobs(records.get(7), 11, unavailable, unavailable);
+            assertClobs(records.get(8), 11, null, null);
+            assertClobs(records.get(9), 14, null, "");
+            assertClobs(records.get(10), 15, "", null);
+
+            assertNoRecordsToConsume();
+        }
+        finally {
+            TestHelper.dropTable(connection, "dbz_empty_clob");
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3336")
+    @SkipWhenAdapterNameIsNot(value = SkipWhenAdapterNameIsNot.AdapterName.ANY_LOGMINER, reason = "EMPTY_BLOB() and EMPTY_CLOB() are specific to LogMiner")
+    public void shouldStreamValueWrittenAfterEmptyClob() throws Exception {
+        TestHelper.dropTable(connection, "dbz_empty_clob");
+        try {
+            connection.execute("CREATE TABLE dbz_empty_clob (id numeric(9,0), data clob, primary key(id))");
+            TestHelper.streamTable(connection, "dbz_empty_clob");
+
+            final Configuration config = TestHelper.defaultConfig()
+                    .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.DBZ_EMPTY_CLOB")
+                    .with(OracleConnectorConfig.LOB_ENABLED, true)
+                    .build();
+
+            start(OracleConnector.class, config);
+            assertConnectorIsRunning();
+            waitForStreamingRunning(TestHelper.CONNECTOR_NAME, TestHelper.SERVER_NAME);
+
+            // Writes through the locator of an empty value, in the same transaction
+            connection.execute("DECLARE c CLOB; BEGIN INSERT INTO dbz_empty_clob VALUES (1,EMPTY_CLOB()) RETURNING data INTO c; "
+                    + "DBMS_LOB.WRITEAPPEND(c, 3, 'abc'); COMMIT; END;");
+            connection.execute("DECLARE c CLOB; BEGIN UPDATE dbz_empty_clob SET data=EMPTY_CLOB() WHERE id=1 RETURNING data INTO c; "
+                    + "DBMS_LOB.WRITEAPPEND(c, 3, 'def'); COMMIT; END;");
+            // Values stored out of row, where the redo starts with EMPTY_CLOB()
+            connection.execute("INSERT INTO dbz_empty_clob VALUES (2,NULL)");
+            connection.execute("DECLARE c CLOB := RPAD('x', 30000, 'x'); BEGIN UPDATE dbz_empty_clob SET data=c WHERE id=2; COMMIT; END;");
+            connection.execute("DECLARE c CLOB := RPAD('y', 30000, 'y'); BEGIN INSERT INTO dbz_empty_clob VALUES (3,c); COMMIT; END;");
+            connection.execute("INSERT INTO dbz_empty_clob VALUES (4,NULL)");
+            connection.execute("INSERT INTO dbz_empty_clob SELECT id+10, data FROM dbz_empty_clob");
+
+            final List<SourceRecord> records = consumeRecordsByTopic(10).recordsForTopic(topicName("DBZ_EMPTY_CLOB"));
+            assertThat(records).hasSize(10);
+
+            final List<Object> values = records.stream()
+                    .map(r -> ((Struct) r.value()).getStruct(Envelope.FieldName.AFTER).get("DATA"))
+                    .collect(Collectors.toList());
+            assertThat(values.subList(0, 6)).containsExactly("abc", "def", null, "x".repeat(30000), "y".repeat(30000), null);
+            assertThat(values.subList(6, 10)).containsExactlyInAnyOrder("def", "x".repeat(30000), "y".repeat(30000), null);
+
+            assertNoRecordsToConsume();
+        }
+        finally {
+            TestHelper.dropTable(connection, "dbz_empty_clob");
+        }
+    }
+
+    private static void assertClobs(SourceRecord record, int id, String data, String ndata) {
+        final Struct after = ((Struct) record.value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(after.get("ID")).isEqualTo(id);
+        assertThat(after.get("DATA")).as("CLOB of row %s", id).isEqualTo(data);
+        assertThat(after.get("NDATA")).as("NCLOB of row %s", id).isEqualTo(ndata);
     }
 
     @Test
