@@ -648,12 +648,12 @@ public class TableSchemaBuilderTest {
                     SchemaBuilder.struct().build(), defaultFieldNamer, false, EventConvertingFailureHandlingMode.FAIL)
                     .create(topicNamingStrategy, table, null, mappers, null);
 
-            assertThat(logs.containsWarnMessage("Masking is not supported for column 'C4'")).isTrue();
             final var value = schema.valueFromColumnData(data);
             assertThat(value.getString("C1")).isNotEmpty().isNotEqualTo(data[0]);
             assertThat(schema.valueSchema().field("C1").schema().parameters()).containsEntry("masked", "true");
             assertThat(value.getInt32("C4")).isEqualTo(data[3]);
             assertThat(schema.valueSchema().field("C4").schema().parameters()).isNullOrEmpty();
+            assertThat(logs.containsWarnMessage("Masking is not supported for column '" + id + ".C4'")).isTrue();
         }
     }
 

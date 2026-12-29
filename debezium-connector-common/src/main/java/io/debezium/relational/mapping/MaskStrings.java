@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 
 import io.debezium.annotation.Immutable;
 import io.debezium.relational.Column;
+import io.debezium.relational.TableId;
 import io.debezium.relational.ValueConverter;
 
 /**
@@ -86,12 +87,13 @@ public class MaskStrings implements ColumnMapper {
     }
 
     @Override
-    public void alterFieldSchema(Column column, SchemaBuilder schemaBuilder) {
+    public void alterFieldSchema(TableId tableId, Column column, SchemaBuilder schemaBuilder) {
         if (supportsMasking(column)) {
             schemaBuilder.parameter("masked", "true");
         }
         else {
-            LOGGER.warn("Masking is not supported for column '{}' of type '{}'. Its values will be emitted unchanged.", column.name(), column.typeName());
+            LOGGER.warn("Masking is not supported for column '{}.{}' of type '{}'. Its values will be emitted unchanged.",
+                    tableId, column.name(), column.typeName());
         }
     }
 

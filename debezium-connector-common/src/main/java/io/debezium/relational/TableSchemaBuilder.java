@@ -419,7 +419,7 @@ public class TableSchemaBuilder {
         if (fieldBuilder != null) {
             if (mapper != null) {
                 // Let the mapper add properties to the schema ...
-                mapper.alterFieldSchema(column, fieldBuilder);
+                mapper.alterFieldSchema(table.id(), column, fieldBuilder);
             }
             if (column.isOptional()) {
                 fieldBuilder.optional();

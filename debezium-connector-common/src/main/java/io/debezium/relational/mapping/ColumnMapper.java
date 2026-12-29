@@ -10,6 +10,7 @@ import org.apache.kafka.connect.data.SchemaBuilder;
 
 import io.debezium.config.Configuration;
 import io.debezium.relational.Column;
+import io.debezium.relational.TableId;
 import io.debezium.relational.ValueConverter;
 
 /**
@@ -43,5 +44,17 @@ public interface ColumnMapper {
      */
     default void alterFieldSchema(Column column, SchemaBuilder schemaBuilder) {
         // do nothing
+    }
+
+    /**
+     * Optionally annotate the schema with properties to better capture the mapping behavior.
+     * Override this method instead of {@link #alterFieldSchema(Column, SchemaBuilder)} when the table is needed,
+     * for example to identify the column in a log message.
+     * @param tableId the identifier of the table that contains the column; never null
+     * @param column the column definition; never null
+     * @param schemaBuilder the builder for the {@link Field}'s schema; never null
+     */
+    default void alterFieldSchema(TableId tableId, Column column, SchemaBuilder schemaBuilder) {
+        alterFieldSchema(column, schemaBuilder);
     }
 }
