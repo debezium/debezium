@@ -960,6 +960,42 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
                     + "locks entirely which can be done by specifying 'none'. This mode is only safe to use if no schema changes are happening while the "
                     + "snapshot is taken.");
 
+    public static final Field INCREMENTAL_SNAPSHOT_LOCK_TABLE = Field.create("incremental.snapshot.lock.table")
+            .withDisplayName("Lock table during signal-based incremental snapshot window open")
+            .withType(Type.BOOLEAN)
+            .withGroup(Field.createGroupEntry(Field.Group.CONNECTOR_SNAPSHOT))
+            .withWidth(Width.SHORT)
+            .withImportance(Importance.LOW)
+            .withDefault(false)
+            .withDescription("When enabled, signal-table incremental snapshots execute LOCK TABLE <table> IN SHARE MODE with a transaction-local "
+                    + "lock_timeout inside the open-window marker transaction before inserting the open marker. This prevents a stale READ event "
+                    + "from being emitted after an UPDATE whose commit is already in the WAL but not yet visible to other sessions. "
+                    + "Requires UPDATE, DELETE, TRUNCATE, or MAINTAIN (PostgreSQL 17+) privilege on each snapshotted table. "
+                    + "Applies to signal-table incremental snapshots only; read-only incremental snapshots are not affected.");
+
+    public static final Field INCREMENTAL_SNAPSHOT_LOCK_TIMEOUT_MS = Field.create("incremental.snapshot.lock.timeout.ms")
+            .withDisplayName("Incremental snapshot table lock timeout (ms)")
+            .withType(Type.LONG)
+            .withGroup(Field.createGroupEntry(Field.Group.CONNECTOR_SNAPSHOT))
+            .withWidth(Width.SHORT)
+            .withImportance(Importance.LOW)
+            .withDefault(5000L)
+            .withValidation(Field::isPositiveInteger)
+            .withDescription("Maximum time in milliseconds passed to SET LOCAL lock_timeout before acquiring the SHARE lock during "
+                    + "signal-table incremental snapshot window open when 'incremental.snapshot.lock.table' is enabled. "
+                    + "This does not bound how long committing the marker waits for synchronous standbys.");
+
+    public static final Field INCREMENTAL_SNAPSHOT_LOCK_MAX_RETRIES = Field.create("incremental.snapshot.lock.max.retries")
+            .withDisplayName("Incremental snapshot table lock maximum retries")
+            .withType(Type.INT)
+            .withGroup(Field.createGroupEntry(Field.Group.CONNECTOR_SNAPSHOT))
+            .withWidth(Width.SHORT)
+            .withImportance(Importance.LOW)
+            .withDefault(3)
+            .withValidation(Field::isNonNegativeInteger)
+            .withDescription("Maximum number of retries after a lock timeout (SQLState 55P03) or deadlock (SQLState 40P01) while acquiring "
+                    + "the SHARE lock for a signal-table incremental snapshot window open. Set to 0 to disable retries.");
+
     /**
      * A comma-separated list of regular expressions that match the prefix of logical decoding messages to be excluded
      * from monitoring. Must not be used with {@link #LOGICAL_DECODING_MESSAGE_PREFIX_INCLUDE_LIST}
@@ -1589,6 +1625,18 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
         return Optional.of(this.snapshotLockingMode);
     }
 
+    public boolean isIncrementalSnapshotLockTableEnabled() {
+        return getConfig().getBoolean(INCREMENTAL_SNAPSHOT_LOCK_TABLE);
+    }
+
+    public Duration getIncrementalSnapshotLockTimeout() {
+        return Duration.ofMillis(getConfig().getLong(INCREMENTAL_SNAPSHOT_LOCK_TIMEOUT_MS));
+    }
+
+    public int getIncrementalSnapshotLockMaxRetries() {
+        return getConfig().getInteger(INCREMENTAL_SNAPSHOT_LOCK_MAX_RETRIES);
+    }
+
     /**
      * @return whether database connection should be treated as read-only.
      */
@@ -1619,7 +1667,8 @@ public class PostgresConnectorConfig extends RelationalDatabaseConnectorConfig {
                     SHOULD_FLUSH_LSN_IN_SOURCE_DB, UNAVAILABLE_VALUE_PLACEHOLDER, SKIPPED_OPERATIONS)
             .group(Field.Group.CONNECTOR_ADVANCED, SCHEMA_REFRESH_MODE, INCLUDE_UNKNOWN_DATATYPES, SOURCE_INFO_STRUCT_MAKER)
             .group(Field.Group.CONNECTOR_SNAPSHOT, SNAPSHOT_MODE, SNAPSHOT_ISOLATION_MODE, SNAPSHOT_QUERY_MODE, SNAPSHOT_QUERY_MODE_CUSTOM_NAME, SNAPSHOT_LOCKING_MODE,
-                    SNAPSHOT_LOCKING_MODE_CUSTOM_NAME, INCREMENTAL_SNAPSHOT_CHUNK_SIZE)
+                    SNAPSHOT_LOCKING_MODE_CUSTOM_NAME, INCREMENTAL_SNAPSHOT_CHUNK_SIZE, INCREMENTAL_SNAPSHOT_LOCK_TABLE,
+                    INCREMENTAL_SNAPSHOT_LOCK_TIMEOUT_MS, INCREMENTAL_SNAPSHOT_LOCK_MAX_RETRIES)
             .excluding(INCLUDE_SCHEMA_CHANGES)
             .create();
 

@@ -4742,6 +4742,30 @@ Increasing the chunk size provides greater efficiency, because the snapshot runs
 However, larger chunk sizes also require more memory to buffer the snapshot data.
 Adjust the chunk size to a value that provides the best performance in your environment.
 
+|[[postgresql-property-incremental-snapshot-lock-table]]<<postgresql-property-incremental-snapshot-lock-table, `+incremental.snapshot.lock.table+`>>
+|`false`
+|Controls whether signal-table incremental snapshots acquire a `LOCK TABLE <table> IN SHARE MODE` lock inside the open-window marker transaction before inserting the open marker.
+When set to `true`, the connector runs `SET LOCAL lock_timeout` followed by `LOCK TABLE <table> IN SHARE MODE` in the same transaction as the open-window marker insert, preventing a stale `READ` event from being emitted after an `UPDATE` whose commit is already in the WAL but not yet visible to other sessions.
+Requires `UPDATE`, `DELETE`, `TRUNCATE`, or `MAINTAIN` (PostgreSQL 17+) privilege on each snapshotted table; missing privileges fail the table snapshot immediately without running the chunk query unlocked.
+Applies only to signal-table incremental snapshots; read-only incremental snapshots are not affected.
+
+NOTE: The `SHARE` lock is held until the open-window marker transaction finishes committing.
+If committing waits on a synchronous standby, writers remain blocked for the duration of that commit wait, and `incremental.snapshot.lock.timeout.ms` does not bound commit waits.
+
+|[[postgresql-property-incremental-snapshot-lock-timeout-ms]]<<postgresql-property-incremental-snapshot-lock-timeout-ms, `+incremental.snapshot.lock.timeout.ms+`>>
+|`5000`
+|Positive integer value that specifies the maximum time in milliseconds passed to `SET LOCAL lock_timeout` when acquiring the `SHARE` lock for a signal-table incremental snapshot window open.
+Applies only when xref:postgresql-property-incremental-snapshot-lock-table[`incremental.snapshot.lock.table`] is set to `true`.
+Because `SET LOCAL` is used, the timeout applies only to the open-window transaction and does not persist on the connection.
+This property does not bound how long committing the marker transaction waits for synchronous standbys.
+
+|[[postgresql-property-incremental-snapshot-lock-max-retries]]<<postgresql-property-incremental-snapshot-lock-max-retries, `+incremental.snapshot.lock.max.retries+`>>
+|`3`
+|Non-negative integer specifying the maximum number of retries after a lock timeout (`SQLState 55P03`) or deadlock (`SQLState 40P01`) when acquiring the `SHARE` lock for a signal-table incremental snapshot window open.
+On failure, the transaction is rolled back and the chunk query is never run unlocked.
+Set to `0` to disable retries.
+Applies only when xref:postgresql-property-incremental-snapshot-lock-table[`incremental.snapshot.lock.table`] is set to `true`.
+
 |[[postgresql-property-incremental-snapshot-watermarking-strategy]]<<postgresql-property-incremental-snapshot-watermarking-strategy, `+incremental.snapshot.watermarking.strategy+`>>
 |`insert_insert`
 |Specifies the watermarking mechanism that the connector uses during an incremental snapshot to deduplicate events that might be captured by an incremental snapshot and then recaptured after streaming resumes.
