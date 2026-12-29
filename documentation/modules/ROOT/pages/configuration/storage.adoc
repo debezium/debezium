@@ -488,7 +488,19 @@ INSERT INTO %s(id, history_data, history_data_seq, record_insert_ts, record_inse
 
 == Redis
 
-{prodname} can use a https://redis.io/docs/latest/develop/clients/jedis/[Jedis client] to store data in a Redis cache.
+{prodname} can use a https://redis.io/docs/latest/develop/clients/jedis/[Jedis client] or a https://github.com/redis/lettuce[Lettuce client] to store data in a Redis cache.
+Each client is provided by its own module, so you choose the client by adding the matching module to the runtime classpath:
+
+* `debezium-storage-redis` for the Jedis client.
+* `debezium-storage-redis-lettuce` for the Lettuce client.
+
+Each module brings only its own driver, so an application that uses only the Lettuce client, for example, a Spring Boot application that already includes Lettuce, does not carry Jedis.
+If both modules are on the classpath, {prodname} uses the Jedis client, unless you set the `redis.client.library` property to `lettuce`.
+
+When you use the Lettuce client, be aware of the following differences from the Jedis client:
+
+* Redis Cluster mode is not supported. For cluster mode, use the Jedis client.
+* Lettuce applies one store type to both the trust store and the key store. If you configure both stores, set `redis.ssl.truststore.type` and `redis.ssl.keystore.type` to the same value; otherwise the connector fails at startup.
 
 {prodname} can use either a single Redis instance or use https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/[Redis Cluster mode]:
 
@@ -604,6 +616,13 @@ If a data packet is not transferred with the specified interval, {prodname} clos
 |If you configure {prodname} Server to store offsets in Redis, set this property to specify whether to use Redis Cluster mode.
 Set the value to `true` to configure {prodname} to use a https://redis.io/docs/latest/develop/clients/jedis/connect/#connect-to-a-redis-cluster[JedisCluster client] to route offset data to Redis nodes.
 
+|[[offset-storage-redis-client-library]]<<offset-storage-redis-client-library, `offset.storage.redis.client.library`>>
+|No default
+|Specifies the Redis client library that {prodname} uses to store offset data, `jedis` or `lettuce`.
+Set this property only when both the `debezium-storage-redis` and the `debezium-storage-redis-lettuce` modules are on the classpath; otherwise {prodname} uses the client of the module that is present.
+If both modules are present and the property is not set, {prodname} uses the Jedis client.
+The `lettuce` client supports single instance mode only.
+
 |===
 
 === Internal schema history store
@@ -710,6 +729,13 @@ If a data packet is not transferred with the specified interval, {prodname} clos
 |false
 |If you configure {prodname} Server to store schema history in Redis, set this property to specify whether to use Redis Cluster mode.
 Set the value to `true` to configure {prodname} to use a https://redis.io/docs/latest/develop/clients/jedis/connect/#connect-to-a-redis-cluster[JedisCluster client] to route history data to Redis nodes.
+
+|[[schema-history-internal-redis-client-library]]<<schema-history-internal-redis-client-library, `schema.history.internal.redis.client.library`>>
+|No default
+|Specifies the Redis client library that {prodname} uses to store schema history data, `jedis` or `lettuce`.
+Set this property only when both the `debezium-storage-redis` and the `debezium-storage-redis-lettuce` modules are on the classpath; otherwise {prodname} uses the client of the module that is present.
+If both modules are present and the property is not set, {prodname} uses the Jedis client.
+The `lettuce` client supports single instance mode only.
 
 |===
 

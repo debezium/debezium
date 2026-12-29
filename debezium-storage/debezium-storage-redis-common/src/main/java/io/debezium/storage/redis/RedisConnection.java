@@ -5,25 +5,18 @@
  */
 package io.debezium.storage.redis;
 
-import java.io.File;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.ServiceLoader;
 import java.util.regex.Pattern;
-
-import javax.net.ssl.SSLParameters;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.debezium.DebeziumException;
-import io.debezium.util.Strings;
-
-import redis.clients.jedis.DefaultJedisClientConfig;
-import redis.clients.jedis.DefaultJedisClientConfig.Builder;
-import redis.clients.jedis.HostAndPort;
-import redis.clients.jedis.Jedis;
-import redis.clients.jedis.SslOptions;
-import redis.clients.jedis.SslVerifyMode;
-import redis.clients.jedis.exceptions.JedisConnectionException;
-import redis.clients.jedis.exceptions.JedisDataException;
 
 /**
  * Establishes a new connection to Redis
@@ -46,6 +39,7 @@ public class RedisConnection {
     private final boolean sslEnabled;
     private final boolean hostnameVerificationEnabled;
     private final boolean clusterEnabled;
+    private final RedisClientLibrary clientLibrary;
     private final String truststorePath;
     private final String truststorePassword;
     private final String truststoreType;
@@ -108,6 +102,18 @@ public class RedisConnection {
     public RedisConnection(String address, int dbIndex, String user, String password, int connectionTimeout, int socketTimeout, boolean sslEnabled,
                            boolean hostnameVerificationEnabled, String truststorePath, String truststorePassword, String truststoreType,
                            String keystorePath, String keystorePassword, String keystoreType, boolean clusterEnabled) {
+        this(address, dbIndex, user, password, connectionTimeout, socketTimeout, sslEnabled, hostnameVerificationEnabled,
+                truststorePath, truststorePassword, truststoreType, keystorePath, keystorePassword, keystoreType, clusterEnabled,
+                null);
+    }
+
+    /**
+     * @param clientLibrary the library to use; null to use the client module on the classpath, or Jedis
+     *                      when both the Jedis and the Lettuce modules are present
+     */
+    public RedisConnection(String address, int dbIndex, String user, String password, int connectionTimeout, int socketTimeout, boolean sslEnabled,
+                           boolean hostnameVerificationEnabled, String truststorePath, String truststorePassword, String truststoreType,
+                           String keystorePath, String keystorePassword, String keystoreType, boolean clusterEnabled, RedisClientLibrary clientLibrary) {
         validateHostPort(address);
 
         this.address = address;
@@ -119,6 +125,7 @@ public class RedisConnection {
         this.sslEnabled = sslEnabled;
         this.hostnameVerificationEnabled = hostnameVerificationEnabled;
         this.clusterEnabled = clusterEnabled;
+        this.clientLibrary = clientLibrary;
         this.truststorePath = truststorePath;
         this.truststorePassword = truststorePassword;
         this.truststoreType = truststoreType;
@@ -149,7 +156,8 @@ public class RedisConnection {
                 config.getKeystorePath(),
                 config.getKeystorePassword(),
                 config.getKeystoreType(),
-                config.isClusterEnabled());
+                config.isClusterEnabled(),
+                config.getClientLibrary());
     }
 
     /**
@@ -167,96 +175,113 @@ public class RedisConnection {
             throw new DebeziumException("Redis client wait timeout should be positive");
         }
 
-        // Use config-driven cluster mode; when enabled, a JedisCluster client is created.
-        boolean isCluster = this.clusterEnabled;
+        final RedisClientFactory factory = selectClientFactory(loadClientFactories(), this.clientLibrary);
+        final RedisClient client = factory.create(this, clientName);
+        // Use WAIT wrapper only for standalone
+        final RedisClient redisClient = waitEnabled && !this.clusterEnabled ? new WaitReplicasRedisClient(client, 1, waitTimeout, waitRetry, waitRetryDelay) : client;
+        LOGGER.info("Using Redis client '{}'", redisClient);
+        return redisClient;
+    }
 
-        try {
-            Builder configBuilder = DefaultJedisClientConfig.builder()
-                    .database(this.dbIndex)
-                    .connectionTimeoutMillis(this.connectionTimeout)
-                    .socketTimeoutMillis(this.socketTimeout)
-                    .ssl(this.sslEnabled);
+    private static List<RedisClientFactory> loadClientFactories() {
+        final List<RedisClientFactory> factories = new ArrayList<>();
+        ServiceLoader.load(RedisClientFactory.class, RedisConnection.class.getClassLoader()).forEach(factories::add);
+        return factories;
+    }
 
-            boolean configureSslOptions = this.sslEnabled && (!Strings.isNullOrEmpty(this.truststorePath) ||
-                    !Strings.isNullOrEmpty(this.keystorePath));
-
-            // The SslOptions in Jedis override the default SSL context if explicitly configured.
-            // - When a custom truststore or keystore is provided for the Jedis client, hostname verification
-            // must also be configured explicitly through the SslOptions.
-            // - If no custom truststore or keystore is provided, hostname verification will rely on the
-            // SSLParameters, which use the truststore or keystore specified via system properties.
-            if (configureSslOptions) {
-                var tsPasswordRaw = !Strings.isNullOrEmpty(truststorePassword) ? truststorePassword.toCharArray() : null;
-                var ksPasswordRaw = !Strings.isNullOrEmpty(keystorePassword) ? keystorePassword.toCharArray() : null;
-                var sslOptions = SslOptions.builder()
-                        .truststore(new File(truststorePath), tsPasswordRaw)
-                        .trustStoreType(truststoreType)
-                        .keystore(new File(keystorePath), ksPasswordRaw)
-                        .keyStoreType(keystoreType)
-                        .sslVerifyMode(hostnameVerificationEnabled ? SslVerifyMode.FULL : SslVerifyMode.CA)
-                        .build();
-                configBuilder.sslOptions(sslOptions);
-            }
-            else if (hostnameVerificationEnabled) {
-                // Enforce strict hostname verification to prevent man-in-the-middle attacks.
-                var sslParameters = new SSLParameters();
-                sslParameters.setEndpointIdentificationAlgorithm("HTTPS");
-                configBuilder.sslParameters(sslParameters);
-            }
-
-            if (!Strings.isNullOrEmpty(this.user)) {
-                configBuilder = configBuilder.user(this.user);
-            }
-
-            if (!Strings.isNullOrEmpty(this.password)) {
-                configBuilder = configBuilder.password(this.password);
-            }
-
-            if (isCluster) {
-                // Build cluster from comma-separated host:port list
-                java.util.Set<HostAndPort> nodes = new java.util.HashSet<>();
-                for (String part : this.address.split(",")) {
-                    nodes.add(HostAndPort.from(part.trim()));
-                }
-                if (LOGGER.isInfoEnabled()) {
-                    LOGGER.info("Redis Cluster mode enabled; nodes: {}", nodes);
-                }
-                redis.clients.jedis.JedisCluster jedisCluster = new redis.clients.jedis.JedisCluster(nodes, configBuilder.build());
-                // Try a simple command to ensure connectivity
-                jedisCluster.ping();
-                RedisClient clusterClient = new JedisClusterClient(jedisCluster);
-                LOGGER.info("Using Redis client '{}'", clusterClient);
-                return clusterClient; // Do not wrap with WAIT in cluster mode
-            }
-            else {
-                // If multiple addresses are provided but cluster mode is disabled, use the first entry
-                String firstAddress = this.address.split(",")[0].trim();
-                if (this.address.contains(",")) {
-                    LOGGER.warn("Multiple Redis addresses provided but cluster mode disabled; using the first address: {}", firstAddress);
-                }
-                HostAndPort address = HostAndPort.from(firstAddress);
-                Jedis client = new Jedis(address, configBuilder.build());
-
-                // make sure that client is connected
-                client.ping();
-
-                try {
-                    client.clientSetname(clientName);
-                }
-                catch (JedisDataException e) {
-                    LOGGER.warn("Failed to set client name", e);
-                }
-
-                RedisClient jedisClient = new JedisClient(client);
-                // Use WAIT wrapper only for standalone
-                RedisClient redisClient = waitEnabled ? new WaitReplicasRedisClient(jedisClient, 1, waitTimeout, waitRetry, waitRetryDelay) : jedisClient;
-                LOGGER.info("Using Redis client '{}'", redisClient);
-                return redisClient;
-            }
+    /**
+     * Picks the client factory to use from the client modules found on the classpath.
+     *
+     * @param available the factories of the client modules on the classpath
+     * @param requested the library set through {@code redis.client.library}; null when the property is not set
+     * @return the requested factory if one was requested; otherwise the only one available, or the Jedis one
+     *         when both modules are present
+     * @throws DebeziumException if the requested module, or any client module at all, is missing
+     */
+    static RedisClientFactory selectClientFactory(Collection<RedisClientFactory> available, RedisClientLibrary requested) {
+        final Map<RedisClientLibrary, RedisClientFactory> factories = new EnumMap<>(RedisClientLibrary.class);
+        for (RedisClientFactory factory : available) {
+            factories.putIfAbsent(factory.library(), factory);
         }
-        catch (JedisConnectionException e) {
-            throw new RedisClientConnectionException(e);
+
+        if (requested != null) {
+            final RedisClientFactory factory = factories.get(requested);
+            if (factory == null) {
+                throw new DebeziumException("redis.client.library=" + requested.getValue() + " requires the '"
+                        + requested.getModule() + "' module on the classpath, but it is missing.");
+            }
+            return factory;
         }
+        if (factories.isEmpty()) {
+            throw new DebeziumException("No Redis client found on the classpath. Add either the '" + RedisClientLibrary.JEDIS.getModule()
+                    + "' or the '" + RedisClientLibrary.LETTUCE.getModule() + "' module.");
+        }
+        if (factories.size() == 1) {
+            return factories.values().iterator().next();
+        }
+        LOGGER.info("Several Redis client modules found on the classpath {}; using '{}'. Set redis.client.library to choose another.",
+                factories.keySet(), RedisClientLibrary.JEDIS.getValue());
+        return factories.get(RedisClientLibrary.JEDIS);
+    }
+
+    public String getAddress() {
+        return address;
+    }
+
+    public int getDbIndex() {
+        return dbIndex;
+    }
+
+    public String getUser() {
+        return user;
+    }
+
+    public String getPassword() {
+        return password;
+    }
+
+    public int getConnectionTimeout() {
+        return connectionTimeout;
+    }
+
+    public int getSocketTimeout() {
+        return socketTimeout;
+    }
+
+    public boolean isSslEnabled() {
+        return sslEnabled;
+    }
+
+    public boolean isHostnameVerificationEnabled() {
+        return hostnameVerificationEnabled;
+    }
+
+    public boolean isClusterEnabled() {
+        return clusterEnabled;
+    }
+
+    public String getTruststorePath() {
+        return truststorePath;
+    }
+
+    public String getTruststorePassword() {
+        return truststorePassword;
+    }
+
+    public String getTruststoreType() {
+        return truststoreType;
+    }
+
+    public String getKeystorePath() {
+        return keystorePath;
+    }
+
+    public String getKeystorePassword() {
+        return keystorePassword;
+    }
+
+    public String getKeystoreType() {
+        return keystoreType;
     }
 
     private void validateHostPort(String address) {
