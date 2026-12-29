@@ -489,6 +489,13 @@ include::{partialsdir}/modules/all-connectors/shared-mariadb-mysql.adoc[leveloff
 [[setting-up-mysql]]
 == Setting up MySQL
 
+ifdef::community[]
+[NOTE]
+====
+To try the MySQL connector in a ready-made environment, see the link:https://github.com/debezium/debezium-examples/tree/main/tutorial#using-mysql[MySQL tutorial example].
+====
+endif::community[]
+
 include::{partialsdir}/modules/all-connectors/shared-mariadb-mysql.adoc[leveloffset=+1,tags=setting-up-db]
 
 // Type: procedure
