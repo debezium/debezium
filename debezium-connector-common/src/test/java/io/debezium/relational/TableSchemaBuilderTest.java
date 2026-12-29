@@ -25,6 +25,8 @@ import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.debezium.config.CommonConnectorConfig.EventConvertingFailureHandlingMode;
 import io.debezium.config.Configuration;
@@ -37,6 +39,7 @@ import io.debezium.junit.relational.TestRelationalDatabaseConfig;
 import io.debezium.relational.Key.CustomKeyMapper;
 import io.debezium.relational.Key.KeyMapper;
 import io.debezium.relational.mapping.ColumnMappers;
+import io.debezium.relational.mapping.MaskStrings;
 import io.debezium.schema.DefaultTopicNamingStrategy;
 import io.debezium.schema.FieldNameSelector;
 import io.debezium.schema.FieldNameSelector.FieldNamer;
@@ -631,6 +634,27 @@ public class TableSchemaBuilderTest {
         assertThat(key2.fields()).hasSize(2);
         assertThat(key2.fields().get(0).name()).isEqualTo("t2ID");
         assertThat(key2.fields().get(1).name()).isEqualTo("t1ID");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "column.mask.with.4.chars", "column.mask.hash.SHA-256.with.salt.test", "column.mask.hash.v2.SHA-256.with.salt.test" })
+    @FixFor("debezium/dbz#3404")
+    void shouldMarkOnlySupportedColumnsAsMasked(String maskingRule) {
+        final var config = Configuration.create().with(maskingRule, id + ".C1," + id + ".C4").build();
+        final var mappers = ColumnMappers.create(new TestRelationalDatabaseConfig(config, null, null, 0));
+
+        try (var logs = LogInterceptor.forClass(MaskStrings.class)) {
+            schema = new TableSchemaBuilder(new JdbcValueConverters(), null, adjuster, customConverterRegistry,
+                    SchemaBuilder.struct().build(), defaultFieldNamer, false, EventConvertingFailureHandlingMode.FAIL)
+                    .create(topicNamingStrategy, table, null, mappers, null);
+
+            assertThat(logs.containsWarnMessage("Masking is not supported for column 'C4'")).isTrue();
+            final var value = schema.valueFromColumnData(data);
+            assertThat(value.getString("C1")).isNotEmpty().isNotEqualTo(data[0]);
+            assertThat(schema.valueSchema().field("C1").schema().parameters()).containsEntry("masked", "true");
+            assertThat(value.getInt32("C4")).isEqualTo(data[3]);
+            assertThat(schema.valueSchema().field("C4").schema().parameters()).isNullOrEmpty();
+        }
     }
 
     @Test

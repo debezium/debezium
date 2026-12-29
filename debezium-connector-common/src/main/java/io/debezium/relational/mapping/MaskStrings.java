@@ -27,11 +27,15 @@ import io.debezium.relational.ValueConverter;
 /**
  * A {@link ColumnMapper} implementation that ensures that string values are masked.
  * Based on the constructor different masking methods could be used.
+ * For unsupported column types, the mapper logs a warning when building the schema
+ * and leaves both the values and the field schema unchanged.
  *
  * @author Randall Hauch
  * @author Jan-Hendrik Dolling
  */
 public class MaskStrings implements ColumnMapper {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(MaskStrings.class);
 
     private final Function<Column, ValueConverter> converterFromColumn;
 
@@ -69,27 +73,26 @@ public class MaskStrings implements ColumnMapper {
         };
     }
 
+    private static boolean supportsMasking(Column column) {
+        return switch (column.jdbcType()) {
+            case Types.CHAR, Types.VARCHAR, Types.LONGVARCHAR, Types.CLOB, Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR, Types.NCLOB, Types.DATALINK -> true;
+            default -> false;
+        };
+    }
+
     @Override
     public ValueConverter create(Column column) {
-        switch (column.jdbcType()) {
-            case Types.CHAR: // variable-length
-            case Types.VARCHAR: // variable-length
-            case Types.LONGVARCHAR: // variable-length
-            case Types.CLOB: // variable-length
-            case Types.NCHAR: // fixed-length
-            case Types.NVARCHAR: // fixed-length
-            case Types.LONGNVARCHAR: // fixed-length
-            case Types.NCLOB: // fixed-length
-            case Types.DATALINK:
-                return converterFromColumn.apply(column);
-            default:
-                return ValueConverter.passthrough();
-        }
+        return supportsMasking(column) ? converterFromColumn.apply(column) : ValueConverter.passthrough();
     }
 
     @Override
     public void alterFieldSchema(Column column, SchemaBuilder schemaBuilder) {
-        schemaBuilder.parameter("masked", "true");
+        if (supportsMasking(column)) {
+            schemaBuilder.parameter("masked", "true");
+        }
+        else {
+            LOGGER.warn("Masking is not supported for column '{}' of type '{}'. Its values will be emitted unchanged.", column.name(), column.typeName());
+        }
     }
 
     @Immutable
