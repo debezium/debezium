@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import io.debezium.DebeziumException;
+import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.junit.SkipWhenLogMiningStrategyIs;
 import io.debezium.connector.oracle.util.TestHelper;
@@ -48,6 +49,8 @@ import io.debezium.spi.converter.RelationalColumn;
  * @author Chris Cranford
  */
 public class OracleReselectColumnsProcessorIT extends AbstractReselectProcessorTest<OracleConnector> {
+
+    private static final byte[] RAW_KEY = { 1, 2, (byte) 0xff, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
 
     private OracleConnection connection;
 
@@ -593,6 +596,123 @@ public class OracleReselectColumnsProcessorIT extends AbstractReselectProcessorT
         finally {
             TestHelper.dropTable(connection, "dbz3050");
             TestHelper.dropTable(connection, "dbz3050b");
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3342")
+    @SkipWhenLogMiningStrategyIs(value = SkipWhenLogMiningStrategyIs.Strategy.HYBRID, reason = "Cannot use lob.enabled with Hybrid")
+    public void testClobReselectedWhenPrimaryKeyIsRawType() throws Exception {
+        TestHelper.dropTable(connection, "dbz_raw_key");
+        try {
+            final LogInterceptor logInterceptor = getReselectLogInterceptor();
+
+            connection.execute("CREATE TABLE dbz_raw_key (id raw(16) primary key, data clob, data2 numeric(9,0))");
+            TestHelper.streamTable(connection, "dbz_raw_key");
+
+            Configuration config = getConfigurationBuilder()
+                    .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.DBZ_RAW_KEY")
+                    .with(OracleConnectorConfig.LOB_ENABLED, "true")
+                    .with("post.processors.reselector.reselect.columns.include.list", "DEBEZIUM.DBZ_RAW_KEY:DATA")
+                    .build();
+            start(OracleConnector.class, config);
+            assertConnectorIsRunning();
+
+            waitForStreamingStarted();
+
+            // Insert will always include the data
+            final String clobData = RandomStringUtils.randomAlphabetic(10000);
+            final Clob clob = connection.connection().createClob();
+            clob.setString(1, clobData);
+            connection.prepareQuery("INSERT INTO dbz_raw_key (id,data,data2) values (HEXTORAW('0102FF030405060708090A0B0C0D0E0F'),?,1)",
+                    ps -> ps.setClob(1, clob), null);
+            connection.commit();
+
+            // Update row without changing clob
+            connection.execute("UPDATE dbz_raw_key set data2=10 where id = HEXTORAW('0102FF030405060708090A0B0C0D0E0F')");
+
+            final SourceRecords sourceRecords = consumeRecordsByTopic(2);
+
+            final List<SourceRecord> tableRecords = sourceRecords.recordsForTopic("server1.DEBEZIUM.DBZ_RAW_KEY");
+            assertThat(tableRecords).hasSize(2);
+
+            // Check insert
+            SourceRecord insert = tableRecords.get(0);
+            Struct after = ((Struct) insert.value()).getStruct(Envelope.FieldName.AFTER);
+            assertThat(after.get("ID")).isEqualTo(ByteBuffer.wrap(RAW_KEY));
+            assertThat(after.get("DATA")).isEqualTo(clobData);
+            assertThat(after.get("DATA2")).isEqualTo(1);
+
+            // Check update: the unchanged CLOB must be re-selected, not left as the unavailable value placeholder
+            SourceRecord update = tableRecords.get(1);
+            after = ((Struct) update.value()).getStruct(Envelope.FieldName.AFTER);
+            assertThat(after.get("ID")).isEqualTo(ByteBuffer.wrap(RAW_KEY));
+            assertThat(after.get("DATA")).isEqualTo(clobData);
+            assertThat(after.get("DATA2")).isEqualTo(10);
+
+            assertColumnReselectedForUnavailableValue(logInterceptor, TestHelper.getDatabaseName() + ".DEBEZIUM.DBZ_RAW_KEY", "DATA");
+        }
+        finally {
+            TestHelper.dropTable(connection, "dbz_raw_key");
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3342")
+    @SkipWhenLogMiningStrategyIs(value = SkipWhenLogMiningStrategyIs.Strategy.HYBRID, reason = "Cannot use lob.enabled with Hybrid")
+    public void testClobReselectedWhenPrimaryKeyIsRawTypeWithHexHandlingMode() throws Exception {
+        TestHelper.dropTable(connection, "dbz_raw_key_hex");
+        try {
+            final LogInterceptor logInterceptor = getReselectLogInterceptor();
+
+            connection.execute("CREATE TABLE dbz_raw_key_hex (id raw(16) primary key, data clob, data2 numeric(9,0))");
+            TestHelper.streamTable(connection, "dbz_raw_key_hex");
+
+            Configuration config = getConfigurationBuilder()
+                    .with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\.DBZ_RAW_KEY_HEX")
+                    .with(OracleConnectorConfig.LOB_ENABLED, "true")
+                    .with(OracleConnectorConfig.BINARY_HANDLING_MODE, CommonConnectorConfig.BinaryHandlingMode.HEX)
+                    .with("post.processors.reselector.reselect.columns.include.list", "DEBEZIUM.DBZ_RAW_KEY_HEX:DATA")
+                    .build();
+            start(OracleConnector.class, config);
+            assertConnectorIsRunning();
+
+            waitForStreamingStarted();
+
+            // Insert will always include the data
+            final String clobData = RandomStringUtils.randomAlphabetic(10000);
+            final Clob clob = connection.connection().createClob();
+            clob.setString(1, clobData);
+            connection.prepareQuery("INSERT INTO dbz_raw_key_hex (id,data,data2) values (HEXTORAW('0102FF030405060708090A0B0C0D0E0F'),?,1)",
+                    ps -> ps.setClob(1, clob), null);
+            connection.commit();
+
+            // Update row without changing clob
+            connection.execute("UPDATE dbz_raw_key_hex set data2=10 where id = HEXTORAW('0102FF030405060708090A0B0C0D0E0F')");
+
+            final SourceRecords sourceRecords = consumeRecordsByTopic(2);
+
+            final List<SourceRecord> tableRecords = sourceRecords.recordsForTopic("server1.DEBEZIUM.DBZ_RAW_KEY_HEX");
+            assertThat(tableRecords).hasSize(2);
+
+            // Check insert
+            SourceRecord insert = tableRecords.get(0);
+            Struct after = ((Struct) insert.value()).getStruct(Envelope.FieldName.AFTER);
+            assertThat(((String) after.get("ID")).toLowerCase()).isEqualTo("0102ff030405060708090a0b0c0d0e0f");
+            assertThat(after.get("DATA")).isEqualTo(clobData);
+            assertThat(after.get("DATA2")).isEqualTo(1);
+
+            // Check update: the unchanged CLOB must be re-selected, not left as the unavailable value placeholder
+            SourceRecord update = tableRecords.get(1);
+            after = ((Struct) update.value()).getStruct(Envelope.FieldName.AFTER);
+            assertThat(((String) after.get("ID")).toLowerCase()).isEqualTo("0102ff030405060708090a0b0c0d0e0f");
+            assertThat(after.get("DATA")).isEqualTo(clobData);
+            assertThat(after.get("DATA2")).isEqualTo(10);
+
+            assertColumnReselectedForUnavailableValue(logInterceptor, TestHelper.getDatabaseName() + ".DEBEZIUM.DBZ_RAW_KEY_HEX", "DATA");
+        }
+        finally {
+            TestHelper.dropTable(connection, "dbz_raw_key_hex");
         }
     }
 
