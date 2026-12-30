@@ -26,6 +26,7 @@ import com.github.shyiko.mysql.binlog.event.TableMapEventMetadata.DefaultCharset
 import com.github.shyiko.mysql.binlog.event.deserialization.TableMapEventMetadataDeserializer;
 import com.github.shyiko.mysql.binlog.io.ByteArrayInputStream;
 
+import io.debezium.doc.FixFor;
 import io.debezium.relational.Column;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
@@ -340,6 +341,7 @@ class BinlogMetadataTableBuilderTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3371")
     void shouldKeepPrimaryKeyColumnsRequiredWhenTableMapMarksThemNullable() {
         // MariaDB writes such a map for the right side of a LEFT JOIN in a multi-table UPDATE
         final TableMapEventData data = typesDemoTableMap();
@@ -354,6 +356,7 @@ class BinlogMetadataTableBuilderTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3371")
     void shouldReconstructPrefixedPrimaryKey() {
         // When any key part uses a prefix, the server writes PRIMARY_KEY_WITH_PREFIX instead of
         // SIMPLE_PRIMARY_KEY (see Table_map_log_event::init_primary_key_field() in sql/log_event.cc).
@@ -371,11 +374,15 @@ class BinlogMetadataTableBuilderTest {
         data.setTable("prefix_pk");
         data.setColumnTypes(new byte[]{ 15, 3 });
         data.setColumnMetadata(new int[]{ 256, 0 });
-        data.setColumnNullability(new BitSet());
+        final BitSet nullability = new BitSet();
+        nullability.set(0, 2);
+        data.setColumnNullability(nullability);
         data.setEventMetadata(meta);
 
         final Table table = builder.build(TableId.parse("test.prefix_pk"), data);
         assertThat(table.primaryKeyColumnNames()).containsExactly("code");
+        assertThat(table.columnWithName("code").isOptional()).isFalse();
+        assertThat(table.columnWithName("qty").isOptional()).isTrue();
     }
 
     @Test
