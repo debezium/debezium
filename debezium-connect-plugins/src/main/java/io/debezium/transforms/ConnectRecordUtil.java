@@ -37,7 +37,8 @@ public class ConnectRecordUtil {
     private static final String UPDATE_DESCRIPTION = "updateDescription";
     public static final String NESTING_SEPARATOR = ".";
     public static final String NESTING_SEPARATOR_REGEX = "\\" + NESTING_SEPARATOR;
-    public static final String ROOT_FIELD_NAME = "payload";
+
+    private static final Schema EMPTY_OPTIONAL_STRUCT_SCHEMA = SchemaBuilder.struct().optional().build();
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ConnectRecordUtil.class);
 
@@ -130,15 +131,9 @@ public class ConnectRecordUtil {
         for (String parentFieldName : newParentFields) {
             if (updatedSchema.field(parentFieldName) != null) {
                 Schema parentSchema = updatedSchema.field(parentFieldName).schema();
-                Struct newParentStruct = new Struct(parentSchema);
-                for (NewEntry entry : newEntries) {
-                    Optional<String> nestedFieldName = getNestedFieldNameForParent(entry.name(), parentFieldName, currentPath, level);
-                    if (nestedFieldName.isPresent()) {
-                        newParentStruct.put(nestedFieldName.get(), entry.value());
-                    }
-                }
-
-                updatedValue.put(parentFieldName, newParentStruct);
+                Struct emptyParentStruct = new Struct(EMPTY_OPTIONAL_STRUCT_SCHEMA);
+                updatedValue.put(parentFieldName,
+                        buildUpdatedValue(joinPath(currentPath, parentFieldName), emptyParentStruct, newEntries, parentSchema, nestedFields, level + 1));
             }
         }
 
@@ -207,16 +202,8 @@ public class ConnectRecordUtil {
 
         List<String> newParentFields = getNewParentFieldsAtLevel(currentPath, oldSchema, nestedFields, level);
         for (String parentFieldName : newParentFields) {
-            SchemaBuilder parentSchemaBuilder = SchemaBuilder.struct().optional();
-
-            for (NewEntry entry : newEntries) {
-                Optional<String> nestedFieldName = getNestedFieldNameForParent(entry.name(), parentFieldName, currentPath, level);
-                if (nestedFieldName.isPresent()) {
-                    parentSchemaBuilder = parentSchemaBuilder.field(nestedFieldName.get(), entry.schema());
-                }
-            }
-
-            newSchemabuilder = newSchemabuilder.field(parentFieldName, parentSchemaBuilder.build());
+            newSchemabuilder = newSchemabuilder.field(parentFieldName,
+                    buildNewSchema(joinPath(currentPath, parentFieldName), EMPTY_OPTIONAL_STRUCT_SCHEMA, newEntries, nestedFields, level + 1));
         }
 
         LOGGER.debug("Newly added fields {}", newSchemabuilder.fields());
@@ -264,17 +251,5 @@ public class ConnectRecordUtil {
         }
 
         return newParents;
-    }
-
-    private static Optional<String> getNestedFieldNameForParent(String destinationFieldName, String parentFieldName,
-                                                                String currentPath, int level) {
-        String[] parts = destinationFieldName.split(NESTING_SEPARATOR_REGEX);
-        String expectedPrefix = joinPath(currentPath, parentFieldName) + NESTING_SEPARATOR;
-
-        if (level + 1 < parts.length && destinationFieldName.startsWith(expectedPrefix)) {
-            return Optional.of(parts[level + 1]);
-        }
-
-        return Optional.empty();
     }
 }
