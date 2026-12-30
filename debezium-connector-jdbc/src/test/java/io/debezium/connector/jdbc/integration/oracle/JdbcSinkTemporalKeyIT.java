@@ -28,6 +28,7 @@ import org.junit.jupiter.params.provider.ArgumentsSource;
 
 import io.debezium.connector.jdbc.JdbcKafkaSinkRecord;
 import io.debezium.connector.jdbc.JdbcSinkConnectorConfig;
+import io.debezium.connector.jdbc.JdbcSinkConnectorConfig.InsertMode;
 import io.debezium.connector.jdbc.integration.AbstractJdbcSinkTest;
 import io.debezium.connector.jdbc.junit.jupiter.OracleSinkDatabaseContextProvider;
 import io.debezium.connector.jdbc.junit.jupiter.Sink;
@@ -39,7 +40,7 @@ import io.debezium.time.Timestamp;
 import io.debezium.time.ZonedTimestamp;
 
 /**
- * Tests upserts and deletes on Oracle tables whose primary key contains a {@code DATE} or a
+ * Tests upserts, updates and deletes on Oracle tables whose primary key contains a {@code DATE} or a
  * {@code TIMESTAMP WITH LOCAL TIME ZONE} column. The statements must change the right rows and find them with a
  * unique scan of the primary key index, instead of converting the key column and reading the whole table.
  * <p>
@@ -72,42 +73,155 @@ public class JdbcSinkTemporalKeyIT extends AbstractJdbcSinkTest {
     @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
     @FixFor("debezium/dbz#3396")
     public void testDateKeyUsesPrimaryKeyIndex(SinkRecordFactory factory) throws Exception {
-        run(factory, "DATE", false, Timestamp.schema(), n -> key(n).toEpochMilli(), JdbcSinkTemporalKeyIT::dateOf);
+        run(factory, InsertMode.UPSERT, "DATE", false, Timestamp.schema(), n -> key(n).toEpochMilli(), JdbcSinkTemporalKeyIT::dateOf);
     }
 
     @ParameterizedTest
     @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
     @FixFor("debezium/dbz#3396")
     public void testDateAndNumberKeyUsesPrimaryKeyIndex(SinkRecordFactory factory) throws Exception {
-        run(factory, "DATE", true, Timestamp.schema(), n -> key(n).toEpochMilli(), JdbcSinkTemporalKeyIT::dateOf);
+        run(factory, InsertMode.UPSERT, "DATE", true, Timestamp.schema(), n -> key(n).toEpochMilli(), JdbcSinkTemporalKeyIT::dateOf);
     }
 
     @ParameterizedTest
     @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
     @FixFor("debezium/dbz#3396")
     public void testLocalTimeZoneKeyUsesPrimaryKeyIndex(SinkRecordFactory factory) throws Exception {
-        run(factory, "TIMESTAMP(6) WITH LOCAL TIME ZONE", false, ZonedTimestamp.schema(), n -> key(n).toString(),
+        run(factory, InsertMode.UPSERT, "TIMESTAMP(6) WITH LOCAL TIME ZONE", false, ZonedTimestamp.schema(), n -> key(n).toString(),
+                row -> "FROM_TZ(CAST(" + dateOf(row) + " AS TIMESTAMP), 'UTC')");
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3396")
+    public void testUpdateModeWithDateKeyUsesPrimaryKeyIndex(SinkRecordFactory factory) throws Exception {
+        run(factory, InsertMode.UPDATE, "DATE", false, Timestamp.schema(), n -> key(n).toEpochMilli(), JdbcSinkTemporalKeyIT::dateOf);
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3396")
+    public void testUpdateModeWithLocalTimeZoneKeyUsesPrimaryKeyIndex(SinkRecordFactory factory) throws Exception {
+        run(factory, InsertMode.UPDATE, "TIMESTAMP(6) WITH LOCAL TIME ZONE", false, ZonedTimestamp.schema(), n -> key(n).toString(),
                 row -> "FROM_TZ(CAST(" + dateOf(row) + " AS TIMESTAMP), 'UTC')");
     }
 
     /**
+     * A {@code DATE} column can't store the fraction of a second of a key. The value must be cast to {@code DATE} to
+     * find the row that was written for the same key before. Without the cast the {@code MERGE} doesn't find the row,
+     * tries to insert it again and fails with ORA-00001.
+     */
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3396")
+    public void testUpsertOfDateKeyWithFractionOfSecondFindsItsRow(SinkRecordFactory factory) throws Exception {
+        final Map<String, String> properties = startSink(InsertMode.UPSERT);
+        final JdbcSinkConnectorConfig config = getConfig(properties);
+        final String topicName = topicName("server1", "schema", randomTableName());
+        final long key = key(INSERTED_ROW).toEpochMilli() + 600;
+
+        final JdbcKafkaSinkRecord first = record(factory, config, topicName, false, Timestamp.schema(), key, "first", 1);
+        final String table = destinationTableName(first);
+        createTable(table, (table + "_PK").toUpperCase(), "DATE", false, JdbcSinkTemporalKeyIT::dateOf);
+
+        consume(first);
+        consume(record(factory, config, topicName, false, Timestamp.schema(), key, "second", 2));
+
+        // The fraction is cut off. Rounding would move the key to the next second.
+        assertThat(values(table, dateOf(String.valueOf(INSERTED_ROW)))).containsExactly("second");
+        assertThat(count(table)).isEqualTo(ROWS + 1);
+    }
+
+    /**
+     * The same as for {@code DATE}, but Oracle rounds the key to the precision of the column.
+     */
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3396")
+    public void testUpsertOfLocalTimeZoneKeyWithFractionOfSecondFindsItsRow(SinkRecordFactory factory) throws Exception {
+        final Map<String, String> properties = startSink(InsertMode.UPSERT);
+        final JdbcSinkConnectorConfig config = getConfig(properties);
+        final String topicName = topicName("server1", "schema", randomTableName());
+        final String key = key(INSERTED_ROW).plusMillis(600).toString();
+        final Function<String, String> keySql = row -> "FROM_TZ(CAST(" + dateOf(row) + " AS TIMESTAMP), 'UTC')";
+
+        final JdbcKafkaSinkRecord first = record(factory, config, topicName, false, ZonedTimestamp.schema(), key, "first", 1);
+        final String table = destinationTableName(first);
+        createTable(table, (table + "_PK").toUpperCase(), "TIMESTAMP(0) WITH LOCAL TIME ZONE", false, keySql);
+
+        consume(first);
+        consume(record(factory, config, topicName, false, ZonedTimestamp.schema(), key, "second", 2));
+
+        assertThat(values(table, keySql.apply(String.valueOf(INSERTED_ROW)) + " + INTERVAL '1' SECOND")).containsExactly("second");
+        assertThat(count(table)).isEqualTo(ROWS + 1);
+    }
+
+    /**
+     * In update mode a key that doesn't match any row is not an error, so without the cast to {@code DATE} the update
+     * and the delete would be lost without a message.
+     */
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3396")
+    public void testUpdateModeWithFractionOfSecondInDateKeyFindsItsRow(SinkRecordFactory factory) throws Exception {
+        final Map<String, String> properties = startSink(InsertMode.UPDATE);
+        final JdbcSinkConnectorConfig config = getConfig(properties);
+        final String topicName = topicName("server1", "schema", randomTableName());
+
+        final JdbcKafkaSinkRecord update = record(factory, config, topicName, false, Timestamp.schema(),
+                key(UPDATED_ROW).toEpochMilli() + 600, "updated", 1);
+        final String table = destinationTableName(update);
+        createTable(table, (table + "_PK").toUpperCase(), "DATE", false, JdbcSinkTemporalKeyIT::dateOf);
+
+        consume(update);
+        consume(deleteRecord(factory, config, topicName, false, Timestamp.schema(), key(DELETED_ROW).toEpochMilli() + 600, 2));
+
+        assertThat(values(table, dateOf(String.valueOf(UPDATED_ROW)))).containsExactly("updated");
+        assertThat(values(table, dateOf(String.valueOf(DELETED_ROW)))).isEmpty();
+        assertThat(count(table)).isEqualTo(ROWS - 1);
+    }
+
+    /**
+     * Keys that differ only in the fraction of a second are the same key in a {@code DATE} column. The events of both
+     * keys change the same row, and the last one wins.
+     */
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    @FixFor("debezium/dbz#3396")
+    public void testDateKeysWithinSameSecondShareOneRow(SinkRecordFactory factory) throws Exception {
+        final Map<String, String> properties = startSink(InsertMode.UPSERT);
+        final JdbcSinkConnectorConfig config = getConfig(properties);
+        final String topicName = topicName("server1", "schema", randomTableName());
+        final long key = key(INSERTED_ROW).toEpochMilli();
+
+        final JdbcKafkaSinkRecord first = record(factory, config, topicName, false, Timestamp.schema(), key + 100, "first", 1);
+        final String table = destinationTableName(first);
+        createTable(table, (table + "_PK").toUpperCase(), "DATE", false, JdbcSinkTemporalKeyIT::dateOf);
+
+        consume(first);
+        consume(record(factory, config, topicName, false, Timestamp.schema(), key + 900, "second", 2));
+
+        assertThat(values(table, dateOf(String.valueOf(INSERTED_ROW)))).containsExactly("second");
+        assertThat(count(table)).isEqualTo(ROWS + 1);
+
+        // The delete of the first key removes the row that the second key has written
+        consume(deleteRecord(factory, config, topicName, false, Timestamp.schema(), key + 100, 3));
+
+        assertThat(count(table)).isEqualTo(ROWS);
+    }
+
+    /**
+     * @param insertMode the insert mode of the sink
      * @param keyType the Oracle type of the first key column
      * @param composite whether the primary key has a second, numeric column
      * @param keySchema the schema of the first key field
      * @param keyValue the value of the first key field of the given row
      * @param keySql the SQL expression of the first key column, given the row number as a SQL expression
      */
-    private void run(SinkRecordFactory factory, String keyType, boolean composite, Schema keySchema, IntFunction<Object> keyValue,
-                     Function<String, String> keySql)
+    private void run(SinkRecordFactory factory, InsertMode insertMode, String keyType, boolean composite, Schema keySchema,
+                     IntFunction<Object> keyValue, Function<String, String> keySql)
             throws Exception {
-        final Map<String, String> properties = getDefaultSinkConfig();
-        properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.NONE.getValue());
-        properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, JdbcSinkConnectorConfig.PrimaryKeyMode.RECORD_KEY.getValue());
-        properties.put(JdbcSinkConnectorConfig.INSERT_MODE, JdbcSinkConnectorConfig.InsertMode.UPSERT.getValue());
-        properties.put(JdbcSinkConnectorConfig.DELETE_ENABLED, "true");
-        properties.put(JdbcSinkConnectorConfig.FLUSH_MAX_RETRIES, "0");
-        startSinkConnector(properties);
-        assertSinkConnectorIsRunning();
+        final Map<String, String> properties = startSink(insertMode);
 
         final String topicName = topicName("server1", "schema", randomTableName());
         final JdbcSinkConnectorConfig config = getConfig(properties);
@@ -121,14 +235,27 @@ public class JdbcSinkTemporalKeyIT extends AbstractJdbcSinkTest {
         consume(record(factory, config, topicName, composite, keySchema, keyValue.apply(INSERTED_ROW), "inserted", 2));
         consume(deleteRecord(factory, config, topicName, composite, keySchema, keyValue.apply(DELETED_ROW), 3));
 
+        final boolean upsert = insertMode == InsertMode.UPSERT;
         assertThat(values(table, keySql.apply(String.valueOf(UPDATED_ROW)))).containsExactly("updated");
-        assertThat(values(table, keySql.apply(String.valueOf(INSERTED_ROW)))).containsExactly("inserted");
+        assertThat(values(table, keySql.apply(String.valueOf(INSERTED_ROW)))).isEqualTo(upsert ? List.of("inserted") : List.of());
         assertThat(values(table, keySql.apply(String.valueOf(DELETED_ROW)))).isEmpty();
-        // One row was inserted and one deleted, so no other row was added by the upsert of the existing one
-        assertThat(count(table)).isEqualTo(ROWS);
+        // One row was deleted, and only an upsert adds the missing row, so no row was added for the existing key
+        assertThat(count(table)).isEqualTo(upsert ? ROWS : ROWS - 1);
 
-        assertUniqueIndexScan("MERGE", table, index);
+        assertUniqueIndexScan(upsert ? "MERGE" : "UPDATE", table, index);
         assertUniqueIndexScan("DELETE", table, index);
+    }
+
+    private Map<String, String> startSink(InsertMode insertMode) {
+        final Map<String, String> properties = getDefaultSinkConfig();
+        properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, JdbcSinkConnectorConfig.SchemaEvolutionMode.NONE.getValue());
+        properties.put(JdbcSinkConnectorConfig.PRIMARY_KEY_MODE, JdbcSinkConnectorConfig.PrimaryKeyMode.RECORD_KEY.getValue());
+        properties.put(JdbcSinkConnectorConfig.INSERT_MODE, insertMode.getValue());
+        properties.put(JdbcSinkConnectorConfig.DELETE_ENABLED, "true");
+        properties.put(JdbcSinkConnectorConfig.FLUSH_MAX_RETRIES, "0");
+        startSinkConnector(properties);
+        assertSinkConnectorIsRunning();
+        return properties;
     }
 
     private void createTable(String table, String index, String keyType, boolean composite, Function<String, String> keySql) throws SQLException {
