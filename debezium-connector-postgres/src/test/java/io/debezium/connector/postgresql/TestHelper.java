@@ -560,6 +560,7 @@ public final class TestHelper {
                 config.hStoreHandlingMode(),
                 config.binaryHandlingMode(),
                 config.intervalHandlingMode(),
+                config.bitHandlingMode(),
                 new UnchangedToastedPlaceholder(config),
                 config.moneyFractionDigits());
     }

@@ -26,6 +26,7 @@ import java.util.TimeZone;
 
 import org.apache.kafka.connect.data.Decimal;
 import org.apache.kafka.connect.data.Field;
+import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.junit.jupiter.api.Test;
 import org.postgresql.PGStatement;
@@ -33,6 +34,10 @@ import org.postgresql.core.Oid;
 
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
+import io.debezium.connector.postgresql.PostgresConnectorConfig.BitHandlingMode;
+import io.debezium.data.BitArray;
+import io.debezium.data.BitString;
+import io.debezium.data.Bits;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.TemporalPrecisionMode;
 import io.debezium.relational.Column;
@@ -252,5 +257,64 @@ class PostgresValueConverterTest {
                 .isEqualTo(Long.MAX_VALUE);
         assertThat(converter.convertTimestampToEpochNanos(null, null, PostgresValueConverter.NEGATIVE_INFINITY_LOCAL_DATE_TIME))
                 .isEqualTo(Long.MIN_VALUE);
+    }
+
+    @FixFor("debezium/dbz#3228")
+    @Test
+    public void shouldKeepBitLengthInArrayAndStringBitHandlingModes() {
+        assertThat(bitsSchema(BitHandlingMode.INTEGER, PgOid.VARBIT, 8).name()).isEqualTo(Bits.LOGICAL_NAME);
+        assertThat(convertBits(BitHandlingMode.INTEGER, PgOid.VARBIT, 8, "0001")).isEqualTo(convertBits(BitHandlingMode.INTEGER, PgOid.VARBIT, 8, "1"));
+
+        assertThat(bitsSchema(BitHandlingMode.STRING, PgOid.VARBIT, 8).name()).isEqualTo(BitString.LOGICAL_NAME);
+        assertThat(convertBits(BitHandlingMode.STRING, PgOid.VARBIT, 8, "0001")).isEqualTo("0001");
+        assertThat(convertBits(BitHandlingMode.STRING, PgOid.VARBIT, 8, "")).isEqualTo("");
+        assertThat(convertBits(BitHandlingMode.STRING, PgOid.BIT, 4, "0100")).isEqualTo("0100");
+
+        Schema arraySchema = bitsSchema(BitHandlingMode.ARRAY, PgOid.VARBIT, 8);
+        assertThat(arraySchema.name()).isEqualTo(BitArray.LOGICAL_NAME);
+        assertThat(arraySchema.parameters()).containsEntry(Bits.LENGTH_FIELD, "8");
+        assertThat(convertBits(BitHandlingMode.ARRAY, PgOid.VARBIT, 8, "0001")).isEqualTo(List.of(false, false, false, true));
+        assertThat(convertBits(BitHandlingMode.ARRAY, PgOid.VARBIT, 8, "0")).isEqualTo(List.of(false));
+        assertThat(convertBits(BitHandlingMode.ARRAY, PgOid.VARBIT, 8, "")).isEqualTo(List.of());
+
+        // bit(1) stays a boolean in every mode
+        assertThat(bitsSchema(BitHandlingMode.STRING, PgOid.BIT, 1).type()).isEqualTo(Schema.Type.BOOLEAN);
+        assertThat(convertBits(BitHandlingMode.STRING, PgOid.BIT, 1, "1")).isEqualTo(true);
+
+        // varbit(1) follows the mode, unlike bit(1)
+        assertThat(bitsSchema(BitHandlingMode.STRING, PgOid.VARBIT, 1).name()).isEqualTo(BitString.LOGICAL_NAME);
+        assertThat(convertBits(BitHandlingMode.STRING, PgOid.VARBIT, 1, "1")).isEqualTo("1");
+    }
+
+    private static Column bitColumn(int oid, int length) {
+        return Column.editor()
+                .name("b")
+                .type(oid == PgOid.BIT ? "bit" : "varbit")
+                .jdbcType(Types.OTHER)
+                .nativeType(oid)
+                .length(length)
+                .optional(true)
+                .create();
+    }
+
+    private static PostgresValueConverter bitConverter(BitHandlingMode mode) {
+        return PostgresValueConverter.of(
+                new PostgresConnectorConfig(Configuration.create()
+                        .with(CommonConnectorConfig.TOPIC_PREFIX, "test")
+                        .with(PostgresConnectorConfig.BIT_HANDLING_MODE, mode)
+                        .build()),
+                StandardCharsets.UTF_8,
+                null);
+    }
+
+    private static Schema bitsSchema(BitHandlingMode mode, int oid, int length) {
+        return bitConverter(mode).schemaBuilder(bitColumn(oid, length)).build();
+    }
+
+    private static Object convertBits(BitHandlingMode mode, int oid, int length, String value) {
+        Column column = bitColumn(oid, length);
+        PostgresValueConverter converter = bitConverter(mode);
+        Field field = new Field("b", 0, converter.schemaBuilder(column).optional().build());
+        return converter.converter(column, field).convert(value);
     }
 }
