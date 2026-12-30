@@ -17,6 +17,7 @@ import org.junit.jupiter.api.TestTemplate;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.postgresql.util.PGobject;
 
+import io.debezium.connector.jdbc.JdbcSinkConnectorConfig;
 import io.debezium.connector.jdbc.junit.jupiter.PostgresSinkDatabaseContextProvider;
 import io.debezium.connector.jdbc.junit.jupiter.Sink;
 import io.debezium.connector.jdbc.junit.jupiter.WithPostgresExtension;
@@ -386,6 +387,65 @@ public class JdbcSinkPipelineToPostgresIT extends AbstractJdbcSinkPipelineIT {
                     assertColumn(sink, record, "data1", getTimeWithTimezoneType(source, false, 6));
                 },
                 ResultSet::getString);
+    }
+
+    @TestTemplate
+    @FixFor("debezium/dbz#3204")
+    @ForSource(value = SourceType.POSTGRES, reason = "Curve and polyhedral geometry types are PostGIS specific")
+    @WithPostgresExtension("postgis")
+    public void testGeometryDataTypeWithCurveAndPolyhedralValues(Source source, Sink sink) throws Exception {
+        final List<String> values = List.of(
+                "'SRID=4326;CIRCULARSTRING (0 0, 1 1, 2 0)'",
+                "'SRID=4326;COMPOUNDCURVE (CIRCULARSTRING (0 0, 1 1, 2 0), (2 0, 3 0))'",
+                "'SRID=4326;CURVEPOLYGON (CIRCULARSTRING (0 0, 4 0, 4 4, 0 4, 0 0))'",
+                "'SRID=4326;MULTICURVE ((0 0, 5 5), CIRCULARSTRING (4 0, 4 4, 8 4))'",
+                "'SRID=4326;MULTISURFACE (CURVEPOLYGON (CIRCULARSTRING (0 0, 4 0, 4 4, 0 4, 0 0)))'",
+                "'SRID=4326;POLYHEDRALSURFACE Z (((0 0 0, 0 1 0, 1 1 0, 0 0 0)))'",
+                "'SRID=4326;TIN Z (((0 0 0, 0 1 0, 1 1 0, 0 0 0)))'",
+                "'SRID=4326;TRIANGLE ((0 0, 0 1, 1 1, 0 0))'",
+                "'SRID=4326;GEOMETRYCOLLECTION (POINT (1 1), CIRCULARSTRING (0 0, 1 1, 2 0))'");
+
+        final List<Object> expectedValues = List.of(
+                List.of(4326, "01080000000300000000000000000000000000000000000000000000000000f03f000000000000f03f00000000000000" +
+                        "400000000000000000"),
+                List.of(4326, "01090000000200000001080000000300000000000000000000000000000000000000000000000000f03f000000000000" +
+                        "f03f00000000000000400000000000000000010200000002000000000000000000004000000000000000000000000000" +
+                        "0008400000000000000000"),
+                List.of(4326, "010a00000001000000010800000005000000000000000000000000000000000000000000000000001040000000000000" +
+                        "000000000000000010400000000000001040000000000000000000000000000010400000000000000000000000000000" +
+                        "0000"),
+                List.of(4326, "010b00000002000000010200000002000000000000000000000000000000000000000000000000001440000000000000" +
+                        "144001080000000300000000000000000010400000000000000000000000000000104000000000000010400000000000" +
+                        "0020400000000000001040"),
+                List.of(4326, "010c00000001000000010a00000001000000010800000005000000000000000000000000000000000000000000000000" +
+                        "001040000000000000000000000000000010400000000000001040000000000000000000000000000010400000000000" +
+                        "0000000000000000000000"),
+                List.of(4326, "010f00008001000000010300008001000000040000000000000000000000000000000000000000000000000000000000" +
+                        "000000000000000000000000f03f0000000000000000000000000000f03f000000000000f03f00000000000000000000" +
+                        "00000000000000000000000000000000000000000000"),
+                List.of(4326, "011000008001000000011100008001000000040000000000000000000000000000000000000000000000000000000000" +
+                        "000000000000000000000000f03f0000000000000000000000000000f03f000000000000f03f00000000000000000000" +
+                        "00000000000000000000000000000000000000000000"),
+                List.of(4326, "01110000000100000004000000000000000000000000000000000000000000000000000000000000000000f03f000000" +
+                        "000000f03f000000000000f03f00000000000000000000000000000000"),
+                List.of(4326, "0107000000020000000101000000000000000000f03f000000000000f03f010800000003000000000000000000000000" +
+                        "00000000000000000000000000f03f000000000000f03f00000000000000400000000000000000"));
+
+        assertDataTypesNonKeyOnly(source,
+                sink,
+                Collections.nCopies(values.size(), "postgis.geometry"),
+                values,
+                expectedValues,
+                (config) -> config.with(JdbcSinkConnectorConfig.POSTGRES_POSTGIS_SCHEMA, "postgis"),
+                (record) -> {
+                    for (int i = 0; i < values.size(); i++) {
+                        assertColumn(sink, record, "data" + i, getGeometryType());
+                    }
+                },
+                (rs, index) -> {
+                    final GeometryBytes value = getGeometryValues(rs, index);
+                    return List.of(value.getSrid(), HexConverter.convertToHexString(value.getBytes()));
+                });
     }
 
 }

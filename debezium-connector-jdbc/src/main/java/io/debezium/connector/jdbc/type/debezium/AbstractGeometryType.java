@@ -34,10 +34,14 @@ public abstract class AbstractGeometryType extends AbstractType {
         if (geometry == null) {
             return getNullGeometryBinding(index);
         }
-        else if (geometry.isEmptyGeometryCollection()) {
+        else if (isEmptyGeometryCollection(geometry)) {
             return getEmptyGeometryCollectionBinding(index, geometry);
         }
         return getGeometryBinding(index, geometry);
+    }
+
+    protected boolean isEmptyGeometryCollection(GeometryBytes geometry) {
+        return geometry.isEmptyGeometryCollection();
     }
 
     protected List<ValueBindDescriptor> getNullGeometryBinding(int index) {
