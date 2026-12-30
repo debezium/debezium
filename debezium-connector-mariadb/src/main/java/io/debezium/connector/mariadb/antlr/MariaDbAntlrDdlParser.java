@@ -22,6 +22,8 @@ import io.debezium.annotation.VisibleForTesting;
 import io.debezium.antlr.AntlrDdlParser;
 import io.debezium.antlr.AntlrDdlParserListener;
 import io.debezium.antlr.DataTypeResolver;
+import io.debezium.antlr.mysql.SqlMode;
+import io.debezium.antlr.mysql.SqlModes;
 import io.debezium.connector.binlog.BinlogConnectorConfig.RealHandlingMode;
 import io.debezium.connector.binlog.charset.BinlogCharsetRegistry;
 import io.debezium.connector.binlog.jdbc.BinlogSystemVariables;
@@ -115,6 +117,17 @@ public class MariaDbAntlrDdlParser extends AntlrDdlParser<MariaDBLexer, MariaDBP
             value.append(StringLiteralParser.parse(literal.getText(), noBackslashEscapes));
         }
         return value.toString();
+    }
+
+    /**
+     * Whether the literal is a quoted column reference, such as {@code DEFAULT `col`}, which the grammar
+     * also classifies as a string literal.
+     */
+    public boolean isColumnReference(MariaDBParser.StringLiteralContext context) {
+        final var sqlMode = systemVariables.getVariable("sql_mode");
+        final boolean ansiQuotes = sqlMode != null && SqlModes.sqlModeFromString(sqlMode).contains(SqlMode.AnsiQuotes);
+        return context.STRING_LITERAL().stream()
+                .anyMatch(part -> part.getText().startsWith("`") || (ansiQuotes && part.getText().startsWith("\"")));
     }
 
     @Override
