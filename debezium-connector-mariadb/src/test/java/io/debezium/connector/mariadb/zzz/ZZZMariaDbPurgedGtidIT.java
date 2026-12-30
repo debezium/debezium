@@ -99,7 +99,7 @@ public class ZZZMariaDbPurgedGtidIT extends AbstractBinlogConnectorIT<MariaDbCon
     }
 
     @Test
-    @FixFor("debezium/dbz#1384")
+    @FixFor({ "debezium/dbz#1384", "debezium/dbz#3414" })
     public void shouldFailOnStartWhenRequiredBinlogsWerePurgedAndSnapshotNotAllowed() throws Exception {
         final LogInterceptor logInterceptor = new LogInterceptor(ZZZMariaDbPurgedGtidIT.class);
         final Configuration config = DATABASE.defaultConfig()
@@ -137,9 +137,12 @@ public class ZZZMariaDbPurgedGtidIT extends AbstractBinlogConnectorIT<MariaDbCon
             try (JdbcConnection connection = db.connect()) {
                 // make sure there's a new log file, then purge all log files other than the last one
                 connection.execute("FLUSH LOGS");
-                final List<String> binlogs = getBinlogs(connection);
-                connection.execute("PURGE BINARY LOGS TO '" + binlogs.get(binlogs.size() - 1) + "'");
-                Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> getBinlogs(connection).size() == 1);
+                // PURGE stops at a log not yet checkpointed or still read by a dump thread, so repeat it
+                Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> {
+                    final List<String> binlogs = getBinlogs(connection);
+                    connection.execute("PURGE BINARY LOGS TO '" + binlogs.get(binlogs.size() - 1) + "'");
+                    return getBinlogs(connection).size() == 1;
+                });
             }
         }
     }
