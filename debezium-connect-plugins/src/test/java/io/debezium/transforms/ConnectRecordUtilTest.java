@@ -195,4 +195,32 @@ public class ConnectRecordUtilTest {
         assertThat(rightMeta.schema().field("leftOnly")).isNull();
         assertThat(rightMeta.getString("rightOnly")).isEqualTo("r-val");
     }
+
+    @Test
+    @FixFor("debezium/dbz#3406")
+    public void testAddMultiLevelNewParentsWithMultipleLeafFields() {
+        List<ConnectRecordUtil.NewEntry> newFields = List.of(
+                new ConnectRecordUtil.NewEntry("after.meta.trace.id", Schema.STRING_SCHEMA, "trace-1"),
+                new ConnectRecordUtil.NewEntry("after.meta.trace.span", Schema.STRING_SCHEMA, "span-1"),
+                new ConnectRecordUtil.NewEntry("rootMeta.trace.id", Schema.STRING_SCHEMA, "root-trace"));
+        Schema newSchema = ConnectRecordUtil.makeNewSchema(PAYLOAD.schema(), newFields);
+        Struct newValue = ConnectRecordUtil.makeUpdatedValue(PAYLOAD, newFields, newSchema);
+
+        Struct trace = newValue.getStruct("after").getStruct("meta").getStruct("trace");
+        assertThat(trace.getString("id")).isEqualTo("trace-1");
+        assertThat(trace.getString("span")).isEqualTo("span-1");
+        assertThat(newValue.getStruct("rootMeta").getStruct("trace").getString("id")).isEqualTo("root-trace");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3406")
+    public void testAddDuplicateNestedFieldUnderNewParentUsesLastValue() {
+        List<ConnectRecordUtil.NewEntry> newFields = List.of(
+                new ConnectRecordUtil.NewEntry("after.meta.traceId", Schema.STRING_SCHEMA, "first"),
+                new ConnectRecordUtil.NewEntry("after.meta.traceId", Schema.STRING_SCHEMA, "second"));
+        Schema newSchema = ConnectRecordUtil.makeNewSchema(PAYLOAD.schema(), newFields);
+        Struct newValue = ConnectRecordUtil.makeUpdatedValue(PAYLOAD, newFields, newSchema);
+
+        assertThat(newValue.getStruct("after").getStruct("meta").getString("traceId")).isEqualTo("second");
+    }
 }
