@@ -174,10 +174,12 @@ public class GeneralDatabaseDialect implements DatabaseDialect {
         final TableDescriptor.Builder table = TableDescriptor.builder();
 
         final DatabaseMetaData metadata = connection.getMetaData();
+        final String schemaName;
         try (ResultSet rs = metadata.getTables(collectionId.realm(), collectionId.namespace(), collectionId.name(), null)) {
             if (rs.next()) {
+                schemaName = rs.getString(2);
                 table.catalogName(rs.getString(1));
-                table.schemaName(rs.getString(2));
+                table.schemaName(schemaName);
                 table.tableName(collectionId.name());
 
                 final String tableType = rs.getString(4);
@@ -230,7 +232,16 @@ public class GeneralDatabaseDialect implements DatabaseDialect {
                 table.column(column);
             }
         }
+        readGeneratedAlwaysIdentityColumnNames(connection, schemaName, collectionId.name()).forEach(table::generatedAlwaysIdentityColumn);
         return table.build();
+    }
+
+    /**
+     * Returns the columns that reject any value but {@code DEFAULT} in an {@code UPDATE}, which
+     * JDBC metadata does not report.
+     */
+    protected Set<String> readGeneratedAlwaysIdentityColumnNames(Connection connection, String schemaName, String tableName) throws SQLException {
+        return Set.of();
     }
 
     @Override
