@@ -659,6 +659,7 @@ Olivier Chédru
 Olivier Jacquemart
 Olivier Lemasle
 Omar Al-Safi
+Omar Elmelegy
 Omkar Mehta
 Ondrej Babec
 Oren Elias
