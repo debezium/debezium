@@ -28,6 +28,7 @@ import io.debezium.connector.oracle.OraclePartition;
 import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.jdbc.OracleConnectionFactory;
 import io.debezium.connector.oracle.logminer.AbstractLogMinerStreamingChangeEventSource;
+import io.debezium.connector.oracle.logminer.ColumnDictionaryChanges;
 import io.debezium.connector.oracle.logminer.LogMinerChangeRecordEmitter;
 import io.debezium.connector.oracle.logminer.LogMinerStreamingChangeEventSourceMetrics;
 import io.debezium.connector.oracle.logminer.StatementGroupCommitConsumer;
@@ -64,6 +65,9 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
     private final boolean includeSql;
     private final StatementGroupCommitConsumer accumulator;
     private final List<LogMinerEventRow> ddlQueue = new ArrayList<>();
+    // The changes to SYS.COL$ of the transaction being read, which come before or after its DDL
+    private final ColumnDictionaryChanges columnDictionaryChanges = new ColumnDictionaryChanges();
+    private String columnDictionaryTransactionId;
     private final ResumePositionProvider resumePositionProvider;
 
     private boolean skipCurrentTransaction = false;
@@ -246,6 +250,18 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
         resolveRowEvent(event, resolved -> enqueueEvent(event, resolved));
     }
 
+    /**
+     * Clears the positions that the changes to {@code SYS.COL$} of the transaction just read renumbered without a
+     * schema change being applied with them, and forgets the changes.
+     */
+    private void completeColumnDictionaryChanges() {
+        if (!columnDictionaryChanges.isEmpty()) {
+            clearSegmentColumnIdsChangedWithoutSchemaChange(columnDictionaryChanges);
+            columnDictionaryChanges.clear();
+        }
+        columnDictionaryTransactionId = null;
+    }
+
     @Override
     protected void enqueueEvent(LogMinerEventRow event, LogMinerEvent dispatchedEvent) throws InterruptedException {
         getMetrics().calculateLagFromSource(event.getChangeTime());
@@ -339,6 +355,22 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
 
     @Override
     protected void processEvent(LogMinerEventRow event) throws SQLException, InterruptedException {
+        if (!columnDictionaryChanges.isEmpty() && !Objects.equals(event.getTransactionId(), columnDictionaryTransactionId)) {
+            // The transaction of the changes ended without a COMMIT that the query returned, such as one of an
+            // excluded user, and the rows of each committed transaction are returned together
+            completeColumnDictionaryChanges();
+        }
+
+        if (isColumnDictionaryChange(event.getTableId())) {
+            // Kept even when the transaction is skipped for its user or client, whose DDL is then not applied, so that
+            // the positions it changes are cleared
+            if (!event.isRollbackFlag() && !hasEventBeenProcessed(event) && !super.isEventSkipped(event) && !isEventIncludedInSnapshot(event)) {
+                addColumnDictionaryChange(columnDictionaryChanges, event.getRedoSql());
+                columnDictionaryTransactionId = event.getTransactionId();
+            }
+            return;
+        }
+
         super.processEvent(event);
 
         // Regardless of whether events are processed, we should always update the lastCommitScn
@@ -449,6 +481,7 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
         if (!ddlQueue.isEmpty()) {
             dispatchSchemaChanges();
         }
+        completeColumnDictionaryChanges();
 
         final int numEvents = accumulator.getTotalEvents();
         accumulator.close();
@@ -621,7 +654,7 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
      */
     private void dispatchSchemaChanges() throws InterruptedException {
         for (LogMinerEventRow event : ddlQueue) {
-            dispatchSchemaChangeEventInternal(event);
+            dispatchSchemaChangeEventInternal(event, columnDictionaryChanges);
         }
         ddlQueue.clear();
     }
@@ -648,5 +681,7 @@ public class UnbufferedLogMinerStreamingChangeEventSource extends AbstractLogMin
             });
             ddlQueue.clear();
         }
+        columnDictionaryChanges.clear();
+        columnDictionaryTransactionId = null;
     }
 }

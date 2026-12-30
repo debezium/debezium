@@ -111,6 +111,9 @@ public class XstreamStreamingChangeEventSource implements StreamingChangeEventSo
 
         this.effectiveOffset = offsetContext;
 
+        // XStream does not report the changes to column positions that LogMiner's hybrid strategy relies on
+        schema.clearSegmentColumnIds(partition, offsetContext);
+
         LcrEventHandler eventHandler = new LcrEventHandler(connectorConfig, errorHandler, dispatcher, clock, schema,
                 partition, offsetContext, isTableCaseInsensitive(), this, streamingMetrics);
 

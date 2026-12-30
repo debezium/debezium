@@ -136,6 +136,9 @@ public class OpenLogReplicatorStreamingChangeEventSource implements StreamingCha
             this.partition = partition;
             this.offsetContext = offsetContext;
 
+            // OpenLogReplicator does not report the changes to column positions that LogMiner's hybrid strategy relies on
+            schema.clearSegmentColumnIds(partition, offsetContext);
+
             final Scn startScn = connectorConfig.getAdapter().getOffsetScn(offsetContext);
             final Long offsetScnIndex = offsetContext.getScnIndex();
 

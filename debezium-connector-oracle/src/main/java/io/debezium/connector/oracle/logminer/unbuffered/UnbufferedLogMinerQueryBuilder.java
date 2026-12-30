@@ -28,15 +28,17 @@ public class UnbufferedLogMinerQueryBuilder extends AbstractLogMinerQueryBuilder
 
         // For DDL operations, the COMMIT_SCN column is NULL when using COMMITTED_DATA_ONLY mode,
         // and so we use the INFO field combined with the COMMIT_SCN field to retrieve those
-        // specific rows.
-        predicates.append("(COMMIT_SCN >= ? AND COMMIT_SCN < ? OR (COMMIT_SCN IS NULL AND INFO IN (' DDL', 'USER DDL (PlSql=0 RecDep=0)')))");
+        // specific rows. The changes to SYS.COL$ that a DDL operation records before its DDL
+        // row, such as those of a CREATE TABLE or a DROP COLUMN, have no COMMIT_SCN either.
+        predicates.append("(COMMIT_SCN >= ? AND COMMIT_SCN < ? OR (COMMIT_SCN IS NULL AND (INFO IN (' DDL', 'USER DDL (PlSql=0 RecDep=0)') OR ")
+                .append(COLUMN_DICTIONARY_PREDICATE).append(")))");
 
         final String multiTenantPredicate = getMultiTenantPredicate();
         if (!Strings.isNullOrEmpty(multiTenantPredicate)) {
             predicates.append(" AND ").append(multiTenantPredicate);
         }
 
-        predicates.append(" AND OPERATION_CODE IN (").append(getOperationCodes()).append(")");
+        predicates.append(" AND ((OPERATION_CODE IN (").append(getOperationCodes()).append(")");
 
         final String userNamePredicate = getUserNamePredicate();
         if (!Strings.isNullOrEmpty(userNamePredicate)) {
@@ -57,6 +59,8 @@ public class UnbufferedLogMinerQueryBuilder extends AbstractLogMinerQueryBuilder
         if (!Strings.isNullOrEmpty(schemaNamePredicate)) {
             predicates.append(" AND ").append(schemaNamePredicate);
         }
+
+        predicates.append(") OR ").append(COLUMN_DICTIONARY_PREDICATE).append(")");
 
         return predicates.toString();
     }

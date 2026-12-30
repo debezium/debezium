@@ -6,6 +6,7 @@
 package io.debezium.connector.oracle;
 
 import java.nio.ByteBuffer;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -24,6 +25,7 @@ import io.debezium.connector.common.CdcSourceTaskContext;
 import io.debezium.connector.oracle.StreamingAdapter.TableNameCaseSensitivity;
 import io.debezium.connector.oracle.antlr.OracleDdlParser;
 import io.debezium.connector.oracle.relational.OracleColumn;
+import io.debezium.connector.oracle.relational.SegmentColumnIds;
 import io.debezium.relational.Attribute;
 import io.debezium.relational.Column;
 import io.debezium.relational.CustomConverterRegistry;
@@ -145,6 +147,50 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
                 schemaChange.getTables().stream().map(Table::id).anyMatch(getTableFilter()::isIncluded)) {
             LOGGER.debug("Recorded DDL statements for database '{}': {}", schemaChange.getDatabase(), schemaChange.getDdl());
             record(schemaChange, schemaChange.getTableChanges());
+        }
+    }
+
+    /**
+     * Clears the row data positions of every table, see {@link SegmentColumnIds}, and records that in the schema
+     * history without a schema change event. A streaming adapter that cannot keep the positions current through
+     * schema changes calls this when it starts, so that positions it would leave stale are never used again after
+     * the connector is switched back to an adapter that uses them.
+     *
+     * @param partition the partition, should not be {@code null}
+     * @param offsetContext the offset the history records are written at, should not be {@code null}
+     */
+    public void clearSegmentColumnIds(OraclePartition partition, OracleOffsetContext offsetContext) {
+        int cleared = 0;
+        for (TableId tableId : new ArrayList<>(tables().tableIds())) {
+            final Table table = tables().forTable(tableId);
+            if (table != null && SegmentColumnIds.hasAny(table)) {
+                offsetContext.tableEvent(tableId, Instant.now());
+                applySchemaChange(SchemaChangeEvent.ofAlter(partition, offsetContext, tableId.catalog(), tableId.schema(), null,
+                        SegmentColumnIds.clear(table)));
+                cleared++;
+            }
+        }
+        if (cleared > 0) {
+            LOGGER.info("Cleared the column positions of {} table(s), which this adapter does not keep current.", cleared);
+        }
+    }
+
+    /**
+     * Clears the row data positions of a table, see {@link SegmentColumnIds}, and records that in the schema history
+     * without a schema change event, for a change of the positions that no schema change of the table came with.
+     *
+     * @param partition the partition, should not be {@code null}
+     * @param offsetContext the offset the history record is written at, should not be {@code null}
+     * @param tableId the table, should not be {@code null}
+     */
+    public void clearSegmentColumnIds(OraclePartition partition, OracleOffsetContext offsetContext, TableId tableId) {
+        final Table table = tables().forTable(tableId);
+        if (table != null && SegmentColumnIds.hasAny(table)) {
+            LOGGER.warn("The column positions of table '{}' changed without a schema change the connector applied, so they are "
+                    + "cleared and LogMiner rows that it cannot describe are mapped to the table's columns by their order.", tableId);
+            offsetContext.tableEvent(tableId, Instant.now());
+            applySchemaChange(SchemaChangeEvent.ofAlter(partition, offsetContext, tableId.catalog(), tableId.schema(), null,
+                    SegmentColumnIds.clear(table)));
         }
     }
 
