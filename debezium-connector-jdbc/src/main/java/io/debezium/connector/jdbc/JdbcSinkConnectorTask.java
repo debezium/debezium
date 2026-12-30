@@ -110,6 +110,7 @@ public class JdbcSinkConnectorTask extends SinkTask {
     public void start(Map<String, String> props) {
         stateLock.lock();
 
+        boolean starting = false;
         try {
             final JdbcSinkConnectorConfig config = new JdbcSinkConnectorConfig(props);
             String connectorName = Strings.defaultIfBlank(props.get(ConfigurationNames.CONNECTOR_NAME_PROPERTY), config.getConnectorName());
@@ -121,6 +122,7 @@ public class JdbcSinkConnectorTask extends SinkTask {
                 LOGGER.info("Connector has already been started");
                 return;
             }
+            starting = true;
 
             DebeziumOpenLineageEmitter.emit(connectorContext, DebeziumTaskState.INITIAL);
 
@@ -155,8 +157,28 @@ public class JdbcSinkConnectorTask extends SinkTask {
             changeEventSink = new JdbcChangeEventSink(config, session, dialect, recordWriter, connectorContext, metrics, errorReporter);
             DebeziumOpenLineageEmitter.emit(connectorContext, DebeziumTaskState.RUNNING);
         }
+        catch (Throwable t) {
+            // An invalid second start must not stop a task that is already running
+            if (starting) {
+                stopAfterFailedStart(t);
+            }
+            throw t;
+        }
         finally {
             stateLock.unlock();
+        }
+    }
+
+    private void stopAfterFailedStart(Throwable startFailure) {
+        try {
+            stop();
+        }
+        catch (Exception e) {
+            // Keep the reason why the start failed as the primary error
+            startFailure.addSuppressed(e);
+        }
+        finally {
+            state.set(State.STOPPED);
         }
     }
 
@@ -287,13 +309,6 @@ public class JdbcSinkConnectorTask extends SinkTask {
                 changeEventSink.close();
                 try {
                     DebeziumOpenLineageEmitter.emit(connectorContext, DebeziumTaskState.STOPPED);
-                    if (sessionFactory != null && sessionFactory.isOpen()) {
-                        LOGGER.info("Closing the session factory");
-                        sessionFactory.close();
-                    }
-                    else {
-                        LOGGER.info("Session factory already closed");
-                    }
                 }
                 catch (Exception e) {
                     LOGGER.error("Failed to gracefully close resources.", e);
@@ -301,6 +316,8 @@ public class JdbcSinkConnectorTask extends SinkTask {
             }
         }
         finally {
+            // The connection pool must be closed even if the start failed before the sink was created
+            closeSessionFactory();
             if (previousPutException != null) {
                 previousPutException = null;
             }
@@ -309,7 +326,24 @@ public class JdbcSinkConnectorTask extends SinkTask {
             }
             metrics = null;
             stateLock.unlock();
-            DebeziumOpenLineageEmitter.cleanup(connectorContext);
+            if (connectorContext != null) {
+                DebeziumOpenLineageEmitter.cleanup(connectorContext);
+            }
+        }
+    }
+
+    private void closeSessionFactory() {
+        try {
+            if (sessionFactory != null && sessionFactory.isOpen()) {
+                LOGGER.info("Closing the session factory");
+                sessionFactory.close();
+            }
+            else {
+                LOGGER.info("Session factory already closed");
+            }
+        }
+        catch (Exception e) {
+            LOGGER.error("Failed to gracefully close resources.", e);
         }
     }
 

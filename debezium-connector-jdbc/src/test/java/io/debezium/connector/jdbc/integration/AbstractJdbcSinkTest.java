@@ -156,8 +156,8 @@ public abstract class AbstractJdbcSinkTest extends AbstractBaseJdbcSinkTest {
             sinkTask.start(properties);
         }
         catch (Exception e) {
-            sinkTask = null;
-            sinkConnector = null;
+            // Kafka Connect also stops a task that failed to start
+            stopSinkConnector();
             throw new RuntimeException(e);
         }
     }
