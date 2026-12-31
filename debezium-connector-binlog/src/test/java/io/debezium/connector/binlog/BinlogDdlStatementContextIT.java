@@ -100,7 +100,7 @@ public abstract class BinlogDdlStatementContextIT<C extends SourceConnector> ext
     }
 
     @Test
-    void shouldContainWholeSecondsWithoutFractionalSeconds() throws Exception {
+    void shouldMatchStoredSecondsWithoutFractionalSeconds() throws Exception {
         try (BinlogTestConnection connection = getTestDatabaseConnection(DATABASE.getDatabaseName())) {
             connection.execute("CREATE TABLE t (id INT PRIMARY KEY)", "INSERT INTO t VALUES (1)");
             startConnector();
@@ -110,6 +110,25 @@ public abstract class BinlogDdlStatementContextIT<C extends SourceConnector> ext
             final long statementTime = consumeDdl("ALTER TABLE t ").getInt64("statement_ts_us");
             assertThat(microseconds(connection, "SELECT UNIX_TIMESTAMP(c) FROM t"))
                     .containsExactly(TimeUnit.MICROSECONDS.toSeconds(statementTime) * 1_000_000);
+            if (!isMariaDb()) {
+                // MariaDB can record microseconds that the statement does not use, MySQL does not
+                assertThat(statementTime % 1_000_000).isZero();
+            }
+        }
+    }
+
+    @Test
+    void shouldContainSystemTimeZoneAsRecorded() throws Exception {
+        try (BinlogTestConnection connection = getTestDatabaseConnection(DATABASE.getDatabaseName())) {
+            connection.execute("CREATE TABLE t (id INT PRIMARY KEY)", "INSERT INTO t VALUES (1)");
+            startConnector();
+
+            connection.execute("SET time_zone = 'SYSTEM'", "ALTER TABLE t ADD COLUMN c DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6)");
+
+            final Struct value = consumeDdl("ALTER TABLE t ");
+            assertThat(value.getString("statement_time_zone")).isEqualTo("SYSTEM");
+            // the stored value is in the time zone of the server, which the event does not contain
+            assertThat(microseconds(connection, "SELECT UNIX_TIMESTAMP(c) FROM t")).containsExactly(value.getInt64("statement_ts_us"));
         }
     }
 

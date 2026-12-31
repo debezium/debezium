@@ -402,7 +402,7 @@ The message contains a logical representation of the table schema.
       }
     ],
     "statement_ts_us": 1651535750000000,
-    "statement_time_zone": "+00:00"
+    "statement_time_zone": null
   }
 }
 
@@ -443,6 +443,8 @@ The value is `null` for events that the connector emits during a snapshot.
 `statement_time_zone`::
 The time zone of the session that ran the DDL statement, as recorded in the binlog, for example, `+09:00`, `Asia/Seoul`, or `SYSTEM`.
 Values in `DATETIME` columns, and conversions between `DATETIME` and `TIMESTAMP`, depend on this time zone.
+The value `SYSTEM` means that the session used the system time zone of the source server.
+The event does not contain that time zone, so consumers that need it must obtain it separately, for example, from the `system_time_zone` variable of the source server.
 The value is `null` if the server did not record a time zone for the statement, and for events that the connector emits during a snapshot.
 
 `tableChanges`::
