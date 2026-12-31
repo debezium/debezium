@@ -6,12 +6,16 @@
 package io.debezium.connector.mongodb.transforms;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
+import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.errors.DataException;
 import org.bson.BsonDocument;
@@ -29,6 +33,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.debezium.connector.mongodb.transforms.MongoToRelationalMapper.JsonOutputMode;
+import io.debezium.connector.mongodb.transforms.MongoToRelationalMapper.UnsupportedSourceTypeHandlingMode;
 import io.debezium.doc.FixFor;
 
 class MongoDocumentMappingJsonTest {
@@ -39,6 +44,14 @@ class MongoDocumentMappingJsonTest {
              "selected":{"path":"/v","type":"io.debezium.data.Json"},
              "alias":{"path":"/v","type":"io.debezium.data.Json"}}
             """;
+    private static final String STRING_MAPPING = """
+            {"document":{"path":"","type":"string"},
+             "selected":{"path":"/v","type":"string"},
+             "json":{"path":"/v","type":"io.debezium.data.Json"}}
+            """;
+    private static final String SELECTED_STRING_MAPPING = "{\"selected\":{\"path\":\"/v\",\"type\":\"string\"}}";
+    private static final Set<BsonType> STRING_TYPES = EnumSet.of(BsonType.STRING, BsonType.OBJECT_ID, BsonType.INT32, BsonType.INT64,
+            BsonType.DOUBLE, BsonType.DECIMAL128, BsonType.BOOLEAN, BsonType.DATE_TIME);
 
     @ParameterizedTest
     @ValueSource(strings = {
@@ -206,6 +219,221 @@ class MongoDocumentMappingJsonTest {
                 .isInstanceOf(DataException.class)
                 .hasMessageContaining("selected")
                 .hasRootCauseMessage("Unexpected trailing content in the incoming MongoDB document JSON");
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = JsonMode.class, names = { "STRICT", "RELAXED", "EXTENDED" })
+    @FixFor("debezium/dbz#3019")
+    void shouldWriteUnsupportedStringValuesAsJson(JsonMode inputMode) {
+        final var settings = JsonWriterSettings.builder().outputMode(inputMode).build();
+        for (var entry : MongoBsonTypeTestData.values().entrySet()) {
+            final var json = new BsonDocument("v", entry.getValue()).toJson(settings);
+            final var parsed = BsonDocument.parse(json);
+            for (JsonOutputMode outputMode : JsonOutputMode.values()) {
+                final var mapping = new MongoDocumentMapping("shop.orders", STRING_MAPPING, outputMode, UnsupportedSourceTypeHandlingMode.JSON);
+                final var result = convert(mapping, json);
+                final var description = inputMode + " / " + outputMode + " / " + entry.getKey();
+                // The root pointer selects a document, so it uses the same representation as a root-pointer JSON field.
+                assertThat(result.getString("document")).as(description).isEqualTo(outputMode == JsonOutputMode.INPUT ? json : parsed.toJson(CANONICAL));
+                final var selected = parsed.get("v");
+                if (selected.isNull()) {
+                    assertThat(result.get("selected")).as(description).isNull();
+                }
+                else if (STRING_TYPES.contains(selected.getBsonType())) {
+                    final var unchanged = convert(new MongoDocumentMapping("shop.orders", SELECTED_STRING_MAPPING, outputMode), json);
+                    assertThat(result.getString("selected")).as(description).isEqualTo(unchanged.getString("selected"));
+                }
+                else {
+                    assertThat(result.getString("selected")).as(description).isEqualTo(result.getString("json"));
+                }
+                assertThat(mapping.schema().field("selected").schema()).isEqualTo(Schema.OPTIONAL_STRING_SCHEMA);
+            }
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3019")
+    void shouldRejectUnsupportedStringValuesByDefault() {
+        final var mapping = new MongoDocumentMapping("shop.orders", SELECTED_STRING_MAPPING);
+        for (var entry : MongoBsonTypeTestData.values().entrySet()) {
+            final var value = entry.getValue();
+            final var json = new BsonDocument("v", value).toJson(CANONICAL);
+            if (value.isNull() || STRING_TYPES.contains(value.getBsonType())) {
+                assertThatCode(() -> convert(mapping, json)).as(entry.getKey()).doesNotThrowAnyException();
+            }
+            else {
+                assertThatThrownBy(() -> convert(mapping, json)).as(entry.getKey())
+                        .isInstanceOf(DataException.class)
+                        .hasMessageContaining("selected")
+                        .rootCause().hasMessageContaining("unsupported.source.type.handling.mode");
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {
+            "\"abc\"|abc",
+            "{\"$oid\":\"507f1f77bcf86cd799439011\"}|507f1f77bcf86cd799439011",
+            "{\"$numberInt\":\"42\"}|42",
+            "{\"$numberLong\":\"4294967296\"}|4294967296",
+            "{\"$numberDouble\":\"1.25\"}|1.25",
+            "{\"$numberDecimal\":\"19.90\"}|19.90",
+            "true|true",
+            "{\"$date\":0}|1970-01-01T00:00:00Z"
+    }, delimiter = '|')
+    @FixFor("debezium/dbz#3019")
+    void shouldPreserveScalarStringConversions(String value, String expected) {
+        final var json = "{\"v\":" + value + "}";
+        for (JsonOutputMode output : JsonOutputMode.values()) {
+            for (UnsupportedSourceTypeHandlingMode mode : UnsupportedSourceTypeHandlingMode.values()) {
+                final var mapping = new MongoDocumentMapping("shop.orders", SELECTED_STRING_MAPPING, output, mode);
+                assertThat(convert(mapping, json).getString("selected")).as("%s / %s", output, mode).isEqualTo(expected);
+            }
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3019")
+    void shouldExtractOnlyRequiredInputJsonFragmentsPerDocument() {
+        final var mapping = new MongoDocumentMapping("shop.orders", """
+                {"document":{"path":"","type":"string"},
+                 "name":{"path":"/name","type":"string"},
+                 "name_json":{"path":"/name","type":"io.debezium.data.Json"},
+                 "text":{"path":"/text","type":"string"},
+                 "tags":{"path":"/tags","type":"string"},
+                 "wrapper":{"path":"/payload/$binary/base64","type":"string"},
+                 "missing":{"path":"/missing","type":"string"},
+                 "nil":{"path":"/nil","type":"string"}}
+                """, JsonOutputMode.INPUT, UnsupportedSourceTypeHandlingMode.JSON);
+        final var json = """
+                {"name":"red","text":"plain","tags":[ 1 ],"payload":{"$binary":{"base64":"AQID","subType":"00"}},"nil":null}
+                """;
+        assertThat(mapping.inputJsonPaths(BsonDocument.parse(json))).containsExactlyInAnyOrder("/name", "/tags");
+        final var result = convert(mapping, json);
+        assertThat(result.getString("name")).isEqualTo("red");
+        assertThat(result.getString("name_json")).isEqualTo("\"red\"");
+        assertThat(result.getString("tags")).isEqualTo("[ 1 ]");
+        assertThat(result.get("wrapper")).isNull();
+
+        final var next = BsonDocument.parse("{\"name\":\"blue\",\"text\":{},\"tags\":\"red\"}");
+        assertThat(mapping.inputJsonPaths(next)).containsExactlyInAnyOrder("/name", "/text");
+    }
+
+    @ParameterizedTest
+    @EnumSource(JsonOutputMode.class)
+    @FixFor("debezium/dbz#3019")
+    void shouldKeepStringMappingWorkingWhenFieldChangesType(JsonOutputMode mode) {
+        final var mapping = new MongoDocumentMapping("shop.orders", """
+                {"tags":{"path":"/tags","type":"string"},"first":{"path":"/tags/0","type":"string"}}
+                """, mode, UnsupportedSourceTypeHandlingMode.JSON);
+        final boolean input = mode == JsonOutputMode.INPUT;
+        assertThat(convert(mapping, "{\"tags\":\"red\"}").getString("tags")).isEqualTo("red");
+        final var array = convert(mapping, "{\"tags\":[\"red\",{\"$numberLong\":\"2\"}]}");
+        assertThat(array.getString("tags")).isEqualTo(input ? "[\"red\",{\"$numberLong\":\"2\"}]" : "[\"red\", {\"$numberLong\": \"2\"}]");
+        assertThat(array.getString("first")).isEqualTo("red");
+        final var nested = convert(mapping, "{\"tags\":[[1],{\"color\":\"red\"}]}");
+        assertThat(nested.getString("tags")).isEqualTo(input ? "[[1],{\"color\":\"red\"}]" : "[[{\"$numberInt\": \"1\"}], {\"color\": \"red\"}]");
+        assertThat(nested.getString("first")).isEqualTo(input ? "[1]" : "[{\"$numberInt\": \"1\"}]");
+        final var document = convert(mapping, "{\"tags\":{\"color\":\"red\"}}");
+        assertThat(document.getString("tags")).isEqualTo(input ? "{\"color\":\"red\"}" : "{\"color\": \"red\"}");
+        assertThat(document.get("first")).isNull();
+        assertThat(convert(mapping, "{\"tags\":[]}").getString("tags")).isEqualTo("[]");
+        assertThat(convert(mapping, "{\"tags\":{}}").getString("tags")).isEqualTo("{}");
+        assertThat(convert(mapping, "{\"tags\":null}").get("tags")).isNull();
+        assertThat(convert(mapping, "{}").get("tags")).isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3019")
+    void shouldNotApplyStringJsonFallbackToOtherTypes() {
+        for (String type : List.of("io.debezium.data.Uuid", "io.debezium.time.ZonedTimestamp", "int64", "bytes")) {
+            final var mapping = new MongoDocumentMapping("shop.orders", "{\"selected\":{\"path\":\"/v\",\"type\":\"" + type + "\"}}",
+                    JsonOutputMode.CANONICAL, UnsupportedSourceTypeHandlingMode.JSON);
+            assertThatThrownBy(() -> convert(mapping, "{\"v\":[1]}")).as(type)
+                    .isInstanceOf(DataException.class)
+                    .hasMessageContaining("selected");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(JsonOutputMode.class)
+    @FixFor("debezium/dbz#3019")
+    void shouldPreferFieldHandlingModeOverTransformationSetting(JsonOutputMode outputMode) {
+        final var definition = """
+                {"inherited":{"path":"/v","type":"string"},
+                 "strict":{"path":"/v","type":"string","unsupported.source.type.handling.mode":"fail"},
+                 "lenient":{"path":"/v","type":"string","unsupported.source.type.handling.mode":"json"}}
+                """;
+        final var array = "{\"v\":[1]}";
+        for (UnsupportedSourceTypeHandlingMode global : UnsupportedSourceTypeHandlingMode.values()) {
+            final var mapping = new MongoDocumentMapping("shop.orders", definition, outputMode, global);
+            // Supported values are the same whichever mode a field uses.
+            final var scalar = convert(mapping, "{\"v\":\"red\"}");
+            assertThat(List.of(scalar.getString("inherited"), scalar.getString("strict"), scalar.getString("lenient"))).containsOnly("red");
+            // The strict field fails first, so a mapping without it shows the other fields.
+            assertThatThrownBy(() -> convert(mapping, array)).as(global.getValue())
+                    .isInstanceOf(DataException.class)
+                    .hasMessageContaining(global == UnsupportedSourceTypeHandlingMode.JSON ? "'strict'" : "'inherited'");
+            assertThat(mapping.schema().field("lenient").schema()).isEqualTo(Schema.OPTIONAL_STRING_SCHEMA);
+        }
+        final var lenientOnly = new MongoDocumentMapping("shop.orders", """
+                {"lenient":{"path":"/v","type":"string","unsupported.source.type.handling.mode":"json"},
+                 "json":{"path":"/v","type":"io.debezium.data.Json"}}
+                """, outputMode, UnsupportedSourceTypeHandlingMode.FAIL);
+        final var result = convert(lenientOnly, array);
+        assertThat(result.getString("lenient")).isEqualTo(outputMode == JsonOutputMode.INPUT ? "[1]" : "[{\"$numberInt\": \"1\"}]");
+        assertThat(result.getString("lenient")).isEqualTo(result.getString("json"));
+        final var strictOnly = new MongoDocumentMapping("shop.orders", """
+                {"strict":{"path":"/v","type":"string","unsupported.source.type.handling.mode":"fail"}}
+                """, outputMode, UnsupportedSourceTypeHandlingMode.JSON);
+        assertThatThrownBy(() -> convert(strictOnly, array)).isInstanceOf(DataException.class).hasMessageContaining("'strict'");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3019")
+    void shouldAcceptFieldHandlingModeValues() {
+        for (String mode : List.of("fail", "json", "FAIL", "JSON", " json ")) {
+            assertThatCode(() -> new MongoDocumentMapping("shop.orders",
+                    "{\"selected\":{\"path\":\"/v\",\"type\":\"string\",\"unsupported.source.type.handling.mode\":\"" + mode + "\"}}"))
+                    .as(mode).doesNotThrowAnyException();
+        }
+        // The fail mode is the behavior of every type, so any field can state it.
+        for (String type : List.of("int64", "bytes", "io.debezium.data.Json", "io.debezium.data.Uuid", "io.debezium.time.ZonedTimestamp")) {
+            final var mapping = new MongoDocumentMapping("shop.orders",
+                    "{\"selected\":{\"path\":\"/v\",\"type\":\"" + type + "\",\"unsupported.source.type.handling.mode\":\"fail\"}}",
+                    JsonOutputMode.CANONICAL, UnsupportedSourceTypeHandlingMode.JSON);
+            assertThat(mapping.schema().field("selected")).as(type).isNotNull();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3019")
+    void shouldRejectInvalidFieldHandlingModes() {
+        for (String mode : List.of("\"\"", "\"typo\"", "\"null\"", "null", "true", "1", "[\"json\"]", "{}")) {
+            assertThatThrownBy(() -> new MongoDocumentMapping("shop.orders",
+                    "{\"selected\":{\"path\":\"/v\",\"type\":\"string\",\"unsupported.source.type.handling.mode\":" + mode + "}}"))
+                    .as(mode)
+                    .isInstanceOf(ConfigException.class)
+                    .hasMessageContaining("selected")
+                    .hasMessageContaining("unsupported.source.type.handling.mode");
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3019")
+    void shouldRejectFieldJsonHandlingModeForOtherTypes() {
+        for (String type : List.of("int8", "int64", "float64", "boolean", "bytes", "io.debezium.data.Json", "io.debezium.data.Uuid",
+                "io.debezium.time.ZonedTimestamp", "io.debezium.time.ZonedTime", "io.debezium.time.Timestamp")) {
+            for (UnsupportedSourceTypeHandlingMode global : UnsupportedSourceTypeHandlingMode.values()) {
+                assertThatThrownBy(() -> new MongoDocumentMapping("shop.orders",
+                        "{\"selected\":{\"path\":\"/v\",\"type\":\"" + type + "\",\"unsupported.source.type.handling.mode\":\"json\"}}",
+                        JsonOutputMode.INPUT, global))
+                        .as(type)
+                        .isInstanceOf(ConfigException.class)
+                        .hasMessageContaining("selected")
+                        .hasMessageContaining("unsupported.source.type.handling.mode");
+            }
+        }
     }
 
     private static Struct convert(MongoDocumentMapping mapping, String json) {
