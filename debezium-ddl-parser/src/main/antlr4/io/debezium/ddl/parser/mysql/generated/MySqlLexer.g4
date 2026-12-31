@@ -669,6 +669,10 @@ COMPRESSION_SYMBOL
     : C O M P R E S S I O N
     ;
 
+COMPRESSION_DICTIONARY_SYMBOL // Percona Server
+    : C O M P R E S S I O N '_' D I C T I O N A R Y
+    ;
+
 CONCURRENT_SYMBOL
     : C O N C U R R E N T
     ;

@@ -450,7 +450,7 @@ columnConstraint
     | CLUSTERING KEY                                                # clusteringKeyColumnConstraint // Tokudb-specific only
     | UNIQUE KEY?                                                   # uniqueKeyColumnConstraint
     | COMMENT STRING_LITERAL                                        # commentColumnConstraint
-    | COLUMN_FORMAT colformat = (FIXED | DYNAMIC | DEFAULT)         # formatColumnConstraint
+    | COLUMN_FORMAT colformat = (FIXED | DYNAMIC | DEFAULT | COMPRESSED) # formatColumnConstraint
     | STORAGE storageval = (DISK | MEMORY | DEFAULT)                # storageColumnConstraint
     | referenceDefinition                                           # referenceColumnConstraint
     | COLLATE collationName                                         # collateColumnConstraint

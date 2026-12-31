@@ -235,6 +235,15 @@ public class MySqlPtAntlrDdlParserTest
         assertThat(tables.forTable(null, null, "t_control").columnWithName("v")).isNotNull();
     }
 
+    @Test
+    @FixFor("debezium/dbz#1014")
+    void shouldParsePerconaCompressedColumn() {
+        parser.parse("CREATE TABLE t_compressed (id INT PRIMARY KEY, c_text TEXT COLUMN_FORMAT COMPRESSED);"
+                + "ALTER TABLE t_compressed MODIFY c_text MEDIUMTEXT COLUMN_FORMAT COMPRESSED;", tables);
+        assertThat(parser.getParsingExceptionsFromWalker()).isEmpty();
+        assertThat(tables.forTable(null, null, "t_compressed").columnWithName("c_text").typeName()).isEqualTo("MEDIUMTEXT");
+    }
+
     public static class MySqlPtDdlParserWithSimpleTestListener extends MySqlPtAntlrDdlParser {
         MySqlPtDdlParserWithSimpleTestListener(DdlChanges changesListener) {
             this(changesListener, false);
