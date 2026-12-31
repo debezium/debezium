@@ -21,6 +21,7 @@ import org.postgresql.core.BaseConnection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.annotation.VisibleForTesting;
 import io.debezium.connector.postgresql.connection.PostgresConnection;
 import io.debezium.connector.postgresql.connection.ReplicationMessage;
 import io.debezium.data.Envelope.Operation;
@@ -212,12 +213,16 @@ public class PostgresChangeRecordEmitter extends RelationalChangeRecordEmitter<P
         // JSON does not deliver a list of all columns for REPLICA IDENTITY DEFAULT
         Object[] values = new Object[Math.max(schemaColumns.size(), columnsWithoutToasted)];
 
+        // Decoders deliver columns in table order, so the column is almost always the next one of the table;
+        // the lookup by name is only the fallback
+        int expectedPosition = 0;
         for (ReplicationMessage.Column column : columns) {
             // Decoders deliver the name unquoted; unquoting again mangles names that look quoted
             final String columnName = column.getName();
 
-            int position = getPosition(columnName, table, values);
+            int position = getPosition(columnName, table, expectedPosition, values);
             if (position != -1) {
+                expectedPosition = position + 1;
                 Object value = column.getValue(() -> connection.connection().unwrap(BaseConnection.class), connectorConfig.includeUnknownDatatypes());
                 if (sourceOfToasted) {
                     cachedOldToastedValues.put(columnName, value);
@@ -247,8 +252,13 @@ public class PostgresChangeRecordEmitter extends RelationalChangeRecordEmitter<P
         return values;
     }
 
-    private int getPosition(String columnName, Table table, Object[] values) {
-        final Column tableColumn = table.columnWithName(columnName);
+    @VisibleForTesting
+    static int getPosition(String columnName, Table table, int expectedPosition, Object[] values) {
+        final List<Column> tableColumns = table.columns();
+        Column tableColumn = expectedPosition < tableColumns.size() ? tableColumns.get(expectedPosition) : null;
+        if (tableColumn == null || !tableColumn.name().equals(columnName)) {
+            tableColumn = table.columnWithName(columnName);
+        }
 
         if (tableColumn == null) {
             LOGGER.warn(
