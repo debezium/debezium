@@ -20,8 +20,6 @@ import io.debezium.util.Collect;
 
 /**
  * Common error handler for the binlog-based connectors.
- *
- * @author Jiri Pechanec
  */
 public abstract class BinlogErrorHandler extends ErrorHandler {
 
