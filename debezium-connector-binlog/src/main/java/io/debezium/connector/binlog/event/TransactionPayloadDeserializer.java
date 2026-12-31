@@ -6,12 +6,9 @@
 package io.debezium.connector.binlog.event;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Map;
 
-import com.github.luben.zstd.Zstd;
-import com.github.shyiko.mysql.binlog.event.Event;
 import com.github.shyiko.mysql.binlog.event.EventType;
 import com.github.shyiko.mysql.binlog.event.TableMapEventData;
 import com.github.shyiko.mysql.binlog.event.TransactionPayloadEventData;
@@ -19,10 +16,12 @@ import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.TransactionPayloadEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.io.ByteArrayInputStream;
 
-import io.debezium.DebeziumException;
 import io.debezium.config.CommonConnectorConfig;
 
 /**
+ * Deserializes the header of a compressed transaction payload and keeps its events compressed, see
+ * {@link StreamingTransactionPayloadEventData}.
+ *
  * @author Chris Cranford
  */
 public class TransactionPayloadDeserializer extends TransactionPayloadEventDataDeserializer {
@@ -46,7 +45,7 @@ public class TransactionPayloadDeserializer extends TransactionPayloadEventDataD
 
     @Override
     public TransactionPayloadEventData deserialize(ByteArrayInputStream inputStream) throws IOException {
-        TransactionPayloadEventData eventData = new TransactionPayloadEventData();
+        TransactionPayloadEventData eventData = new StreamingTransactionPayloadEventData(this::openEventReader);
         // Read the header fields from the event data
         while (inputStream.available() > 0) {
             int fieldType = 0;
@@ -73,8 +72,8 @@ public class TransactionPayloadDeserializer extends TransactionPayloadEventDataD
                     eventData.setCompressionType(inputStream.readPackedInteger());
                     break;
                 case OTW_PAYLOAD_UNCOMPRESSED_SIZE_FIELD:
-                    // Fetch the uncompressed size
-                    eventData.setUncompressedSize(inputStream.readPackedInteger());
+                    // Fetch the uncompressed size, which can exceed the range of an int
+                    eventData.setUncompressedSize(inputStream.readPackedLong());
                     break;
                 default:
                     // Ignore unrecognized field
@@ -89,17 +88,16 @@ public class TransactionPayloadDeserializer extends TransactionPayloadEventDataD
         // set the payload to the rest of the input buffer
         eventData.setPayload(inputStream.read(eventData.getPayloadSize()));
 
-        // Decompress the payload
-        byte[] src = eventData.getPayload();
-        final var uncompressedSize = eventData.getUncompressedSize();
-        if (uncompressedSize > Integer.MAX_VALUE) {
-            throw new DebeziumException("Cannot process event of size '" + uncompressedSize + "' larger than max array size");
-        }
-        final var dst = ByteBuffer.allocate((int) uncompressedSize).array();
-        Zstd.decompressByteArray(dst, 0, dst.length, src, 0, src.length);
+        // The events stay compressed and are decoded one at a time when the payload is processed. The list is
+        // empty rather than null because EventDeserializer iterates over it after this method returns.
+        eventData.setUncompressedEvents(new ArrayList<>());
+        return eventData;
+    }
 
-        // Read and store events from decompressed byte array into input stream
-        ArrayList<Event> decompressedEvents = new ArrayList<>();
+    /**
+     * Creates a reader whose row deserializers share the table map events with the rest of the binlog.
+     */
+    private TransactionPayloadEventReader openEventReader(byte[] compressedPayload, long uncompressedSize) {
         EventDeserializer transactionPayloadEventDeserializer = new EventDeserializer();
         transactionPayloadEventDeserializer.setEventDataDeserializer(EventType.WRITE_ROWS,
                 new RowDeserializers.WriteRowsDeserializer(tableMapEventByTableId, eventDeserializationFailureHandlingMode, preserveInvalidTemporalValues));
@@ -117,21 +115,6 @@ public class TransactionPayloadDeserializer extends TransactionPayloadEventDataD
                 new RowDeserializers.DeleteRowsDeserializer(
                         tableMapEventByTableId, eventDeserializationFailureHandlingMode, preserveInvalidTemporalValues).setMayContainExtraInformation(true));
 
-        ByteArrayInputStream destinationInputStream = new ByteArrayInputStream(dst);
-
-        Event internalEvent = transactionPayloadEventDeserializer.nextEvent(destinationInputStream);
-        while (internalEvent != null) {
-            decompressedEvents.add(internalEvent);
-            if (internalEvent.getHeader().getEventType() == EventType.TABLE_MAP && internalEvent.getData() != null) {
-                TableMapEventData tableMapEvent = internalEvent.getData();
-                tableMapEventByTableId.put(tableMapEvent.getTableId(), tableMapEvent);
-            }
-
-            internalEvent = transactionPayloadEventDeserializer.nextEvent(destinationInputStream);
-        }
-
-        eventData.setUncompressedEvents(decompressedEvents);
-
-        return eventData;
+        return new TransactionPayloadEventReader(compressedPayload, uncompressedSize, transactionPayloadEventDeserializer, tableMapEventByTableId);
     }
 }
