@@ -1374,7 +1374,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
         Struct insertAfter = ((Struct) tableRecords.get(0).value()).getStruct(Envelope.FieldName.AFTER);
         assertThat(insertAfter.get("ID")).isEqualTo(1);
-        assertThat(insertAfter.get("LOB0")).isEqualTo(null);
+        assertThat(insertAfter.get("LOB0")).isEqualTo("__debezium_unavailable_value");
         Struct updateAfter = ((Struct) tableRecords.get(1).value()).getStruct(Envelope.FieldName.AFTER);
         assertThat(updateAfter.get("ID")).isEqualTo(1);
         assertThat(updateAfter.get("LOB0")).isEqualTo("LOB0-1-0");
@@ -1396,10 +1396,12 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
         List<SourceRecord> tableRecords = execute(tableName, tableSpec, false, true, 4, statements);
         assertThat(tableRecords).hasSize(4);
 
+        // EMPTY_CLOB() is the initial value of the insert, NULL follows as an update
+        String[] lobs = new String[]{ "__debezium_unavailable_value", null, "__debezium_unavailable_value" };
         for (int i = 0; i < 3; i++) {
             Struct after = ((Struct) tableRecords.get(i).value()).getStruct(Envelope.FieldName.AFTER);
             assertThat(after.get("ID")).isEqualTo(1);
-            assertThat(after.get("LOB0")).isEqualTo(null);
+            assertThat(after.get("LOB0")).isEqualTo(lobs[i]);
         }
         assertThat(((Struct) tableRecords.get(3).value()).getStruct(Envelope.FieldName.AFTER).get("ID")).isEqualTo(2);
     }
@@ -1419,11 +1421,13 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
         List<SourceRecord> tableRecords = execute(tableName, tableSpec, false, true, 4, statements);
         assertThat(tableRecords).hasSize(4);
 
+        // EMPTY_CLOB() is the initial value of the insert, NULL follows as an update
+        String[] lobs = new String[]{ "__debezium_unavailable_value", null, "__debezium_unavailable_value" };
         for (int i = 0; i < 3; i++) {
             Struct after = ((Struct) tableRecords.get(i).value()).getStruct(Envelope.FieldName.AFTER);
             assertThat(after.get("ID")).isEqualTo(1);
-            assertThat(after.get("LOB0")).isEqualTo(null);
-            assertThat(after.get("LOB1")).isEqualTo(null);
+            assertThat(after.get("LOB0")).isEqualTo(lobs[i]);
+            assertThat(after.get("LOB1")).isEqualTo(lobs[i]);
         }
         assertThat(((Struct) tableRecords.get(3).value()).getStruct(Envelope.FieldName.AFTER).get("ID")).isEqualTo(2);
     }
@@ -1481,7 +1485,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
 
         Struct insertAfter = ((Struct) tableRecords.get(0).value()).getStruct(Envelope.FieldName.AFTER);
         assertThat(insertAfter.get("ID")).isEqualTo(1);
-        assertThat(insertAfter.get("LOB0")).isEqualTo(null);
+        assertThat(insertAfter.get("LOB0")).isEqualTo("__debezium_unavailable_value");
         Struct updateAfter = ((Struct) tableRecords.get(1).value()).getStruct(Envelope.FieldName.AFTER);
         assertThat(updateAfter.get("ID")).isEqualTo(1);
         assertThat(updateAfter.get("LOB0")).isEqualTo("LOB0-1-0");
@@ -1512,7 +1516,7 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceIT exten
         int[] ids = new int[]{ 1, 1, 1, 2, 2 };
         String[] vals = new String[]{ "a", "a", "b", "c", "c" };
         String unavailable = "__debezium_unavailable_value";
-        String[] lobs = new String[]{ null, "LOB0-1-0", unavailable, null, null };
+        String[] lobs = new String[]{ unavailable, "LOB0-1-0", unavailable, unavailable, null };
         String[] xmls = new String[]{ null, unavailable, unavailable, null, unavailable };
         for (int i = 0; i < 5; i++) {
             Struct value = (Struct) tableRecords.get(i).value();

@@ -10,11 +10,13 @@ import static io.debezium.connector.oracle.util.OracleZeroDates.ZERO_TIMESTAMP_B
 import static io.debezium.connector.oracle.util.OracleZeroDates.ZERO_TIMESTAMP_TZ_BYTES;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.ByteBuffer;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Map;
 
 import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Schema;
@@ -30,6 +32,7 @@ import io.debezium.connector.oracle.util.TestHelper;
 import io.debezium.doc.FixFor;
 import io.debezium.jdbc.TemporalPrecisionMode;
 import io.debezium.relational.Column;
+import io.debezium.relational.ValueConverter;
 import io.debezium.time.StructuredDuration;
 import io.debezium.time.StructuredTemporal;
 import io.debezium.time.StructuredTimestamp;
@@ -498,6 +501,67 @@ public class OracleValueConvertersTest {
                 .isEqualTo("P0Y0M-7DT-5H-12M-10.0123S");
         assertThat(convertersIntervalString.converter(column, field).convert(new INTERVALDS("0 00:00:00.0")))
                 .isEqualTo("P0Y0M0DT0H0M0S");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3336")
+    public void shouldConvertEmptyClobToEmptyString() {
+        final OracleValueConverters converters = lobConverters("bytes");
+        for (int jdbcType : new int[]{ Types.CLOB, Types.NCLOB }) {
+            for (boolean optional : new boolean[]{ true, false }) {
+                final Column column = lobColumn(jdbcType, optional);
+                final ValueConverter converter = converters.converter(column, lobField(converters, column));
+                assertThat(converter.convert("EMPTY_CLOB()")).isEqualTo("");
+            }
+            final Column column = lobColumn(jdbcType, true);
+            assertThat(converters.converter(column, lobField(converters, column)).convert(null)).isNull();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3336")
+    public void shouldConvertEmptyBlobToEmptyValueForAllBinaryHandlingModes() {
+        final Map<String, Object> expected = Map.of(
+                "bytes", ByteBuffer.wrap(new byte[0]),
+                "base64", "",
+                "base64-url-safe", "",
+                "hex", "");
+        expected.forEach((mode, value) -> {
+            final OracleValueConverters converters = lobConverters(mode);
+            for (boolean optional : new boolean[]{ true, false }) {
+                final Column column = lobColumn(Types.BLOB, optional);
+                final ValueConverter converter = converters.converter(column, lobField(converters, column));
+                assertThat(converter.convert("EMPTY_BLOB()")).as(mode).isEqualTo(value);
+            }
+            final Column column = lobColumn(Types.BLOB, true);
+            assertThat(converters.converter(column, lobField(converters, column)).convert(null)).as(mode).isNull();
+        });
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3336")
+    public void shouldKeepEmptyExtendedStringAsNullInNullableColumn() {
+        final OracleValueConverters converters = lobConverters("bytes");
+        final Column column = lobColumn(Types.VARCHAR, true);
+        assertThat(converters.converter(column, lobField(converters, column)).convert("LM_EMPTY_STRING")).isNull();
+    }
+
+    private static OracleValueConverters lobConverters(String binaryHandlingMode) {
+        final OracleConnectorConfig connectorConfig = new OracleConnectorConfig(TestHelper.defaultConfig()
+                .with(OracleConnectorConfig.BINARY_HANDLING_MODE, binaryHandlingMode)
+                .build());
+        return connectorConfig.getAdapter().getValueConverter(connectorConfig, Mockito.mock(OracleConnection.class),
+                settings(CharacterSet.AL32UTF8_CHARSET));
+    }
+
+    private static Column lobColumn(int jdbcType, boolean optional) {
+        final String type = jdbcType == Types.BLOB ? "BLOB" : jdbcType == Types.CLOB ? "CLOB" : jdbcType == Types.NCLOB ? "NCLOB" : "VARCHAR2";
+        return Column.editor().name("DATA").type(type).jdbcType(jdbcType).optional(optional).create();
+    }
+
+    private static Field lobField(OracleValueConverters converters, Column column) {
+        final SchemaBuilder schema = converters.schemaBuilder(column);
+        return new Field(column.name(), 0, column.isOptional() ? schema.optional().build() : schema.build());
     }
 
     private Field fieldFor(Column column) {
