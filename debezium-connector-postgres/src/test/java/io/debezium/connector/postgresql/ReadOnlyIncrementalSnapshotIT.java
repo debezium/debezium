@@ -226,6 +226,12 @@ public class ReadOnlyIncrementalSnapshotIT extends IncrementalSnapshotIT {
 
     @Test
     @Override
+    public void shouldEmitEachChunkInWindowNamingItsTable() throws Exception {
+        // test has not to be executed on read only: its watermarks are not rows of the signal table
+    }
+
+    @Test
+    @Override
     public void snapshotPartitionedTable() throws Exception {
         super.snapshotPartitionedTable();
     }
