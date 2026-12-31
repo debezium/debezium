@@ -229,6 +229,8 @@ public abstract class BaseSourceTask<P extends Partition, O extends OffsetContex
 
     protected final AtomicBoolean shouldPerformCommit = new AtomicBoolean(false);
 
+    private final AtomicBoolean stopRequested = new AtomicBoolean(false);
+
     private final ServiceLoader<SignalChannelReader> availableSignalChannels = ServiceLoader.load(SignalChannelReader.class);
 
     private final List<NotificationChannel> notificationChannels;
@@ -536,8 +538,13 @@ public abstract class BaseSourceTask<P extends Partition, O extends OffsetContex
         return result;
     }
 
+    protected boolean isStopRequested() {
+        return stopRequested.get();
+    }
+
     @Override
     public final void stop() {
+        stopRequested.set(true);
         try (var rootLoggingContext = LoggingContext.initRootContext()) {
             performCommit();
         }

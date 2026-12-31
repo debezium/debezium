@@ -28,6 +28,7 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -310,9 +311,21 @@ public class PostgresConnection extends JdbcConnection {
      * @throws SQLException
      */
     public SlotState getReplicationSlotState(String slotName, String pluginName) throws SQLException {
+        return getReplicationSlotState(slotName, pluginName, () -> false);
+    }
+
+    /**
+     * Returns the current state of the replication slot, aborting retries when {@code shouldStop} returns {@code true}.
+     * @param slotName the name of the slot
+     * @param pluginName the name of the plugin used for the desired slot
+     * @param shouldStop supplier indicating whether waiting for the slot should be aborted
+     * @return the {@link SlotState} or null, if no slot state is found
+     * @throws SQLException
+     */
+    public SlotState getReplicationSlotState(String slotName, String pluginName, BooleanSupplier shouldStop) throws SQLException {
         ServerInfo.ReplicationSlot slot;
         try {
-            slot = readReplicationSlotInfo(slotName, pluginName);
+            slot = readReplicationSlotInfo(slotName, pluginName, shouldStop);
             if (slot.equals(ServerInfo.ReplicationSlot.INVALID)) {
                 return null;
             }
@@ -411,10 +424,19 @@ public class PostgresConnection extends JdbcConnection {
      */
     @VisibleForTesting
     ServerInfo.ReplicationSlot readReplicationSlotInfo(String slotName, String pluginName) throws SQLException, InterruptedException {
+        return readReplicationSlotInfo(slotName, pluginName, () -> false);
+    }
+
+    @VisibleForTesting
+    ServerInfo.ReplicationSlot readReplicationSlotInfo(String slotName, String pluginName, BooleanSupplier shouldStop)
+            throws SQLException, InterruptedException {
         final String database = database();
         final Metronome metronome = Metronome.parker(PAUSE_BETWEEN_REPLICATION_SLOT_RETRIEVAL_ATTEMPTS, Clock.SYSTEM);
 
         for (int attempt = 1; attempt <= MAX_ATTEMPTS_FOR_OBTAINING_REPLICATION_SLOT; attempt++) {
+            if (shouldStop.getAsBoolean()) {
+                throw new ConnectException("Stop requested while waiting for valid replication slot info");
+            }
             final ServerInfo.ReplicationSlot slot = fetchReplicationSlotInfo(slotName, pluginName);
             if (slot != null) {
                 LOGGER.info("Obtained valid replication slot {}", slot);
@@ -423,6 +445,9 @@ public class PostgresConnection extends JdbcConnection {
             LOGGER.warn(
                     "Cannot obtain valid replication slot '{}' for plugin '{}' and database '{}' [during attempt {} out of {}, concurrent tx probably blocks taking snapshot.",
                     slotName, pluginName, database, attempt, MAX_ATTEMPTS_FOR_OBTAINING_REPLICATION_SLOT);
+            if (shouldStop.getAsBoolean()) {
+                throw new ConnectException("Stop requested while waiting for valid replication slot info");
+            }
             metronome.pause();
         }
 
