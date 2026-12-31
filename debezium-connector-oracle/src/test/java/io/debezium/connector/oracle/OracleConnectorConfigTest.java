@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
@@ -745,6 +746,18 @@ public class OracleConnectorConfigTest {
         assertThat(logInterceptor.containsWarnMessage("The 'log.mining.include.internal.events' option is no longer used")).isTrue();
         // The option has no effect, INTERNAL events are mined
         assertThat(new OracleConnectorConfig(config).isLogMiningIncludeInternalEvents()).isTrue();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3415")
+    public void shouldValidateAdapterOptionOnlyWhenTheAdapterIsUsed() {
+        final List<String> logMinerProblems = new ArrayList<>();
+        logMinerConfig("logminer").with(OracleConnectorConfig.OLR_PORT, "abc").build().validateAndRecord(OracleConnectorConfig.ALL_FIELDS, logMinerProblems::add);
+        assertThat(logMinerProblems).noneMatch(problem -> problem.contains("openlogreplicator.port"));
+
+        final List<String> olrProblems = new ArrayList<>();
+        logMinerConfig("olr").with(OracleConnectorConfig.OLR_PORT, "abc").build().validateAndRecord(OracleConnectorConfig.ALL_FIELDS, olrProblems::add);
+        assertThat(olrProblems).anyMatch(problem -> problem.contains("openlogreplicator.port"));
     }
 
     private static Configuration.Builder logMinerConfig(String adapter) {

@@ -323,6 +323,10 @@ public final class MongoDbConnectorTask extends BaseSourceTask<MongoDbPartition,
 
     @Override
     public void doStop() {
+        if (taskContext == null) {
+            // The task failed before or in preStart, there is nothing to close
+            return;
+        }
         PreviousContext previousLogContext = this.taskContext.configureLoggingContext(taskName);
         try {
             closeResources();

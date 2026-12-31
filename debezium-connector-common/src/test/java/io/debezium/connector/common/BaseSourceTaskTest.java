@@ -25,23 +25,28 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.errors.RetriableException;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.source.SourceTaskContext;
 import org.apache.kafka.connect.util.ConnectorTaskId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import io.debezium.DebeziumException;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
 import io.debezium.config.Field;
 import io.debezium.doc.FixFor;
+import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.junit.relational.TestRelationalDatabaseConfig;
 import io.debezium.pipeline.ChangeEventSourceCoordinator;
 import io.debezium.pipeline.ErrorHandler;
 import io.debezium.pipeline.spi.OffsetContext;
 import io.debezium.pipeline.spi.Partition;
+import io.debezium.relational.RelationalDatabaseConnectorConfig;
 import io.debezium.util.LoggingContext;
 import io.debezium.util.LoggingContext.RootLoggingContext;
 
@@ -148,6 +153,27 @@ class BaseSourceTaskTest {
         assertEquals(4, baseSourceTask.startCount.get());
         assertEquals(4, baseSourceTask.stopCount.get());
         verify(baseSourceTask.coordinator, times(1)).stop();
+    }
+
+    @ParameterizedTest
+    @FixFor("debezium/dbz#3415")
+    @CsvSource({ "skipped.operations, zz", "table.include.list, app.(t1" })
+    void verifyInvalidPropertyIsReportedByNameAndTaskCanBeStopped(String property, String value) {
+        LogInterceptor logInterceptor = new LogInterceptor(BaseSourceTask.class);
+        MyBaseSourceTask baseSourceTask = new MyBaseSourceTask() {
+            @Override
+            protected Iterable<Field> getAllConfigurationFields() {
+                return List.of(CommonConnectorConfig.SKIPPED_OPERATIONS, RelationalDatabaseConnectorConfig.DATABASE_INCLUDE_LIST,
+                        RelationalDatabaseConnectorConfig.TABLE_INCLUDE_LIST);
+            }
+        };
+        baseSourceTask.initialize(mock(SourceTaskContext.class));
+
+        assertThrows(ConnectException.class, () -> baseSourceTask.start(Map.of(property, value)));
+        assertThat(logInterceptor.containsErrorMessage("The '" + property + "' value '" + value + "' is invalid")).isTrue();
+
+        baseSourceTask.stop();
+        assertEquals(DebeziumTaskState.STOPPED, baseSourceTask.getTaskState());
     }
 
     @Test

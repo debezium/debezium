@@ -270,6 +270,10 @@ public abstract class BaseSourceTask<P extends Partition, O extends OffsetContex
                 LoggingContext.forConnector("", logicalName, "lifecycle");
             }
 
+            if (!config.validateAndRecord(getAllConfigurationFields(), LOGGER::error)) {
+                throw new ConnectException("Error configuring an instance of " + getClass().getSimpleName() + "; check the logs for details");
+            }
+
             cdcSourceTaskContext = preStart(config);
 
             // Re-initialize MDC with the full context (connector type + name) once preStart has
@@ -287,9 +291,6 @@ public abstract class BaseSourceTask<P extends Partition, O extends OffsetContex
             restartRetries = 0;
             // need to reset the delay or you only get one delayed restart
             restartDelay = null;
-            if (!config.validateAndRecord(getAllConfigurationFields(), LOGGER::error)) {
-                throw new ConnectException("Error configuring an instance of " + getClass().getSimpleName() + "; check the logs for details");
-            }
 
             if (LOGGER.isInfoEnabled()) {
                 StringBuilder configLogBuilder = new StringBuilder("Starting " + getClass().getSimpleName() + " with configuration:");
@@ -546,8 +547,12 @@ public abstract class BaseSourceTask<P extends Partition, O extends OffsetContex
         }
         finally {
             stop(false);
-            DebeziumOpenLineageEmitter
-                    .cleanup(DebeziumOpenLineageEmitter.connectorContext(getMaskedConfigurationMap(config.asMap()), connectorName(), cdcSourceTaskContext.getRunId()));
+            // There is no context if the task failed before or in preStart
+            if (cdcSourceTaskContext != null) {
+                DebeziumOpenLineageEmitter
+                        .cleanup(
+                                DebeziumOpenLineageEmitter.connectorContext(getMaskedConfigurationMap(config.asMap()), connectorName(), cdcSourceTaskContext.getRunId()));
+            }
         }
     }
 
@@ -602,9 +607,11 @@ public abstract class BaseSourceTask<P extends Partition, O extends OffsetContex
             }
             else {
                 setTaskState(DebeziumTaskState.STOPPED);
-                DebeziumOpenLineageEmitter.emit(
-                        DebeziumOpenLineageEmitter.connectorContext(getMaskedConfigurationMap(config.asMap()), connectorName(), cdcSourceTaskContext.getRunId()),
-                        DebeziumTaskState.STOPPED);
+                if (cdcSourceTaskContext != null) {
+                    DebeziumOpenLineageEmitter.emit(
+                            DebeziumOpenLineageEmitter.connectorContext(getMaskedConfigurationMap(config.asMap()), connectorName(), cdcSourceTaskContext.getRunId()),
+                            DebeziumTaskState.STOPPED);
+                }
             }
         }
         finally {
