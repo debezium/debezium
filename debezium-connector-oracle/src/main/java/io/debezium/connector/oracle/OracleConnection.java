@@ -106,13 +106,20 @@ public class OracleConnection extends JdbcConnection {
     private final int queryFetchSize;
     private OracleDatabaseVersion databaseVersion;
     private String lastSessionContainerName;
+    private boolean recordColumnOrder;
+    private String databaseIncarnation;
+    private String pdbName;
 
     public OracleConnection(OracleConnectorConfig connectorConfig, boolean autoCommit) {
         this(connectorConfig.getJdbcConfig(), connectorConfig.getQueryFetchSize(), autoCommit);
+        this.recordColumnOrder = connectorConfig.isLogMiningDroppedTableRecovery();
+        this.pdbName = connectorConfig.getPdbName();
     }
 
     public OracleConnection(OracleConnectorConfig connectorConfig, JdbcConfiguration jdbcConfig, boolean autoCommit) {
         this(jdbcConfig, connectorConfig.getQueryFetchSize(), autoCommit);
+        this.recordColumnOrder = connectorConfig.isLogMiningDroppedTableRecovery();
+        this.pdbName = connectorConfig.getPdbName();
     }
 
     @VisibleForTesting
@@ -154,6 +161,8 @@ public class OracleConnection extends JdbcConnection {
         final boolean wasConnected = isConnected();
         final Connection connection = super.connection(executeOnConnect);
         if (!wasConnected) {
+            // The new session can be of another incarnation of the database
+            databaseIncarnation = null;
             restoreSessionContainer(connection);
         }
         return connection;
@@ -162,6 +171,7 @@ public class OracleConnection extends JdbcConnection {
     @Override
     public synchronized void reconnect() throws SQLException {
         super.reconnect();
+        databaseIncarnation = null;
         restoreSessionContainer(connection());
     }
 
@@ -923,6 +933,96 @@ public class OracleConnection extends JdbcConnection {
         return message != null && ORACLE_RESELECT_ERROR_PREFIX_FALLBACK.stream().anyMatch(message::startsWith);
     }
 
+    /**
+     * Get the incarnation of the database, which changes when the database is opened with {@code RESETLOGS}. It is read
+     * once for each database session.
+     *
+     * @return the {@code RESETLOGS_CHANGE#} and {@code RESETLOGS_TIME} of the database
+     * @throws SQLException if a database exception occurred
+     */
+    public synchronized String getDatabaseIncarnation() throws SQLException {
+        // A lost session is replaced here, which clears the value of the previous one
+        connection();
+        if (databaseIncarnation == null) {
+            databaseIncarnation = queryAndMap(
+                    "SELECT RESETLOGS_CHANGE# || ':' || TO_CHAR(RESETLOGS_TIME, 'YYYY-MM-DD HH24:MI:SS') FROM V$DATABASE",
+                    rs -> rs.next() ? rs.getString(1) : null);
+        }
+        return databaseIncarnation;
+    }
+
+    /**
+     * The incarnation of a pluggable database, which changes when the pluggable database is flashed back or
+     * recovered to a point in time and opened with {@code RESETLOGS}. The incarnation of the database does not.
+     *
+     * @param id the number and the begin time of the incarnation
+     * @param startScn the SCN where the incarnation starts, {@code null} for the incarnation 0, which was never
+     *                 opened with {@code RESETLOGS} on its own
+     */
+    public record PdbIncarnation(String id, Scn startScn) {
+
+        /**
+         * @param databaseIncarnation the incarnation of the database
+         * @return the incarnation of the database together with this one
+         */
+        public String appendTo(String databaseIncarnation) {
+            return databaseIncarnation + "/" + id;
+        }
+    }
+
+    /**
+     * Get the current incarnation of the pluggable database that the session is in. It is not kept, a flashback of the
+     * pluggable database does not end the sessions of the root container.
+     *
+     * @return the incarnation, or {@code null} if it is not known, because the session is not in a pluggable database,
+     *         the user cannot read {@code V$PDB_INCARNATION} or the view does not report where the incarnation starts
+     * @throws SQLException if a database exception occurred
+     */
+    public PdbIncarnation getPdbIncarnation() throws SQLException {
+        // In the root container the view reports the root, so only a row of a pluggable database is accepted
+        final String query = "SELECT PDB_INCARNATION#, TO_CHAR(BEGIN_RESETLOGS_TIME, 'YYYY-MM-DD HH24:MI:SS'), BEGIN_RESETLOGS_SCN "
+                + "FROM V$PDB_INCARNATION WHERE STATUS = 'CURRENT' "
+                + "AND CON_ID = SYS_CONTEXT('USERENV', 'CON_ID') AND SYS_CONTEXT('USERENV', 'CON_ID') > 1";
+        try {
+            return queryAndMap(query, rs -> {
+                if (!rs.next()) {
+                    return null;
+                }
+                final long number = rs.getLong(1);
+                final String beginTime = rs.getString(2);
+                final String startScn = rs.getString(3);
+                if (number > 0 && startScn == null) {
+                    return null;
+                }
+                final PdbIncarnation incarnation = new PdbIncarnation(number + ":" + beginTime,
+                        number == 0 ? null : Scn.valueOf(startScn));
+                return rs.next() ? null : incarnation;
+            });
+        }
+        catch (SQLException e) {
+            // ORA-00942, ORA-01031 and ORA-41900, the user has no access to the view
+            if (e.getErrorCode() == 942 || e.getErrorCode() == 1031 || e.getErrorCode() == 41900) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Get the incarnation that is recorded with a table that this session reads.
+     *
+     * @return the incarnation of the database, with that of the pluggable database if one is used, or {@code null} if
+     *         that one is not known
+     */
+    private String getTableIncarnation() throws SQLException {
+        final String incarnation = getDatabaseIncarnation();
+        if (Strings.isNullOrBlank(pdbName)) {
+            return incarnation;
+        }
+        final PdbIncarnation pdbIncarnation = getPdbIncarnation();
+        return pdbIncarnation == null ? null : pdbIncarnation.appendTo(incarnation);
+    }
+
     @Override
     protected Map<TableId, List<Attribute>> getAttributeDetails(TableId tableId, String tableType) {
         final Map<TableId, List<Attribute>> results = new HashMap<>();
@@ -934,6 +1034,14 @@ public class OracleConnection extends JdbcConnection {
                 attributes.add(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_DATA_OBJECT_ID).value(dataObjectId).create());
                 results.put(tableId, attributes);
             });
+            if (recordColumnOrder && results.containsKey(tableId)) {
+                results.get(tableId).add(OracleDatabaseSchema.columnOrderAttribute(isColumnOrderOfSegment(tableId)));
+                final String incarnation = getTableIncarnation();
+                if (incarnation != null) {
+                    results.get(tableId).add(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID_INCARNATION)
+                            .value(incarnation).create());
+                }
+            }
             return results;
         }
         catch (SQLException e) {
@@ -950,6 +1058,20 @@ public class OracleConnection extends JdbcConnection {
             }
             consumer.apply(rs.getLong(1), rs.getLong(2));
         });
+    }
+
+    /**
+     * Checks in the catalog whether every column of the table has the same number in the segment as its position in the
+     * table, which is not the case with unused, invisible, hidden or virtual columns.
+     */
+    public boolean isColumnOrderOfSegment(TableId tableId) throws SQLException {
+        return prepareQueryAndMap(
+                "SELECT COUNT(*) FROM ALL_TAB_COLS c WHERE NVL(c.COLUMN_ID, 0) <> NVL(c.SEGMENT_COLUMN_ID, 0) "
+                        + "AND c.OWNER=? AND c.TABLE_NAME=?",
+                ps -> {
+                    ps.setString(1, tableId.schema());
+                    ps.setString(2, tableId.table());
+                }, rs -> rs.next() && rs.getLong(1) == 0);
     }
 
     public Long getTableObjectId(TableId tableId) throws SQLException {

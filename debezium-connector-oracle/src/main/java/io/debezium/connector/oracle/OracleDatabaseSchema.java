@@ -6,8 +6,10 @@
 package io.debezium.connector.oracle;
 
 import java.nio.ByteBuffer;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,6 +25,7 @@ import io.debezium.config.CommonConnectorConfig;
 import io.debezium.connector.common.CdcSourceTaskContext;
 import io.debezium.connector.oracle.StreamingAdapter.TableNameCaseSensitivity;
 import io.debezium.connector.oracle.antlr.OracleDdlParser;
+import io.debezium.connector.oracle.logminer.AbstractLogMinerStreamingAdapter;
 import io.debezium.connector.oracle.relational.OracleColumn;
 import io.debezium.relational.Attribute;
 import io.debezium.relational.Column;
@@ -30,9 +33,11 @@ import io.debezium.relational.CustomConverterRegistry;
 import io.debezium.relational.DefaultValueConverter;
 import io.debezium.relational.HistorizedRelationalDatabaseSchema;
 import io.debezium.relational.Table;
+import io.debezium.relational.TableEditor;
 import io.debezium.relational.TableId;
 import io.debezium.relational.TableSchemaBuilder;
 import io.debezium.relational.Tables;
+import io.debezium.relational.history.TableChanges;
 import io.debezium.schema.SchemaChangeEvent;
 import io.debezium.schema.SchemaNameAdjuster;
 import io.debezium.spi.topic.TopicNamingStrategy;
@@ -52,8 +57,70 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
 
     public static final String ATTRIBUTE_OBJECT_ID = "OBJECT_ID";
     public static final String ATTRIBUTE_DATA_OBJECT_ID = "DATA_OBJECT_ID";
+    /**
+     * Recorded with {@code log.mining.dropped.table.recovery}: whether the columns are numbered in the segment as in the model.
+     */
+    public static final String ATTRIBUTE_COLUMN_ORDER = "COLUMN_ORDER";
+    private static final String COLUMN_ORDER_OF_SEGMENT = "MATCHES";
+    /**
+     * Recorded with {@code log.mining.dropped.table.recovery} together with the object id: the incarnation of the database
+     * that the object id is from. Another incarnation can give the same object id to another table.
+     */
+    public static final String ATTRIBUTE_OBJECT_ID_INCARNATION = "OBJECT_ID_INCARNATION";
+
+    /** Marks a history position that carries the SCN of a {@code DROP TABLE} instead of the SCN of the offsets */
+    public static final String DROP_SCN_POSITION_KEY = "drop_scn_position";
+    /** The redo thread of such a {@code DROP TABLE} */
+    public static final String DROP_REDO_THREAD_KEY = "drop_redo_thread";
+
+    /** The incarnation of the database that is mined, {@code null} until it is read with the dropped table recovery */
+    private String databaseIncarnation;
+    /** Where the incarnation of the pluggable database starts, {@code null} if redo of any SCN is of it */
+    private Scn incarnationStartScn;
+
+    public String getDatabaseIncarnation() {
+        return databaseIncarnation;
+    }
+
+    public void setDatabaseIncarnation(String databaseIncarnation, Scn incarnationStartScn) {
+        if (!Objects.equals(this.databaseIncarnation, databaseIncarnation)) {
+            // The cached lookups were made without preferring the tables of this incarnation
+            objectIdToTableId.keySet().clear();
+            unknownObjectIds.keySet().clear();
+            lastObjectTableIdLookup = null;
+        }
+        this.databaseIncarnation = databaseIncarnation;
+        this.incarnationStartScn = incarnationStartScn;
+    }
+
+    /**
+     * Whether redo of an SCN is of the current incarnation of the pluggable database. After a flashback, the redo of the
+     * abandoned changes is still mined, and its object ids can be of other tables than they are now.
+     * <p>
+     * The abandoned redo is expected to have lower SCNs than the start of the incarnation. This was observed with Oracle
+     * 19.3 and 23.26, Oracle does not document it.
+     */
+    public boolean isRedoOfCurrentIncarnation(Scn scn) {
+        return incarnationStartScn == null || (scn != null && scn.compareTo(incarnationStartScn) >= 0);
+    }
+
+    static Attribute columnOrderAttribute(boolean matches) {
+        return Attribute.editor().name(ATTRIBUTE_COLUMN_ORDER).value(matches ? COLUMN_ORDER_OF_SEGMENT : "UNKNOWN").create();
+    }
+
+    /**
+     * Whether the column numbers that LogMiner reports for the table once it is dropped ({@code COL n}) are known to be
+     * the column positions of the model.
+     */
+    public boolean isColumnOrderKnown(TableId tableId) {
+        final Table table = tableFor(tableId);
+        final Attribute attribute = table == null ? null : table.attributeWithName(ATTRIBUTE_COLUMN_ORDER);
+        return attribute != null && COLUMN_ORDER_OF_SEGMENT.equals(attribute.asString());
+    }
+
     public static final String ROW_ARCHIVAL_COLUMN_NAME = "ORA_ARCHIVE_STATE";
     private static final TableId NO_SUCH_TABLE = new TableId(null, null, "__NULL");
+    private static final int UNKNOWN_OBJECT_ID_CACHE_SIZE = 10_000;
     private static final int MAX_STANDARD_STRING_BYTES = 4000;
     private static final int MAX_EXTENDED_STRING_BYTES = 32767;
 
@@ -62,12 +129,15 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
      */
     private static final Pattern MULTIBYTE_CHARACTER_SET_NAME = Pattern.compile("^[A-Z]+(16|32)[A-Z].*");
 
+    private final OracleConnectorConfig connectorConfig;
     private final OracleDdlParser ddlParser;
     private final Map<TableId, List<Column>> lobColumnsByTableId = new ConcurrentHashMap<>();
     private final Set<TableId> tablesWarnedForMissingOctetLength = ConcurrentHashMap.newKeySet();
     private final Map<String, TableId> tableIdCache = new ConcurrentHashMap<>();
     private final OracleValueConverters valueConverters;
     private final LRUCacheMap<Long, TableId> objectIdToTableId;
+    /** Object ids without a table, which are kept separately so that they do not evict the known ones */
+    private final LRUCacheMap<Long, Boolean> unknownObjectIds = new LRUCacheMap<>(UNKNOWN_OBJECT_ID_CACHE_SIZE);
     private final boolean extendedStringsSupported;
 
     private LastObjectTableIdLookup lastObjectTableIdLookup;
@@ -91,6 +161,7 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
                 TableNameCaseSensitivity.INSENSITIVE.equals(tableNameCaseSensitivity),
                 connectorConfig.getKeyMapper(), taskContext);
 
+        this.connectorConfig = connectorConfig;
         this.valueConverters = valueConverters;
         this.ddlParser = new OracleDdlParser(
                 true,
@@ -148,6 +219,77 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
         }
     }
 
+    /**
+     * With the dropped table recovery, the schema history position of a {@code DROP TABLE} carries the SCN of the drop
+     * instead of the SCN from which mining resumes, which can be older. The changes of a dropped table are resolved by
+     * its object id, so the table must stay in the model after a restart for as long as mining can return before the drop.
+     * As a consequence, a dropped table can be in the model after a restart until its {@code DROP TABLE} is read again.
+     * <p>
+     * Only the copy written to the history is changed; the offsets of the connector are not.
+     */
+    @Override
+    protected void record(SchemaChangeEvent schemaChange, TableChanges tableChanges) {
+        final String dropScn = getDropScnForHistoryPosition(schemaChange);
+        if (dropScn == null) {
+            super.record(schemaChange, tableChanges);
+            return;
+        }
+
+        final Map<String, Object> position = new HashMap<>(schemaChange.getOffset());
+        position.put(SourceInfo.SCN_KEY, dropScn);
+        position.put(DROP_SCN_POSITION_KEY, true);
+        position.put(DROP_REDO_THREAD_KEY, schemaChange.getSource().getInt32(CommitScn.REDO_THREAD_KEY));
+        schemaHistory.record(schemaChange.getPartition(), position, schemaChange.getDatabase(),
+                schemaChange.getSchema(), schemaChange.getDdl(), tableChanges, schemaChange.getTimestamp());
+    }
+
+    /**
+     * Returns the SCN of the {@code DROP TABLE} if the history position has to use it, or {@code null} if the offsets
+     * are recorded unchanged: the recovery does not apply, the table has no object id, or the SCN of the drop is unknown
+     * or not newer than the SCN of the offsets.
+     */
+    private String getDropScnForHistoryPosition(SchemaChangeEvent schemaChange) {
+        if (schemaChange.getType() != SchemaChangeEvent.SchemaChangeEventType.DROP
+                || !connectorConfig.isLogMiningDroppedTableRecovery()
+                || !(connectorConfig.getAdapter() instanceof AbstractLogMinerStreamingAdapter)
+                // Only the changes of a table with an object id can be resolved once it is dropped
+                || schemaChange.getTables().stream().noneMatch(table -> table.attributeWithName(ATTRIBUTE_OBJECT_ID) != null)) {
+            return null;
+        }
+
+        final String eventScn = schemaChange.getSource().getString(SourceInfo.EVENT_SCN_KEY);
+        final Object offsetScn = schemaChange.getOffset().get(SourceInfo.SCN_KEY);
+        if (eventScn == null || offsetScn == null || Scn.valueOf(eventScn).compareTo(Scn.valueOf(offsetScn.toString())) <= 0) {
+            return null;
+        }
+        return eventScn;
+    }
+
+    /**
+     * Records in the model and in the schema history that the column numbers that LogMiner reports for the table once
+     * it is dropped are not known to be the column positions of the model, after a statement that changes the table and
+     * that the model does not follow.
+     *
+     * @param partition the partition, should not be {@code null}
+     * @param offsetContext the offsets, should not be {@code null}
+     * @param id the table, should not be {@code null}
+     */
+    public void recordUnknownColumnOrder(OraclePartition partition, OracleOffsetContext offsetContext, TableId id) {
+        final Table table = tableFor(id);
+        if (table == null) {
+            return;
+        }
+        final TableEditor editor = table.edit();
+        editor.addAttribute(columnOrderAttribute(false));
+        final Table changed = editor.create();
+        tables().overwriteTable(changed);
+
+        if (!storeOnlyCapturedTables() || getTableFilter().isIncluded(id)) {
+            schemaHistory.record(partition.getSourcePartition(), offsetContext.getOffset(), id.catalog(), id.schema(),
+                    "-- column order of " + id.table() + " is not known", new TableChanges().alter(changed), Instant.now());
+        }
+    }
+
     @Override
     protected void removeSchema(TableId id) {
         super.removeSchema(id);
@@ -200,8 +342,13 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
         // iterate the list of tables on each DML event observed.
         TableId cachedTableId = objectIdToTableId.get(objectId);
         if (cachedTableId == null) {
-            cachedTableId = tableObjectIdToTableId(objectId, dataObjectId);
-            objectIdToTableId.put(objectId, cachedTableId);
+            cachedTableId = unknownObjectIds.get(objectId) != null ? NO_SUCH_TABLE : tableObjectIdToTableId(objectId, dataObjectId);
+            if (cachedTableId == NO_SUCH_TABLE) {
+                unknownObjectIds.put(objectId, Boolean.TRUE);
+            }
+            else {
+                objectIdToTableId.put(objectId, cachedTableId);
+            }
         }
 
         // Cache the lookup to avoid a map hit should the next inquiry be for the same objectId/dataObjectId.
@@ -357,7 +504,11 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
     private void buildAndRegisterTableObjectIdReferences(Table table) {
         final Attribute attribute = table.attributeWithName(ATTRIBUTE_OBJECT_ID);
         if (attribute != null) {
-            objectIdToTableId.put(attribute.asLong(), table.id());
+            // A table of another incarnation can have the object id of a current one, the lookup chooses between them
+            if (databaseIncarnation == null || isOfCurrentIncarnation(table)) {
+                objectIdToTableId.put(attribute.asLong(), table.id());
+            }
+            unknownObjectIds.remove(attribute.asLong());
             // The last lookup may have recorded this object id as unknown before the table was registered,
             // so it must not keep answering for it.
             lastObjectTableIdLookup = null;
@@ -418,11 +569,17 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
         return (long) column.length() * getMaxBytesPerChar(characterSet) > MAX_STANDARD_STRING_BYTES;
     }
 
+    private boolean isOfCurrentIncarnation(Table table) {
+        final Attribute attribute = table.attributeWithName(ATTRIBUTE_OBJECT_ID_INCARNATION);
+        return attribute != null && databaseIncarnation.equals(attribute.asString());
+    }
+
     private TableId tableObjectIdToTableId(Long tableObjectId, Long dataObjectId) {
+        TableId ofOtherIncarnation = null;
         for (TableId tableId : tableIds()) {
             final Table table = tableFor(tableId);
             final Attribute attribute = table.attributeWithName(ATTRIBUTE_OBJECT_ID);
-            if (attribute != null && attribute.asLong().equals(tableObjectId)) {
+            if (attribute != null && tableObjectId.equals(attribute.asLong())) {
                 if (dataObjectId != null) {
                     final Attribute dataAttribute = table.attributeWithName(ATTRIBUTE_DATA_OBJECT_ID);
                     if (dataAttribute == null || !dataAttribute.asLong().equals(dataObjectId)) {
@@ -430,9 +587,18 @@ public class OracleDatabaseSchema extends HistorizedRelationalDatabaseSchema {
                         continue;
                     }
                 }
+                if (databaseIncarnation != null && !isOfCurrentIncarnation(table)) {
+                    // Used only when no table of the current incarnation has the object id
+                    ofOtherIncarnation = table.id();
+                    continue;
+                }
                 LOGGER.debug("Table lookup for object {} resolved to '{}'", tableObjectId, table.id());
                 return table.id();
             }
+        }
+        if (ofOtherIncarnation != null) {
+            LOGGER.debug("Table lookup for object {} resolved to '{}' of another incarnation", tableObjectId, ofOtherIncarnation);
+            return ofOtherIncarnation;
         }
         // A non-null placeholder must be inserted for non-existing value to avoid the expensive
         // look-up across the table schemas in future calls, so inserting explicitly non-existing

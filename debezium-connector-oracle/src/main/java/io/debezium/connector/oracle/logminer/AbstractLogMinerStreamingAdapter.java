@@ -24,14 +24,17 @@ import org.slf4j.LoggerFactory;
 import io.debezium.DebeziumException;
 import io.debezium.connector.base.ChangeEventQueueMetrics;
 import io.debezium.connector.oracle.AbstractStreamingAdapter;
+import io.debezium.connector.oracle.CommitScn;
 import io.debezium.connector.oracle.OracleConnection;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.OracleConnectorConfig.LogMiningStrategy;
 import io.debezium.connector.oracle.OracleConnectorConfig.TransactionSnapshotBoundaryMode;
+import io.debezium.connector.oracle.OracleDatabaseSchema;
 import io.debezium.connector.oracle.OracleOffsetContext;
 import io.debezium.connector.oracle.OraclePartition;
 import io.debezium.connector.oracle.OracleTaskContext;
 import io.debezium.connector.oracle.Scn;
+import io.debezium.connector.oracle.SourceInfo;
 import io.debezium.document.Document;
 import io.debezium.pipeline.metrics.CapturedTablesSupplier;
 import io.debezium.pipeline.source.snapshot.incremental.SignalBasedIncrementalSnapshotContext;
@@ -60,9 +63,42 @@ public abstract class AbstractLogMinerStreamingAdapter
         return new HistoryRecordComparator() {
             @Override
             protected boolean isPositionAtOrBefore(Document recorded, Document desired) {
-                return resolveScn(recorded).compareTo(resolveScn(desired)) < 1;
+                return resolveScn(recorded).compareTo(resolveScn(desired)) < 1 || isDropCoveredByOffsets(recorded, desired);
             }
         };
+    }
+
+    /**
+     * Checks whether a history record with an SCN newer than the SCN of the offsets has to be applied anyway. Only the
+     * position of a {@code DROP TABLE} of the dropped table recovery carries the SCN of its statement, see
+     * {@link OracleDatabaseSchema#DROP_SCN_POSITION_KEY}, any other record is compared by its SCN only.
+     * <p>
+     * The drop is covered when the streaming would skip the {@code DROP TABLE} if it read it again: a commit of its redo
+     * thread after its SCN was handled, or the offsets are at or after it in its transaction. All changes of the table
+     * were committed before the drop, which needs an exclusive lock, and commits are handled in SCN order, so the table
+     * is then no longer needed. Otherwise the table stays known and the {@code DROP TABLE} is executed when it is read
+     * again. This does not depend on whether the recovery is still enabled.
+     *
+     * @param recorded the position of the history record, should not be {@code null}
+     * @param desired the offsets of the restart, should not be {@code null}
+     * @return true if the record has to be applied during the recovery
+     */
+    private boolean isDropCoveredByOffsets(Document recorded, Document desired) {
+        if (!recorded.getBoolean(OracleDatabaseSchema.DROP_SCN_POSITION_KEY, false)) {
+            return false;
+        }
+
+        final String transactionId = recorded.getString(SourceInfo.TXID_KEY);
+        final Long sequence = recorded.getLong(SourceInfo.TXSEQ_KEY);
+        final Long offsetSequence = desired.getLong(SourceInfo.TXSEQ_KEY);
+        if (sequence != null && offsetSequence != null && offsetSequence >= sequence
+                && transactionId != null && transactionId.equals(desired.getString(SourceInfo.TXID_KEY))) {
+            return true;
+        }
+
+        final Integer thread = recorded.getInteger(OracleDatabaseSchema.DROP_REDO_THREAD_KEY);
+        return thread != null && CommitScn.valueOf(desired.getString(SourceInfo.COMMIT_SCN_KEY))
+                .hasBeenHandled(thread, resolveScn(recorded), transactionId);
     }
 
     @Override

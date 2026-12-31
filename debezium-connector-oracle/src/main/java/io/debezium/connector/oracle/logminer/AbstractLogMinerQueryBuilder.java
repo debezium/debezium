@@ -35,6 +35,7 @@ public abstract class AbstractLogMinerQueryBuilder implements LogMinerQueryBuild
     private static final String UNKNOWN_USERNAME = "UNKNOWN";
     private static final String UNKNOWN_SCHEMA_NAME = "UNKNOWN";
     private static final String UNKNOWN_TABLE_NAME_PREFIX = "OBJ#";
+    private static final String RECYCLE_BIN_TABLE_NAME_PREFIX = "BIN$";
 
     public static final Integer IN_CLAUSE_MAX_ELEMENTS = 1000;
 
@@ -225,9 +226,7 @@ public abstract class AbstractLogMinerQueryBuilder implements LogMinerQueryBuild
             // Makes sure we get rows that have no TABLE_NAME or that have had an issue resolving the
             // table's object identifier due to a recent schema change causing a dictionary mismatch.
             predicate.append("(TABLE_NAME IS NULL OR ");
-            if (connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible()) {
-                predicate.append("TABLE_NAME LIKE '").append(UNKNOWN_TABLE_NAME_PREFIX).append("%' OR ");
-            }
+            appendDroppedTableNames(predicate);
 
             if (includeTableList.isEmpty()) {
                 predicate.append("TABLE_NAME NOT LIKE 'MLOG$%' OR ");
@@ -262,9 +261,7 @@ public abstract class AbstractLogMinerQueryBuilder implements LogMinerQueryBuild
             // Makes sure we get rows that have no TABLE_NAME or that have had an issue resolving the
             // table's object identifier due to a recent schema change causing a dictionary mismatch.
             predicate.append("(TABLE_NAME IS NULL OR ");
-            if (connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible()) {
-                predicate.append("TABLE_NAME LIKE '").append(UNKNOWN_TABLE_NAME_PREFIX).append("%' OR ");
-            }
+            appendDroppedTableNames(predicate);
 
             if (includeTableList.isEmpty()) {
                 predicate.append("TABLE_NAME NOT LIKE 'MLOG$%' OR ");
@@ -294,6 +291,38 @@ public abstract class AbstractLogMinerQueryBuilder implements LogMinerQueryBuild
         else {
             throw new DebeziumException("An unsupported LogMiningQueryFilterMode detected: " + queryFilterMode);
         }
+    }
+
+    /**
+     * Appends the names of dropped tables. With the dropped table recovery, changes of a table dropped before its redo
+     * was mined (purged: {@code OBJ# <id>}, recycle bin: {@code BIN$...}) must reach the connector, which resolves them by
+     * object id.
+     */
+    private void appendDroppedTableNames(StringBuilder predicate) {
+        final boolean dictionaryMismatchPossible = connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible();
+
+        if (dictionaryMismatchPossible || connectorConfig.isLogMiningDroppedTableRecovery()) {
+            predicate.append("TABLE_NAME LIKE '").append(UNKNOWN_TABLE_NAME_PREFIX).append("%' OR ");
+        }
+
+        if (isDroppedTableRecovery()) {
+            predicate.append("TABLE_NAME LIKE '").append(RECYCLE_BIN_TABLE_NAME_PREFIX).append("%' OR ");
+        }
+    }
+
+    /**
+     * Returns whether changes of dropped tables are recovered. A strategy with which a dictionary mismatch is
+     * possible resolves such changes on its own.
+     */
+    protected boolean isDroppedTableRecovery() {
+        return connectorConfig.isLogMiningDroppedTableRecovery() && !connectorConfig.getLogMiningStrategy().isDictionaryMismatchPossible();
+    }
+
+    /**
+     * Returns the predicate, to be added to others, that matches the DDL statements of all tables.
+     */
+    protected static String getDdlPredicate() {
+        return " OR (OPERATION_CODE = 5 AND INFO NOT LIKE 'INTERNAL DDL%')";
     }
 
     /**

@@ -5445,6 +5445,81 @@ ifdef::community[]
 This configuration is ignored when using the XStream or OpenLogReplicator adapters.
 endif::community[]
 
+|[[oracle-property-log-mining-dropped-table-recovery]]<<oracle-property-log-mining-dropped-table-recovery, `+log.mining.dropped.table.recovery+`>>
+|`false`
+a|Specifies whether changes of a table that was dropped, to the recycle bin or purged, before the connector mined its redo are resolved where possible.
+LogMiner reports such changes with the name `OBJ# <id>` or `BIN$...` and a dictionary mismatch status.
+When set to `true`, the connector also fetches these rows, and resolves the table by its object id, which the connector registers for captured tables from the snapshot and from the `CREATE TABLE` statement that it reads from the redo.
+A change of a table in the recycle bin whose original name is not captured is skipped.
+The property does not add tracking of the tables that the connector does not capture.
+After such a table is purged, the connector might not be able to identify it, and its changes are then skipped with the warning that is described below, regardless of `event.processing.failure.handling.mode`.
+
+The connector records the database incarnation (`RESETLOGS_CHANGE#` and `RESETLOGS_TIME` of `V$DATABASE`) with the object id of each table.
+Changes of a dropped table are recovered only when the object id was recorded in the current incarnation, except with the `hybrid` mining strategy, which does not check the incarnation.
+After the database is opened with `RESETLOGS` (a failover, an incomplete recovery or `FLASHBACK DATABASE`), an object id can belong to another table, so the changes of dropped tables that were recorded before are skipped with a warning until the connector reads the next DDL statement of the table or the schema is captured again.
+That is enough only when the database was opened without losing redo.
+If redo was lost, capture the schema again with a new snapshot, because the recorded table structure can be of the lost redo.
+With a pluggable database, the incarnation of the pluggable database (`V$PDB_INCARNATION`) is recorded as well, and a change that is older than that incarnation is not recovered.
+This needs `SELECT ON V_$PDB_INCARNATION`, granted with `CONTAINER=ALL` to a common user, or the `SELECT_CATALOG_ROLE` role.
+Without it no dropped table is recovered and the connector logs a warning.
+After a point-in-time recovery or a flashback of a pluggable database, the check keeps a change of a dropped table out of the topic of another table, but it does not guarantee that the change is recovered.
+This relies on the abandoned redo having lower SCNs than the start of the new incarnation, which is observed behavior that Oracle does not document.
+A change of a dropped table that is read while the incarnation cannot be read, for example while the pluggable database is closed, is skipped with a warning and is not recovered.
+The changes that the operation abandoned in tables that still exist are still in the redo and can still be emitted.
+The check does not cover a pluggable database that is unplugged, plugged or cloned, and it does not cover a different database that is reached with the same connection settings.
+Disable the option, or capture the schema again, after such an operation.
+
+The following changes are not recovered.
+They are skipped with one warning for each dropped table or object, regardless of `event.processing.failure.handling.mode`:
+
+* Changes of tables with LOB, `XMLTYPE`, `JSON` or extended string columns.
+* Changes of tables with `ROWID`, `UROWID`, `LONG`, `TIMESTAMP WITH TIME ZONE` or `TIMESTAMP WITH LOCAL TIME ZONE` columns.
+* Changes of index-organized tables.
+* Changes of partitioned tables that were purged. LogMiner reports only the object id of the partition, and the connector finds the table of a partition in the recycle bin.
+* Changes of a table that the connector does not know when the table is dropped, for example because its DDL was executed by a user listed in `internal.log.mining.schema_changes.username.exclude.list`, such as `SYS`, or because no object id was recorded for a table before this property was enabled.
+* Changes of a table whose columns are not known to be numbered by LogMiner as in the connector's model, for example after `SET UNUSED`, `DROP COLUMN` or `ADD` with a `DEFAULT` clause, or with invisible, virtual or object type columns.
+The connector records this information with each table, and also skips the table when nothing was recorded, for example for a table registered before this property was enabled.
+A statement that changes a table leaves such a table marked, even if the numbering is restored later.
+To have the information recorded for existing tables, enable the property before the connector captures them, or capture their structure again, for example by running a schema only snapshot with a new connector.
+
+After a restart, the warning can also refer to changes that were already emitted, for example when an older transaction was still open.
+
+So that the changes of a dropped table can still be resolved after a restart, the table stays in the connector's model after the restart as long as the offsets do not cover its `DROP TABLE` statement.
+If a table with the same name is created again before the changes of the dropped table are delivered, a restart at that time skips those changes with a warning.
+
+A table altered by a user listed in `internal.log.mining.schema_changes.username.exclude.list`, such as `SYS`, or by a statement that is skipped as unparseable, is marked in the same way, except for supplemental logging.
+The connector cannot detect a column change for which it reads no `ALTER TABLE` statement, for example one that is not in the mined redo because it was executed before the start of the mined range.
+In that case the changes of a dropped table might be emitted with values in the wrong columns.
+
+The connector also cannot detect that `DBMS_REDEFINITION` redefined a table, because Oracle exchanges the names of the table and of the interim table without a DDL statement that the connector reads.
+If such a table is dropped before its changes are mined, the changes that were made after the redefinition are resolved with the name of the interim table.
+They are emitted under that name if the interim table is captured, and are skipped without a warning if it is not.
+
+If a table that is not captured is renamed to a captured name and is then dropped before its changes are mined, the connector does not know its object id until it reads the rename.
+Changes from before that point are skipped with the warning for an unknown object.
+Later changes can be resolved only if the table was renamed with `ALTER TABLE ... RENAME TO`, the connector reads that statement, and the structure of the table was recorded while it was not captured, which requires `schema.history.internal.store.only.captured.tables.ddl` to be `false`.
+Otherwise, for example after the statement `RENAME <old> TO <new>`, which the connector does not follow, the later changes are skipped too.
+To follow such a rename, the connector that uses the `logminer_unbuffered` adapter reads the DDL statements of all tables when both properties are set in this way, as the `logminer` adapter always does if `schema.history.internal.store.only.captured.tables.ddl` is `false`.
+In that case, a DDL statement that the connector cannot parse, for example `ALTER TABLE ... MERGE PARTITIONS`, stops the connector even if it changes a table that is not captured.
+
+After `ALTER TABLE ... MOVE`, including `MOVE PARTITION`, with or without `ONLINE`, LogMiner reports the rows that the statement copied as inserts once the table is dropped.
+The connector does not distinguish them from new rows, so if the table is dropped before that redo is mined, it emits the existing rows of the table again as create events.
+
+You can disable the property again.
+Before downgrading to a version of the connector that does not have it, make sure that no `DROP TABLE` statement is newer than the offsets of the connector, because such a version does not remove the dropped table from its model during the recovery of the schema history.
+Such a version also does not update the recorded column numbering when a table is altered.
+If you upgrade again after a downgrade, capture the structure of the altered tables again, for example by running a schema only snapshot with a new connector, because the changes of such a dropped table might otherwise be emitted with values in the wrong columns.
+
+The property has no effect, and a warning is logged at start-up, when `log.mining.username.include.list`, `log.mining.username.exclude.list`, `log.mining.clientid.include.list`, or `log.mining.clientid.exclude.list` is set, because an `ALTER TABLE` statement of a filtered session is not read.
+The `internal.log.mining.schema_changes.username.exclude.list` property does not have this effect.
+
+Avoid changing the filters of the connector between restarts while the offsets do not yet cover a `DROP TABLE` statement, as the connector might then skip that statement and keep the structure of the dropped table.
+If you remove the user name or client id filters after tables were altered while they were set, capture the structure of those tables again, because their dropped changes might otherwise be emitted with values in the wrong columns.
+
+The property changes which rows are fetched and how they are resolved only with the `online_catalog` and `redo_log_catalog` strategies.
+With the `hybrid` strategy, which resolves changes of dropped tables without this property, the connector still records the column numbering of each table in the schema history, and keeps a dropped table in its model after a restart until the offsets cover its `DROP TABLE` statement.
+When set to `false` (the default), the `online_catalog` and `redo_log_catalog` strategies do not fetch rows of a table that is dropped before its redo is mined, so changes of a captured table are not emitted.
+
 |[[oracle-property-lob-enabled]]<<oracle-property-lob-enabled, `+lob.enabled+`>>
 |`false`
 |Controls whether or not large object (CLOB or BLOB) column values are emitted in change events.
