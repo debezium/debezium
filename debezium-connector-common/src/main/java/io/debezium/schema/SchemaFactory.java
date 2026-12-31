@@ -295,6 +295,8 @@ public class SchemaFactory {
                 .field(HistoryRecord.Fields.SCHEMA_NAME, Schema.OPTIONAL_STRING_SCHEMA)
                 .field(HistoryRecord.Fields.DDL_STATEMENTS, Schema.OPTIONAL_STRING_SCHEMA)
                 .field(HistoryRecord.Fields.TABLE_CHANGES, SchemaBuilder.array(serializer.getChangeSchema()).build())
+                .field(HistoryRecord.Fields.STATEMENT_TIMESTAMP_US, Schema.OPTIONAL_INT64_SCHEMA)
+                .field(HistoryRecord.Fields.STATEMENT_TIME_ZONE, Schema.OPTIONAL_STRING_SCHEMA)
                 .build();
     }
 

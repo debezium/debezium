@@ -9,6 +9,7 @@ import static io.debezium.config.CommonConnectorConfig.WatermarkStrategy.INSERT_
 import static io.debezium.util.Loggings.maybeRedactSensitiveData;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Collection;
 import java.util.EnumSet;
 import java.util.Map;
@@ -741,6 +742,10 @@ public class EventDispatcher<P extends Partition, T extends DataCollectionId> im
             result.put(Fields.SCHEMA_NAME, event.getSchema());
             result.put(Fields.DDL_STATEMENTS, event.getDdl());
             result.put(Fields.TABLE_CHANGES, tableChangesSerializer.serialize(event.getTableChanges()));
+            if (event.getStatementTimestamp() != null) {
+                result.put(Fields.STATEMENT_TIMESTAMP_US, ChronoUnit.MICROS.between(Instant.EPOCH, event.getStatementTimestamp()));
+            }
+            result.put(Fields.STATEMENT_TIME_ZONE, event.getStatementTimeZone());
             return result;
         }
 

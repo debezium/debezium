@@ -19,6 +19,7 @@ import java.security.cert.X509Certificate;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -860,8 +861,11 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
                     command.getDatabase(), eventTime);
         }
 
+        final Instant statementTimestamp = getStatementTimestamp(event, command);
+
         try {
-            for (SchemaChangeEvent schemaChangeEvent : schemaChangeEvents) {
+            for (SchemaChangeEvent parsedEvent : schemaChangeEvents) {
+                final SchemaChangeEvent schemaChangeEvent = parsedEvent.withStatementContext(statementTimestamp, command.getTimeZone());
                 if (schema.skipSchemaChangeEvent(schemaChangeEvent)) {
                     continue;
                 }
@@ -893,6 +897,16 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
 
     private String removeSetStatement(String sql) {
         return sql.replaceAll(SET_STATEMENT_REGEX, "").trim();
+    }
+
+    /**
+     * Get the time at which a statement started, which functions such as {@code CURRENT_TIMESTAMP} return in the statement.
+     * The event timestamp cannot be used, as it is the commit time if GTIDs are enabled.
+     */
+    private static Instant getStatementTimestamp(Event event, QueryEventData command) {
+        // the server omits the microseconds if the statement does not use them
+        final int microseconds = command.getMicroseconds() != null ? command.getMicroseconds() : 0;
+        return Instant.ofEpochMilli(event.getHeader().getTimestamp()).plus(microseconds, ChronoUnit.MICROS);
     }
 
     private List<SchemaChangeEvent> resolveCreateTableLikeAndRetry(P partition, O offsetContext,
