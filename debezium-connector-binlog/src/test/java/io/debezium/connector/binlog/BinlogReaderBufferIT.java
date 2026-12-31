@@ -20,6 +20,8 @@ import org.apache.kafka.connect.source.SourceRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
@@ -237,6 +239,47 @@ public abstract class BinlogReaderBufferIT<C extends SourceConnector> extends Ab
         assertThat(records.recordsForTopic(DATABASE.topicForTable("customers"))).hasSize(2);
         assertThat(records.allRecordsInOrder()).hasSize(2);
         Testing.print("*** Done with savepoint TX");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    @FixFor("debezium/dbz#3383")
+    void shouldProcessStatementThatDoesNotFitIntoTheBuffer(boolean xa) throws SQLException, InterruptedException {
+        config = DATABASE.defaultConfig()
+                .with(BinlogConnectorConfig.SNAPSHOT_MODE, BinlogConnectorConfig.SnapshotMode.NO_DATA)
+                .with(BinlogConnectorConfig.INCLUDE_SCHEMA_CHANGES, false)
+                .with(BinlogConnectorConfig.BUFFER_SIZE_FOR_BINLOG_READER, 10)
+                .build();
+        start(getConnectorClass(), config);
+        waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
+
+        // Two of these rows are larger than binlog_row_event_max_size, so each row has its own event
+        final int numRecords = 30;
+        final StringBuilder insert = new StringBuilder("INSERT INTO large_rows VALUES (0, REPEAT('x', 5000))");
+        for (int i = 1; i < numRecords; i++) {
+            insert.append(", (").append(i).append(", REPEAT('x', 5000))");
+        }
+        try (BinlogTestConnection db = getTestDatabaseConnection(DATABASE.getDatabaseName());
+                JdbcConnection connection = db.connect()) {
+            connection.execute("CREATE TABLE large_rows (id INT PRIMARY KEY, pad VARCHAR(5000))");
+            if (xa) {
+                // MariaDB writes no commit event for this one, so the buffer sees its end only when the next transaction begins
+                connection.execute("XA START 'xa1'", insert.toString(), "XA END 'xa1'", "XA PREPARE 'xa1'", "XA COMMIT 'xa1'");
+            }
+            else {
+                connection.execute(insert.toString());
+            }
+            // The next transaction must not bring the rows of the large one again
+            connection.execute("INSERT INTO large_rows VALUES (" + numRecords + ", 'x')");
+        }
+
+        final SourceRecords records = consumeRecordsByTopic(numRecords + 1);
+        assertThat(records.allRecordsInOrder()).hasSize(numRecords + 1);
+        int recordIndex = 0;
+        for (SourceRecord r : records.allRecordsInOrder()) {
+            assertThat(((Struct) r.key()).getInt32("id")).isEqualTo(recordIndex++);
+        }
+        assertNoRecordsToConsume();
     }
 
     @Test
