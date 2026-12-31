@@ -210,6 +210,16 @@ If a column maps to a data type that the target database does not permit, explic
 Consult the documentation for your database vendor to determine the permissible data types.
 ====
 
+[WARNING]
+====
+In an Oracle sink, if a primary key column is of type `DATE` or `TIMESTAMP WITH LOCAL TIME ZONE`, the connector converts the key value in an event to the type of the column before it looks for the row.
+A `DATE` column cannot store fractional seconds, and a `TIMESTAMP WITH LOCAL TIME ZONE` column stores them only up to its precision.
+As a result, different keys in the events can identify the same row, for example, two keys within the same second if the column is of type `DATE`.
+If `insert.mode` is set to `upsert` or `update`, a later event then overwrites the row of the other key, and a delete event removes that row.
+The connector does not report an error, so the result can look like data loss.
+If the source can emit such keys, use a column type with enough precision to store them, for example, `TIMESTAMP(6)`.
+====
+
 // Type: procedure
 // Title: Configuring the {prodname} JDBC connector to delete rows when consuming `DELETE` or _tombstone_ events
 // ModuleID: debezium-jdbc-connector-configuring-the-connector-to-delete-rows

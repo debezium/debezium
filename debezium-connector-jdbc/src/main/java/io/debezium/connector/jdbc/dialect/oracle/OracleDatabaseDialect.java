@@ -11,8 +11,10 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAccessor;
+import java.util.Locale;
 import java.util.Optional;
 
+import org.apache.kafka.connect.data.Schema;
 import org.hibernate.SessionFactory;
 import org.hibernate.dialect.Dialect;
 import org.hibernate.dialect.OracleDialect;
@@ -24,6 +26,8 @@ import io.debezium.connector.jdbc.dialect.DatabaseDialectProvider;
 import io.debezium.connector.jdbc.dialect.GeneralDatabaseDialect;
 import io.debezium.connector.jdbc.dialect.SqlStatementBuilder;
 import io.debezium.connector.jdbc.relational.TableDescriptor;
+import io.debezium.connector.jdbc.type.JdbcType;
+import io.debezium.sink.column.ColumnDescriptor;
 
 /**
  * A {@link DatabaseDialect} implementation for Oracle.
@@ -136,6 +140,19 @@ public class OracleDatabaseDialect extends GeneralDatabaseDialect {
         builder.appendLists(",", record.nonKeyFieldNames(), record.keyFieldNames(), (name) -> columnNameFromField(name, "INCOMING.", record));
         builder.append(")");
         return builder.build();
+    }
+
+    @Override
+    public String getQueryBindingWithValueCast(ColumnDescriptor column, Schema schema, JdbcType type) {
+        if (column.isPrimaryKey()) {
+            // Temporal values are bound as TIMESTAMP or TIMESTAMP WITH TIME ZONE. When the key column has a lower
+            // precedence, Oracle converts the column instead of the value and can't use the primary key index
+            final String typeName = column.getTypeName().toUpperCase(Locale.ROOT);
+            if ("DATE".equals(typeName) || typeName.endsWith("WITH LOCAL TIME ZONE")) {
+                return "cast(? as " + typeName + ")";
+            }
+        }
+        return super.getQueryBindingWithValueCast(column, schema, type);
     }
 
     @Override
