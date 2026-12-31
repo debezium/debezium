@@ -108,4 +108,67 @@ public class ExtendedStringParserTest {
         assertThat(entry.getOldValues()[1]).isEqualTo("a''b");
         assertThat(entry.getNewValues()[1]).isEqualTo("a''b");
     }
+
+    @Test
+    @FixFor("debezium/dbz#3355")
+    public void shouldParseTrailingIsNullInExtendedStringWhereClause() {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.TEST_TABLE"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("DATA").create())
+                .addColumn(Column.editor().name("LAST_COL").optional(true).create())
+                .create();
+
+        final String redoSql = "DECLARE\n" +
+                " TempLob CLOB;\n" +
+                " buf_c   VARCHAR2(32767);\n" +
+                " Stmt    CLOB;\n" +
+                "BEGIN\n" +
+                " DBMS_LOB.CreateTemporary(TempLob, FALSE);\n" +
+                " Stmt := 'update \"DEBEZIUM\".\"TEST_TABLE\" set \"DATA\" = :DATA where \"ID\" = ''1'' and \"LAST_COL\" IS NULL;';";
+
+        final LogMinerDmlEntry entry = parser.parse(redoSql, table);
+
+        assertThat(parser.getColumnName()).isEqualTo("DATA");
+        assertThat(entry.getOldValues()[0]).isEqualTo("1");
+        assertThat(entry.getNewValues()[0]).isEqualTo("1");
+        assertThat(entry.getOldValues()[2]).isNull();
+        assertThat(entry.getNewValues()[2]).isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3355")
+    public void shouldParseTrailingQuotedValueWithSemicolonAndFunctionCallInExtendedStringWhereClause() {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.TEST_TABLE"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("DATA").create())
+                .addColumn(Column.editor().name("VAL").optional(true).create())
+                .addColumn(Column.editor().name("DT").optional(true).create())
+                .create();
+
+        final String redoSqlWithQuotedSemicolon = "DECLARE\n" +
+                " TempLob CLOB;\n" +
+                " buf_c   VARCHAR2(32767);\n" +
+                " Stmt    CLOB;\n" +
+                "BEGIN\n" +
+                " DBMS_LOB.CreateTemporary(TempLob, FALSE);\n" +
+                " Stmt := 'update \"DEBEZIUM\".\"TEST_TABLE\" set \"DATA\" = :DATA where \"ID\" = ''1'' and \"VAL\" = ''a;b'';';";
+
+        final LogMinerDmlEntry entryWithQuotedSemicolon = parser.parse(redoSqlWithQuotedSemicolon, table);
+        assertThat(entryWithQuotedSemicolon.getOldValues()[2]).isEqualTo("a;b");
+        assertThat(entryWithQuotedSemicolon.getNewValues()[2]).isEqualTo("a;b");
+
+        final String redoSqlWithFunctionCall = "DECLARE\n" +
+                " TempLob CLOB;\n" +
+                " buf_c   VARCHAR2(32767);\n" +
+                " Stmt    CLOB;\n" +
+                "BEGIN\n" +
+                " DBMS_LOB.CreateTemporary(TempLob, FALSE);\n" +
+                " Stmt := 'update \"DEBEZIUM\".\"TEST_TABLE\" set \"DATA\" = :DATA where \"ID\" = ''1'' and \"DT\" = TO_DATE(''21/12/26'', ''DD/MM/RR'');';";
+
+        final LogMinerDmlEntry entryWithFunctionCall = parser.parse(redoSqlWithFunctionCall, table);
+        assertThat(entryWithFunctionCall.getOldValues()[3]).isEqualTo("TO_DATE('21/12/26', 'DD/MM/RR')");
+        assertThat(entryWithFunctionCall.getNewValues()[3]).isEqualTo("TO_DATE('21/12/26', 'DD/MM/RR')");
+    }
 }

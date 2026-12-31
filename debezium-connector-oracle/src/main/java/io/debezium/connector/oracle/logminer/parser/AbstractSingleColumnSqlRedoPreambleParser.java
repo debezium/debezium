@@ -212,7 +212,7 @@ public abstract class AbstractSingleColumnSqlRedoPreambleParser implements Singl
                     quotedValue = true;
                 }
             }
-            else if (c == ' ' && !inSingleQuotes && nested == 0) {
+            else if ((c == ' ' || c == ';') && !inSingleQuotes && nested == 0) {
                 last = i;
                 index = i;
                 break;
@@ -261,6 +261,9 @@ public abstract class AbstractSingleColumnSqlRedoPreambleParser implements Singl
             index = parseQuotedValue(sql, index, columnName::append);
             index = parseOperator(sql, index);
             index = parseColumnValue(sql, index, LogMinerHelper.getColumnIndexByName(columnName.toString(), table));
+            if (index < sql.length() && sql.charAt(index) == ';') {
+                break;
+            }
             index += 1; // space
 
             if (sql.indexOf(AND, index) == index) {
