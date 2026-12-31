@@ -122,6 +122,7 @@ public class SignalBasedIncrementalSnapshotChangeEventSource<P extends Partition
                 .delayStrategy(DelayStrategy.constant(connectorConfig.getSignalEmitFailureBackoff()))
                 .doRun(() -> insertOpenWindow(signalTableName))
                 .doAutoHeal(this::autoHealJdbcConnection)
+                .retriableWhen(exception -> !(exception instanceof SQLException sqlException) || isRetriableWindowOpenFailure(sqlException))
                 .build()
                 .runWrapped(cause -> new SQLException("Interrupted", cause));
     }
@@ -158,6 +159,7 @@ public class SignalBasedIncrementalSnapshotChangeEventSource<P extends Partition
             dataCollectionId = currentDataCollection.getId().identifier();
         }
         signalMetadata = new SignalMetadata(Instant.now(), null, correlationId, dataCollectionId);
+        beforeInsertOpenWindow(currentDataCollection);
         jdbcConnection.prepareUpdate(signalWindowStatement, x -> {
             LOGGER.trace("Emitting open window for chunk = '{}' to signal table '{}'", context.currentChunkId(), signalTableName);
             x.setString(1, context.currentChunkId() + "-open");
@@ -165,6 +167,27 @@ public class SignalBasedIncrementalSnapshotChangeEventSource<P extends Partition
             x.setString(3, signalMetadata.metadataString());
         });
         jdbcConnection.commit();
+    }
+
+    /**
+     * Hook invoked inside the open-window marker transaction immediately before inserting the open-window signal
+     * and committing. Subclasses may override this to perform connector-specific preparation in the same transaction.
+     *
+     * @param dataCollection the data collection currently being snapshotted, or {@code null} if unavailable
+     * @throws SQLException if preparation fails
+     */
+    protected void beforeInsertOpenWindow(DataCollection<T> dataCollection) throws SQLException {
+    }
+
+    /**
+     * Returns whether a {@link SQLException} thrown while emitting the open-window marker should be retried
+     * using the configured signal emit retry and auto-heal policy.
+     *
+     * @param exception the exception thrown while opening the window
+     * @return {@code true} to allow retry and auto-heal, {@code false} to propagate immediately
+     */
+    protected boolean isRetriableWindowOpenFailure(SQLException exception) {
+        return true;
     }
 
     private void autoHealJdbcConnection() throws SQLException {
