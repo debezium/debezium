@@ -47,6 +47,7 @@ import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.errors.ConnectException;
+import org.apache.kafka.connect.errors.DataException;
 import org.postgresql.PGStatement;
 import org.postgresql.geometric.PGbox;
 import org.postgresql.geometric.PGcircle;
@@ -743,10 +744,14 @@ public class PostgresValueConverter extends JdbcValueConverters {
 
     private Object convertPgVector(Column column, Field fieldDefn, Object data) {
         return convertValue(column, fieldDefn, data, Collections.emptyList(), r -> {
-            if (data instanceof byte[] typedData) {
+            if (UnchangedToastedReplicationMessageColumn.isUnchangedToastedValue(data)) {
+                // the vector is emitted as an array of its element type, so it takes the array placeholder
+                r.deliver(unchangedToastedArrayPlaceholder(column, fieldDefn));
+            }
+            else if (data instanceof byte[] typedData) {
                 r.deliver(DoubleVector.fromLogical(fieldDefn.schema(), new String(typedData, databaseCharset)));
             }
-            if (data instanceof String typedData) {
+            else if (data instanceof String typedData) {
                 r.deliver(DoubleVector.fromLogical(fieldDefn.schema(), typedData));
             }
             else if (data instanceof PGobject typedData) {
@@ -757,10 +762,14 @@ public class PostgresValueConverter extends JdbcValueConverters {
 
     private Object convertPgHalfVector(Column column, Field fieldDefn, Object data) {
         return convertValue(column, fieldDefn, data, Collections.emptyList(), r -> {
-            if (data instanceof byte[] typedData) {
+            if (UnchangedToastedReplicationMessageColumn.isUnchangedToastedValue(data)) {
+                // the vector is emitted as an array of its element type, so it takes the array placeholder
+                r.deliver(unchangedToastedArrayPlaceholder(column, fieldDefn));
+            }
+            else if (data instanceof byte[] typedData) {
                 r.deliver(FloatVector.fromLogical(fieldDefn.schema(), new String(typedData, databaseCharset)));
             }
-            if (data instanceof String typedData) {
+            else if (data instanceof String typedData) {
                 r.deliver(FloatVector.fromLogical(fieldDefn.schema(), typedData));
             }
             else if (data instanceof PGobject typedData) {
@@ -771,10 +780,14 @@ public class PostgresValueConverter extends JdbcValueConverters {
 
     private Object convertPgSparseVector(Column column, Field fieldDefn, Object data) {
         return convertValue(column, fieldDefn, data, Collections.emptyList(), r -> {
-            if (data instanceof byte[] typedData) {
+            if (UnchangedToastedReplicationMessageColumn.isUnchangedToastedValue(data)) {
+                // no placeholder representation is defined for a sparse vector, so the failure handling mode decides
+                throw new DataException("No unavailable value placeholder for the sparse vector column " + column.name());
+            }
+            else if (data instanceof byte[] typedData) {
                 r.deliver(SparseDoubleVector.fromLogical(fieldDefn.schema(), new String(typedData, databaseCharset)));
             }
-            if (data instanceof String typedData) {
+            else if (data instanceof String typedData) {
                 r.deliver(SparseDoubleVector.fromLogical(fieldDefn.schema(), typedData));
             }
             else if (data instanceof PGobject typedData) {
@@ -785,7 +798,10 @@ public class PostgresValueConverter extends JdbcValueConverters {
 
     private Object convertLtreeArray(Column column, Field fieldDefn, Object data) {
         return convertValue(column, fieldDefn, data, Collections.emptyList(), r -> {
-            if (data instanceof byte[]) {
+            if (UnchangedToastedReplicationMessageColumn.isUnchangedToastedValue(data)) {
+                r.deliver(unchangedToastedArrayPlaceholder(column, fieldDefn));
+            }
+            else if (data instanceof byte[]) {
                 String s = new String((byte[]) data, databaseCharset);
                 // remove '{' and '}'
                 s = s.substring(1, s.length() - 1);
@@ -1565,9 +1581,18 @@ public class PostgresValueConverter extends JdbcValueConverters {
         T parse(String value) throws SQLException;
     }
 
+    private List<Object> unchangedToastedArrayPlaceholder(Column column, Field fieldDefn) {
+        // thrown so that event.converting.failure.handling.mode decides the outcome
+        return unchangedToastedPlaceholder.getArrayValue(fieldDefn.schema().valueSchema())
+                .orElseThrow(() -> new DataException("No unavailable value placeholder for the element type of column " + column.name()));
+    }
+
     protected Object convertArray(Column column, Field fieldDefn, PostgresType elementType, ValueConverter elementConverter, Object data) {
         return convertValue(column, fieldDefn, data, Collections.emptyList(), (r) -> {
-            if (data instanceof List) {
+            if (UnchangedToastedReplicationMessageColumn.isUnchangedToastedValue(data)) {
+                r.deliver(unchangedToastedArrayPlaceholder(column, fieldDefn));
+            }
+            else if (data instanceof List) {
                 r.deliver(((List<?>) data).stream()
                         .map(value -> resolveArrayValue(value, elementType))
                         .map(elementConverter::convert)
