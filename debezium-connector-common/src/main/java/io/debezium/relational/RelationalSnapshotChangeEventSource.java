@@ -1399,6 +1399,7 @@ public abstract class RelationalSnapshotChangeEventSource<P extends Partition, O
         for (TableId tableId : snapshotContext.capturedTables) {
             if (tableId.equals(signalDataCollectionTableId)) {
                 // Skip the signal data collection as data shouldn't be captured
+                snapshotProgressListener.dataCollectionSnapshotCompleted(snapshotContext.partition, tableId, 0);
                 continue;
             }
             final SnapshotSelect snapshotSelect = selectGenerator.apply(tableId);
