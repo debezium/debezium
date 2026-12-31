@@ -156,21 +156,22 @@ class SchemaValueConverter implements SinkValueConverter {
     private BsonValue processField(final Struct struct, final Field field) {
         LOGGER.trace("processing field '{}'", field.name());
 
-        if (struct.get(field.name()) == null) {
+        final Object value = struct.getWithoutDefault(field.name());
+        if (value == null) {
             LOGGER.trace("no field in struct -> adding null");
             return BsonNull.VALUE;
         }
 
         if (isSupportedLogicalType(field.schema())) {
-            return getBsonType(field.schema()).toBson(struct.get(field), field.schema());
+            return getBsonType(field.schema()).toBson(value, field.schema());
         }
 
         try {
             return switch (field.schema().type()) {
                 case BOOLEAN, FLOAT32, FLOAT64, INT8, INT16, INT32, INT64, STRING, BYTES ->
-                    handlePrimitiveField(struct, field);
-                case STRUCT, MAP -> toBsonDoc(field.schema(), struct.get(field));
-                case ARRAY -> toBsonArray(field.schema(), struct.get(field));
+                    handlePrimitiveField(value, field);
+                case STRUCT, MAP -> toBsonDoc(field.schema(), value);
+                case ARRAY -> toBsonArray(field.schema(), value);
                 default -> throw new DebeziumDataException("Unexpected / unsupported schema type " + field.schema().type());
             };
         }
@@ -179,9 +180,9 @@ class SchemaValueConverter implements SinkValueConverter {
         }
     }
 
-    private BsonValue handlePrimitiveField(final Struct struct, final Field field) {
+    private BsonValue handlePrimitiveField(final Object value, final Field field) {
         LOGGER.trace("handling primitive type '{}'", field.schema().type());
-        return getBsonType(field.schema()).toBson(struct.get(field), field.schema());
+        return getBsonType(field.schema()).toBson(value, field.schema());
     }
 
     private boolean isSupportedLogicalType(final Schema schema) {

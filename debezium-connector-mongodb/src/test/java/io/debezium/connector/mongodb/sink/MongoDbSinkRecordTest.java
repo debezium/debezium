@@ -9,6 +9,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.apache.kafka.connect.data.Schema;
+import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.header.ConnectHeaders;
 import org.apache.kafka.connect.sink.SinkRecord;
 import org.bson.BsonDocument;
 import org.junit.jupiter.api.Test;
@@ -24,6 +27,7 @@ import io.debezium.config.Configuration;
 import io.debezium.connector.mongodb.sink.junit.EnvelopeSinkRecordFactory;
 import io.debezium.connector.mongodb.sink.junit.SinkRecordFactory;
 import io.debezium.connector.mongodb.sink.junit.SinkRecordFactoryArgumentsProvider;
+import io.debezium.data.Envelope;
 import io.debezium.doc.FixFor;
 
 class MongoDbSinkRecordTest {
@@ -66,6 +70,27 @@ class MongoDbSinkRecordTest {
 
         assertThat(processed.getConversionException()).isNull();
         assertThat(processed.getWriteModel()).isInstanceOf(ReplaceOneModel.class);
+    }
+
+    @FixFor("debezium/dbz#3367")
+    @ParameterizedTest
+    @ArgumentsSource(SinkRecordFactoryArgumentsProvider.class)
+    void nullValueOfFieldWithDefaultShouldBeWrittenAsNull(SinkRecordFactory factory) {
+        var config = createConfig();
+        Schema valueSchema = SchemaBuilder.struct()
+                .field("id", Schema.INT32_SCHEMA)
+                .field("note", SchemaBuilder.string().optional().defaultValue("dflt").build())
+                .build();
+        Struct value = new Struct(valueSchema).put("id", 1).put("note", null);
+        Schema keySchema = SchemaBuilder.struct().field("id", Schema.INT32_SCHEMA).build();
+        Struct key = new Struct(keySchema).put("id", 1);
+        SinkRecord record = factory.buildRecord(TOPIC_PREFIX + ".inventory.notes", valueSchema, value, keySchema, key, 0,
+                Envelope.Operation.CREATE, new ConnectHeaders());
+
+        var processed = new MongoDbSinkRecord(record, config);
+
+        assertThat(processed.getConversionException()).isNull();
+        assertThat(processed.getAfterDoc().get("note").isNull()).isTrue();
     }
 
     // ─── CONVERSION ERROR ────────────────────────────────────────────────────────

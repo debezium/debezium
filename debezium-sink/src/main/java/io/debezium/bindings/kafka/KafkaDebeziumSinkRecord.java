@@ -299,7 +299,7 @@ public class KafkaDebeziumSinkRecord implements DebeziumSinkRecord {
         final Schema schema = schemaBuilder.build();
         Struct filteredData = new Struct(schema);
         schema.fields().forEach(field -> {
-            Object fieldValue = data.get(field.name());
+            Object fieldValue = data.getWithoutDefault(field.name());
             if (null != fieldValue && (null == fieldsFilter || fieldsFilter.matches(topicName, field.name()))) {
                 filteredData.put(field.name(), fieldValue);
             }
@@ -320,7 +320,12 @@ public class KafkaDebeziumSinkRecord implements DebeziumSinkRecord {
 
         final Schema schema = schemaBuilder.build();
         Struct filteredData = new Struct(schema);
-        schema.fields().forEach(field -> filteredData.put(field.name(), data.get(field.name())));
+        schema.fields().forEach(field -> {
+            Object fieldValue = data.getWithoutDefault(field.name());
+            if (null != fieldValue) {
+                filteredData.put(field.name(), fieldValue);
+            }
+        });
         return filteredData;
     }
 
