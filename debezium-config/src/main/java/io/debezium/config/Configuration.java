@@ -13,6 +13,7 @@ import java.io.Reader;
 import java.net.URL;
 import java.time.Duration;
 import java.time.temporal.TemporalUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -1978,6 +1979,8 @@ public interface Configuration {
         // Convert to Field.Set to support top-level and dependent field validation
         Field.Set fieldSet = Field.setOf(fields);
         final boolean[] valid = { true };
+        // Several fields can have the same dependent, it must be validated only once
+        final Set<String> validatedDependents = new HashSet<>();
 
         // Only validate top-level fields and their dependents
         fieldSet.forEachTopLevelField(field -> {
@@ -1985,11 +1988,13 @@ public interface Configuration {
                 valid[0] = false;
             }
 
-            // Validate dependents based on the parent field's value
+            // Validate the dependents that always apply and those that apply to the parent field's value
             Object parentValue = this.getString(field);
-            for (String dependentName : field.dependents(parentValue)) {
+            List<String> dependentNames = new ArrayList<>(field.dependents());
+            dependentNames.addAll(field.dependents(parentValue));
+            for (String dependentName : dependentNames) {
                 Field dependent = fieldSet.fieldWithName(dependentName);
-                if (dependent != null) {
+                if (dependent != null && validatedDependents.add(dependentName)) {
                     if (!dependent.validate(this, problems)) {
                         valid[0] = false;
                     }

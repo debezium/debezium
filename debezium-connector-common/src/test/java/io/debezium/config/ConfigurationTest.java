@@ -512,6 +512,19 @@ public class ConfigurationTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3415")
+    public void shouldReportAnInvalidDependentOfSeveralFieldsOnce() {
+        config = Configuration.create().with(RelationalDatabaseConnectorConfig.TABLE_INCLUDE_LIST, "app.(t1").build();
+
+        List<String> problems = new ArrayList<>();
+        boolean valid = config.validateAndRecord(List.of(RelationalDatabaseConnectorConfig.SCHEMA_INCLUDE_LIST,
+                RelationalDatabaseConnectorConfig.DATABASE_INCLUDE_LIST, RelationalDatabaseConnectorConfig.TABLE_INCLUDE_LIST), problems::add);
+
+        assertThat(valid).isFalse();
+        assertThat(problems).singleElement().asString().startsWith("The 'table.include.list' value 'app.(t1' is invalid");
+    }
+
+    @Test
     public void shouldCorrectlyCheckOnlyRequiredDependants() {
         // Create fields with matchers
         Field parent = Field.create("auth_type")
