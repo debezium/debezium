@@ -4468,6 +4468,12 @@ This setting can significantly improve connector performance if there are freque
 However, it is possible for the in-memory schema to
 become outdated if TOASTable columns are dropped from the table.
 
+|[[postgresql-property-pgoutput-relation-metadata-cache-enabled]]<<postgresql-property-pgoutput-relation-metadata-cache-enabled, `+pgoutput.relation.metadata.cache.enabled+`>>
+|`false`
+|When set to `true`, the connector reuses the primary-key metadata lookup for repeated unchanged `pgoutput` relation messages when the table uses the default replica identity and the relation message's identity columns match a database primary key.
+The connector still refreshes column metadata (and table comments when `include.schema.comments` is enabled) for every relation message, so changes to nullability, defaults, and comments are applied, and each relation message updates the in-memory table mapping.
+This reduces repeated primary-key lookups when PostgreSQL invalidates its relation cache, especially for partitioned tables.
+
 |[[postgresql-property-snapshot-delay-ms]]<<postgresql-property-snapshot-delay-ms, `+snapshot.delay.ms+`>>
 |No default
 |An interval in milliseconds that the connector should wait before performing a snapshot when the connector starts.
