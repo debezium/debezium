@@ -1943,7 +1943,7 @@ public class SqlServerConnectorIT extends AbstractAsyncEngineConnectorTest {
         });
     }
 
-    private void restartInTheMiddleOfTx(boolean restartJustAfterSnapshot, boolean afterStreaming) throws Exception {
+    private void restartInTheMiddleOfTx(boolean restartJustAfterSnapshot, boolean afterStreaming, SnapshotMode restartSnapshotMode) throws Exception {
         final int RECORDS_PER_TABLE = 30;
         final int TABLES = 2;
         final int ID_START = 10;
@@ -2012,7 +2012,9 @@ public class SqlServerConnectorIT extends AbstractAsyncEngineConnectorTest {
 
         waitForEngineShutdown();
         cleanupTestFwkState();
-        start(SqlServerConnector.class, config);
+        start(SqlServerConnector.class, config.edit()
+                .with(SqlServerConnectorConfig.SNAPSHOT_MODE, restartSnapshotMode)
+                .build());
         assertConnectorIsRunning();
 
         SourceRecords sourceRecords = consumeRecordsByTopic(RECORDS_PER_TABLE);
@@ -2085,21 +2087,27 @@ public class SqlServerConnectorIT extends AbstractAsyncEngineConnectorTest {
     @FixFor("DBZ-1128")
     @Flaky("DBZ-7655")
     public void restartInTheMiddleOfTxAfterSnapshot() throws Exception {
-        restartInTheMiddleOfTx(true, false);
+        restartInTheMiddleOfTx(true, false, SnapshotMode.INITIAL);
     }
 
     @Test
     @FixFor("DBZ-1128")
     @Flaky("DBZ-7655")
     public void restartInTheMiddleOfTxAfterCompletedTx() throws Exception {
-        restartInTheMiddleOfTx(false, true);
+        restartInTheMiddleOfTx(false, true, SnapshotMode.INITIAL);
     }
 
     @Test
     @FixFor("DBZ-1128")
     @Flaky("DBZ-7655")
     public void restartInTheMiddleOfTx() throws Exception {
-        restartInTheMiddleOfTx(false, false);
+        restartInTheMiddleOfTx(false, false, SnapshotMode.INITIAL);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3395")
+    void restartInTheMiddleOfTxWithRecoverySnapshot() throws Exception {
+        restartInTheMiddleOfTx(false, false, SnapshotMode.RECOVERY);
     }
 
     @Test
