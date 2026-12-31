@@ -140,6 +140,9 @@ extra_w8_newline_escape_set_default,8,'\n',alter-default,10,false
 extra_w8_doubled_quote_set_default,8,'''',alter-default,39,false
 extra_w16_adjacent_strings_set_default,16,'a' 'b',alter-default,24930,false
 extra_w16_latin1_introducer_set_default,16,_latin1'é',alter-default,50089,false
+extra_w16_latin1_introducer_undefined_byte,16,_latin1'Á',modify-column,50049,false
+extra_w16_utf8mb4_introducer,16,_utf8mb4'é',modify-column,50089,false
+extra_w16_binary_introducer,16,_binary'é',modify-column,50089,false
 path_w8_decimal_5_create-table,8,5,create-table,5,false
 path_w8_decimal_5_add-column,8,5,add-column,5,false
 path_w8_decimal_5_alter-default,8,5,alter-default,5,false

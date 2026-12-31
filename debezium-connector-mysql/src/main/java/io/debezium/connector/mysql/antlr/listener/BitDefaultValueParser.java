@@ -5,6 +5,7 @@
  */
 package io.debezium.connector.mysql.antlr.listener;
 
+import static io.debezium.connector.binlog.util.BitDefaultValueUtils.encodeIntroducedLiteral;
 import static io.debezium.connector.binlog.util.BitDefaultValueUtils.parseNumber;
 import static io.debezium.connector.binlog.util.BitDefaultValueUtils.unquote;
 
@@ -88,11 +89,15 @@ final class BitDefaultValueParser {
         }
         final var parts = literal.textStringLiteral();
         for (int index = 0; index < parts.size(); index++) {
-            // An introducer labels the original bytes; it does not transcode them to the named character set.
-            final var variable = index == 0 && literal.UNDERSCORE_CHARSET() != null
-                    ? BinlogSystemVariables.CHARSET_NAME_CLIENT
-                    : BinlogSystemVariables.CHARSET_NAME_CONNECTION;
-            bytes.writeBytes(unquote(parts.get(index).getText(), backslashEscapes).getBytes(charset(parser, variable)));
+            final var text = unquote(parts.get(index).getText(), backslashEscapes);
+            if (index == 0 && literal.UNDERSCORE_CHARSET() != null) {
+                // An introducer labels the original bytes; it does not transcode them to the named character set.
+                bytes.writeBytes(encodeIntroducedLiteral(text, literal.UNDERSCORE_CHARSET().getText(),
+                        charset(parser, BinlogSystemVariables.CHARSET_NAME_CLIENT), parser::getJavaEncodingForCharSet));
+            }
+            else {
+                bytes.writeBytes(text.getBytes(charset(parser, BinlogSystemVariables.CHARSET_NAME_CONNECTION)));
+            }
         }
         return new BigInteger(1, bytes.toByteArray());
     }
