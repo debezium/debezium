@@ -50,7 +50,8 @@ public class StructToJsonConverter {
         if (value instanceof Struct struct) {
             final Map<String, Object> result = new LinkedHashMap<>();
             for (Field field : struct.schema().fields()) {
-                result.put(field.name(), toJsonValue(struct.get(field)));
+                final Object fieldValue = field.schema().isOptional() ? struct.getWithoutDefault(field.name()) : struct.get(field);
+                result.put(field.name(), toJsonValue(fieldValue));
             }
             return result;
         }
