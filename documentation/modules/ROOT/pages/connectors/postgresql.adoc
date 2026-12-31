@@ -2481,6 +2481,13 @@ The default `false` setting causes the custom converter to always return `null` 
 [[setting-up-postgresql]]
 == Setting up PostgreSQL
 
+ifdef::community[]
+[NOTE]
+====
+To try the PostgreSQL connector in a ready-made environment, see the link:https://github.com/debezium/debezium-examples/tree/main/tutorial#using-postgres[PostgreSQL tutorial example].
+====
+endif::community[]
+
 Before running the {prodname} PostgreSQL connector, configure PostgreSQL to support logical replication, set up the required user permissions, and allow network access for the connector host.
 ifdef::product[]
 The {prodname} PostgreSQL connector requires the `pgoutput` logical replication plug-in.
