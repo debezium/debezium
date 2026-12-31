@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import io.confluent.connect.avro.AvroData;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
+import io.debezium.connector.SnapshotRecord;
 import io.debezium.connector.binlog.history.BinlogHistoryRecordComparator;
 import io.debezium.data.VerifyRecord;
 import io.debezium.doc.FixFor;
@@ -748,6 +749,35 @@ public abstract class BinlogSourceInfoTest<S extends BinlogSourceInfo, O extends
     }
 
     @Test
+    void shouldHaveStatementTimestampWhenStreaming() {
+        sourceWith(offset(100, 5, false));
+        source.setStatementTimestamp(1_024_000L);
+        assertThat(source.struct().get(BinlogSourceInfo.STATEMENT_TIMESTAMP_KEY)).isEqualTo(1_024_000L);
+    }
+
+    @Test
+    void shouldNotHaveStatementTimestampWhenUnknown() {
+        sourceWith(offset(100, 5, false));
+        source.setStatementTimestamp(0L);
+        assertThat(source.struct().get(BinlogSourceInfo.STATEMENT_TIMESTAMP_KEY)).isNull();
+    }
+
+    @Test
+    void shouldNotHaveStatementTimestampInSnapshot() {
+        sourceWith(offset(100, 5, true));
+        source.setStatementTimestamp(1_024_000L);
+        assertThat(source.struct().get(BinlogSourceInfo.STATEMENT_TIMESTAMP_KEY)).isNull();
+    }
+
+    @Test
+    void shouldNotHaveStatementTimestampInIncrementalSnapshot() {
+        sourceWith(offset(100, 5, false));
+        source.setStatementTimestamp(1_024_000L);
+        source.setSnapshot(SnapshotRecord.INCREMENTAL);
+        assertThat(source.struct().get(BinlogSourceInfo.STATEMENT_TIMESTAMP_KEY)).isNull();
+    }
+
+    @Test
     void versionIsPresent() {
         sourceWith(offset(100, 5, true));
         source.databaseEvent("mysql");
@@ -783,6 +813,7 @@ public abstract class BinlogSourceInfoTest<S extends BinlogSourceInfo, O extends
                 .field("row", Schema.INT32_SCHEMA)
                 .field("thread", Schema.OPTIONAL_INT64_SCHEMA)
                 .field("query", Schema.OPTIONAL_STRING_SCHEMA)
+                .field("statement_ts_ms", Schema.OPTIONAL_INT64_SCHEMA)
                 .build();
         VerifyRecord.assertConnectSchemasAreEqual(null, source.schema(), schema);
     }
