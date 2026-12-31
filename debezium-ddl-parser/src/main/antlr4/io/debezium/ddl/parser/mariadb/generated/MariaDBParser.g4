@@ -502,6 +502,12 @@ columnConstraint
         )                                                                        # generatedColumnConstraint
     | SERIAL DEFAULT VALUE                                                       # serialDefaultColumnConstraint
     | (CONSTRAINT name = uid?)? CHECK '(' expression ')'                         # checkColumnConstraint
+    | compressedAttribute                                                        # compressedColumnConstraint
+    ;
+
+// MariaDB column compression. It follows the data type, and older versions such as MariaDB 11.4 also accept it after other column attributes.
+compressedAttribute
+    : COMPRESSED ('=' compressionMethod = uid)?
     ;
 
 tableConstraint
@@ -2299,10 +2305,10 @@ dataType
         | NCHAR
         | NVARCHAR
         | LONG
-    ) VARYING? lengthOneDimension? BINARY? (charSet charsetName)? (COLLATE collationName | BINARY)? # stringDataType
-    | NATIONAL typeName = (VARCHAR | CHARACTER | CHAR) lengthOneDimension? BINARY?                  # nationalStringDataType
-    | NCHAR typeName = VARCHAR lengthOneDimension? BINARY?                                          # nationalStringDataType
-    | NATIONAL typeName = (CHAR | CHARACTER) VARYING lengthOneDimension? BINARY?                    # nationalVaryingStringDataType
+    ) VARYING? lengthOneDimension? compressedAttribute? BINARY? (charSet charsetName)? (COLLATE collationName | BINARY)? # stringDataType
+    | NATIONAL typeName = (VARCHAR | CHARACTER | CHAR) lengthOneDimension? compressedAttribute? BINARY? # nationalStringDataType
+    | NCHAR typeName = VARCHAR lengthOneDimension? compressedAttribute? BINARY?                     # nationalStringDataType
+    | NATIONAL typeName = (CHAR | CHARACTER) VARYING lengthOneDimension? compressedAttribute? BINARY? # nationalVaryingStringDataType
     | typeName = (
         TINYINT
         | SMALLINT
@@ -2340,7 +2346,7 @@ dataType
         | JSON
         | GEOMETRY
     )                                                                                  # spatialDataType
-    | typeName = LONG VARCHAR? BINARY? (charSet charsetName)? (COLLATE collationName)? # longVarcharDataType // LONG VARCHAR is the same as LONG
+    | typeName = LONG VARCHAR? compressedAttribute? BINARY? (charSet charsetName)? (COLLATE collationName)? # longVarcharDataType // LONG VARCHAR is the same as LONG
     | LONG VARBINARY                                                                   # longVarbinaryDataType
     | UUID                                                                             # uuidDataType // MariaDB-specific only
     ;

@@ -373,6 +373,45 @@ public class MariaDbOnlyAntlrDdlParserTest {
         Assertions.assertThat(getColumnSchema(table, name).defaultValue()).isEqualTo(defaultValue);
     }
 
+    @Test
+    @FixFor("debezium/dbz#3343")
+    public void shouldParseCompressedColumns() {
+        parser = getParser(listener, false, true);
+        // The attribute follows the data type, with an optional compression method
+        parser.parse("CREATE TABLE db1.c (id INT PRIMARY KEY, t TEXT COMPRESSED, z TEXT COMPRESSED=zlib, "
+                + "v VARCHAR(10) COMPRESSED CHARACTER SET latin1, vb VARBINARY(10) COMPRESSED, b BLOB COMPRESSED, "
+                + "l LONG VARCHAR COMPRESSED CHARACTER SET latin1, j JSON COMPRESSED, "
+                + "n TEXT COMPRESSED NOT NULL DEFAULT 'x' COMMENT 'note', nv NATIONAL VARCHAR(10) COMPRESSED BINARY, "
+                + "nc NCHAR VARCHAR(10) COMPRESSED=zlib BINARY, ncv NATIONAL CHAR VARYING(10) COMPRESSED)", tables);
+        // Older versions such as MariaDB 11.4 also accept it after other column attributes
+        parser.parse("CREATE TABLE db1.d (id INT PRIMARY KEY, a TEXT CHARACTER SET utf8mb4 COMPRESSED, "
+                + "b VARCHAR(10) BINARY COMPRESSED, c TEXT NOT NULL COMPRESSED, d TEXT DEFAULT 'x' COMPRESSED)", tables);
+        parser.parse("ALTER TABLE db1.c ADD COLUMN a TEXT COMPRESSED, MODIFY COLUMN v VARCHAR(20) COMPRESSED, "
+                + "CHANGE COLUMN b b2 MEDIUMBLOB COMPRESSED, ADD COLUMN na NATIONAL VARCHAR(10) COMPRESSED BINARY", tables);
+
+        final Table c = tables.forTable(new TableId("db1", null, "c"));
+        assertThat(c.retrieveColumnNames()).containsExactly("id", "t", "z", "v", "vb", "b2", "l", "j", "n", "nv", "nc", "ncv", "a", "na");
+        assertThat(c.columnWithName("t").typeName()).isEqualTo("TEXT");
+        assertThat(c.columnWithName("v").typeName()).isEqualTo("VARCHAR");
+        assertThat(c.columnWithName("v").length()).isEqualTo(20);
+        assertThat(c.columnWithName("vb").typeName()).isEqualTo("VARBINARY");
+        assertThat(c.columnWithName("b2").typeName()).isEqualTo("MEDIUMBLOB");
+        assertThat(c.columnWithName("l").charsetName()).isEqualTo("latin1");
+        assertThat(c.columnWithName("j").typeName()).isEqualTo("JSON");
+        final Column n = c.columnWithName("n");
+        assertThat(n.isOptional()).isFalse();
+        assertThat(n.defaultValueExpression()).contains("x");
+        assertThat(n.comment()).isEqualTo("note");
+        assertThat(c.columnWithName("nv").length()).isEqualTo(10);
+        assertThat(c.columnWithName("ncv").length()).isEqualTo(10);
+
+        final Table d = tables.forTable(new TableId("db1", null, "d"));
+        assertThat(d.retrieveColumnNames()).containsExactly("id", "a", "b", "c", "d");
+        assertThat(d.columnWithName("a").charsetName()).isEqualTo("utf8mb4");
+        assertThat(d.columnWithName("c").isOptional()).isFalse();
+        assertThat(d.columnWithName("d").defaultValueExpression()).contains("x");
+    }
+
     private Schema getColumnSchema(Table table, String column) {
         TableSchema schema = tableSchemaBuilder.create(new DefaultTopicNamingStrategy(properties), table, null, null, null);
         return schema.getEnvelopeSchema().schema().field("after").schema().field(column).schema();
