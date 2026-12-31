@@ -205,12 +205,18 @@ public class EventBuffer<T extends BinlogStreamingChangeEventSource<P, O>, P ext
     private void beginTransaction(P partition, O offsetContext, Event event) {
         if (txStarted) {
             LOGGER.warn("New transaction started but the previous was not completed, processing the buffer");
+            final boolean rewind = isInBufferFullMode();
             completeTransaction(partition, offsetContext, false, null);
+            // The rows of the new transaction do not go into the buffer, so its start must not wait there either
+            // After a rewind, the client has read the rest of the previous transaction, and no transaction starts here
+            if (!rewind) {
+                consumeEvent(partition, offsetContext, event);
+            }
         }
         else {
             txStarted = true;
+            addToBuffer(event);
         }
-        addToBuffer(event);
     }
 
     /**

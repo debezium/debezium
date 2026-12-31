@@ -1144,6 +1144,16 @@ public abstract class BinlogStreamingChangeEventSource<P extends BinlogPartition
 
     protected void handleTransactionBegin(P partition, O offsetContext, Event event, Long threadId) throws InterruptedException {
         Instant eventTime = Conversions.toInstantFromMillis(eventTimestamp.toEpochMilli());
+        if (offsetContext.getTransactionId() != null) {
+            // The last transaction has no end, so the client has reconnected inside it. The server sends it again from its start, or another one
+            // after a failover. So the count starts again, and no event is skipped.
+            offsetContext.getTransactionContext().endTransaction();
+            offsetContext.setQuery(null);
+            offsetContext.completeReplay();
+            initialEventsToSkip = 0;
+            startingRowNumber = 0;
+            skipEvent = false;
+        }
         // We are starting a new transaction ...
         offsetContext.startNextTransaction();
         eventDispatcher.dispatchTransactionStartedEvent(partition, offsetContext.getTransactionId(), offsetContext, eventTime);

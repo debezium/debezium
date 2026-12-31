@@ -20,12 +20,15 @@ import java.util.Optional;
 import java.util.stream.Stream;
 
 import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.source.SourceRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.github.shyiko.mysql.binlog.BinaryLogClient;
 import com.github.shyiko.mysql.binlog.event.Event;
@@ -87,6 +90,10 @@ class MySqlStreamingChangeEventSourceTest {
 
     @BeforeEach
     void setUp() {
+        setUp(0, false);
+    }
+
+    private void setUp(int bufferSize, boolean transactionMetadata) {
         final var configuration = Configuration.create()
                 .with(CommonConnectorConfig.TOPIC_PREFIX, "server")
                 .with(BinlogConnectorConfig.HOSTNAME, "localhost")
@@ -97,6 +104,8 @@ class MySqlStreamingChangeEventSourceTest {
                 .with(MySqlConnectorConfig.SSL_MODE, "disabled")
                 .with(MySqlConnectorConfig.READ_ONLY_CONNECTION, true)
                 .with(MySqlConnectorConfig.SCHEMA_HISTORY, MemorySchemaHistory.class)
+                .with(BinlogConnectorConfig.BUFFER_SIZE_FOR_BINLOG_READER, bufferSize)
+                .with(BinlogConnectorConfig.PROVIDE_TRANSACTION_METADATA, transactionMetadata)
                 .build();
         connectorConfig = new MySqlConnectorConfig(configuration);
         taskContext = new MySqlTaskContext(configuration, connectorConfig);
@@ -195,6 +204,45 @@ class MySqlStreamingChangeEventSourceTest {
         assertThat(offset.eventsToSkipUponRestart()).isEqualTo(state == TransactionState.IDLE ? 0 : 1);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = { 0, 100 })
+    @FixFor("debezium/dbz#3377")
+    void shouldKeepTheOrderNumbersWhenTheClientReconnectsInsideTransaction(int bufferSize) throws Exception {
+        tearDown();
+        setUp(bufferSize, true);
+        final List<Event> transaction = connection(1, 2, 3);
+        // The connection goes silent after row 2, and the server sends the transaction again from its start
+        final List<Event> events = new ArrayList<>(transaction.subList(0, 8));
+        events.addAll(transaction);
+        final var records = stream(Map.of("file", FILENAME, "pos", 4L, "gtids", SERVER_UUID + ":1-10"), events);
+        assertThat(texts(records)).containsExactly("BEGIN", "1=1", "2=2", "BEGIN", "1=1", "2=2", "3=3", "END=3");
+
+        // With each of these offsets a restart asks for the transaction again. The rows keep their numbers then too, and none is lost.
+        for (int last = 0; last < records.size(); last++) {
+            final Map<String, ?> offset = records.get(last).sourceOffset();
+            assertThat(offset.get("gtids")).isEqualTo(SERVER_UUID + ":1-10");
+            final List<String> all = texts(records.subList(0, last + 1));
+            all.addAll(texts(stream(offset, transaction)));
+            assertThat(all).as("restart from %s", offset).containsOnly("BEGIN", "1=1", "2=2", "3=3", "END=3");
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3377")
+    void shouldSkipNoEventWhenTheClientReconnectsInsideTransactionDuringReplay() throws Exception {
+        tearDown();
+        setUp(0, true);
+        final List<Event> transaction = connection(1, 2, 3, 4, 5);
+        final var offset = stream(Map.of("file", FILENAME, "pos", 4L, "gtids", SERVER_UUID + ":1-10"), transaction).get(5).sourceOffset();
+        // The task restarts from the offset of row 5. It has skipped row 1 when the connection goes silent.
+        final List<Event> events = new ArrayList<>(transaction.subList(0, 6));
+        events.addAll(transaction);
+        final var records = stream(offset, events);
+
+        assertThat(texts(records)).containsExactly("BEGIN", "1=1", "2=2", "3=3", "4=4", "5=5", "END=5");
+        assertThat(records.get(0).sourceOffset()).doesNotContainKeys("event", "row");
+    }
+
     private static Stream<Arguments> replayCheckpoints() {
         return Stream.of(
                 Arguments.of(2, 2, List.of(3003, 4001), 2L, 3L),
@@ -287,6 +335,50 @@ class MySqlStreamingChangeEventSourceTest {
         header.setEventLength(length);
         header.setNextPosition(nextPosition);
         return new Event(header, data);
+    }
+
+    private List<SourceRecord> stream(Map<String, ?> offset, List<Event> events) throws Exception {
+        schema.refresh(Table.editor().tableId(new TableId("inventory", null, "products"))
+                .addColumn(Column.editor().name("id").position(1).jdbcType(Types.INTEGER).type("INT").create()).setPrimaryKeyNames("id").create());
+        stream(new MySqlOffsetContext.Loader(connectorConfig).load(offset), events, () -> {
+        }).unregister();
+        return queue.poll().stream().map(DataChangeEvent::getRecord).toList();
+    }
+
+    /**
+     * The events of a connection that gets one transaction, with a row event for each id.
+     */
+    private static List<Event> connection(Integer... ids) {
+        final var rotate = new RotateEventData();
+        rotate.setBinlogFilename(FILENAME);
+        rotate.setBinlogPosition(4);
+        final var gtid = new GtidEventData();
+        gtid.setGtid(SERVER_UUID + ":11");
+        final var begin = new QueryEventData();
+        begin.setSql("BEGIN");
+        final var tableMap = new TableMapEventData();
+        tableMap.setTableId(2);
+        tableMap.setDatabase("inventory");
+        tableMap.setTable("products");
+        final List<Event> events = new ArrayList<>(List.of(event(EventType.ROTATE, 0, 47, rotate), event(EventType.FORMAT_DESCRIPTION, 0, 123, null),
+                event(EventType.GTID, 1000, 80, gtid), event(EventType.QUERY, 1100, 80, begin)));
+        for (Integer id : ids) {
+            events.add(event(EventType.TABLE_MAP, 1000 + 200 * id, 50, tableMap));
+            events.add(rows(1100 + 200 * id, id));
+        }
+        events.add(event(EventType.XID, 5000, 31, null));
+        return events;
+    }
+
+    /**
+     * Each record in short: BEGIN, a row as its id and total_order, or END and its event_count.
+     */
+    private static List<String> texts(List<SourceRecord> records) {
+        return new ArrayList<>(records.stream().map(record -> (Struct) record.value())
+                .map(value -> value.schema().field("status") == null
+                        ? value.getStruct("after").getInt32("id") + "=" + value.getStruct("transaction").getInt64("total_order")
+                        : value.getString("status") + (value.getInt64("event_count") == null ? "" : "=" + value.getInt64("event_count")))
+                .toList());
     }
 
     private MySqlStreamingChangeEventSourceMetrics stream(MySqlOffsetContext offset, List<Event> events, Runnable onConnect) throws Exception {

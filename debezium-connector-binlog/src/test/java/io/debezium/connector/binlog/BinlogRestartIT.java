@@ -6,9 +6,11 @@
 package io.debezium.connector.binlog;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Struct;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.binlog.util.BinlogTestConnection;
+import io.debezium.connector.binlog.util.DatabaseTcpProxy;
 import io.debezium.connector.binlog.util.TestHelper;
 import io.debezium.connector.binlog.util.UniqueDatabase;
 import io.debezium.doc.FixFor;
@@ -155,6 +158,47 @@ public abstract class BinlogRestartIT<C extends SourceConnector> extends Abstrac
         start(getConnectorClass(), config);
         waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
         assertThat(consumeIds(2)).containsExactly(4, 10);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3386")
+    public void shouldLoseNoRowWhenRestartedAfterReconnectInsideTransaction() throws Exception {
+        assumeTrue(DATABASE.defaultConfig().build().getString("database.ssl.mode").startsWith("disable"), "The proxy looks for a text in the traffic");
+
+        try (DatabaseTcpProxy proxy = DatabaseTcpProxy.forward(
+                System.getProperty("database.hostname", "localhost"),
+                Integer.parseInt(System.getProperty("database.port", "3306")))) {
+            config = DATABASE.defaultConfig()
+                    .with(BinlogConnectorConfig.HOSTNAME, proxy.getHostname())
+                    .with(BinlogConnectorConfig.PORT, proxy.getPort())
+                    .with(BinlogConnectorConfig.SNAPSHOT_MODE, BinlogConnectorConfig.SnapshotMode.NO_DATA)
+                    .with(BinlogConnectorConfig.TABLE_INCLUDE_LIST, DATABASE.qualifiedTableName("reconnect_table"))
+                    .with(BinlogConnectorConfig.INCLUDE_SCHEMA_CHANGES, false)
+                    .with(BinlogConnectorConfig.BUFFER_SIZE_FOR_BINLOG_READER, 0)
+                    .with(BinlogConnectorConfig.KEEP_ALIVE_INTERVAL_MS, 2_000)
+                    .build();
+            executeStatements(DATABASE.getDatabaseName(), "CREATE TABLE reconnect_table (id INT PRIMARY KEY, name VARCHAR(10))");
+
+            // Stop at the second copy of row 2, so the last stored offset is the one of the second copy of row 1
+            final var copiesOfRow2 = new AtomicInteger();
+            start(getConnectorClass(), config, record -> id(record) == 2 && copiesOfRow2.incrementAndGet() == 2);
+            waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
+
+            // The connection goes silent in row 3. So the client connects again, and the server sends the transaction again.
+            // The text is not the end of the row. An InnoDB-based binlog has no checksum after it, so row 3 would be complete there.
+            proxy.goSilentAfter("row 3");
+            executeStatements(DATABASE.getDatabaseName(), "BEGIN", "INSERT INTO reconnect_table VALUES (1, 'row 1 of 3')",
+                    "INSERT INTO reconnect_table VALUES (2, 'row 2 of 3')", "INSERT INTO reconnect_table VALUES (3, 'row 3 of 3')", "COMMIT");
+            assertThat(consumeIds(3)).containsExactly(1, 2, 1);
+            waitForEngineShutdown();
+            stopConnector();
+
+            executeStatements(DATABASE.getDatabaseName(), "INSERT INTO reconnect_table VALUES (4, 'row 4')");
+            start(getConnectorClass(), config);
+            waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
+            assertThat(consumeIds(3)).containsExactly(2, 3, 4);
+            stopConnector();
+        }
     }
 
     private List<Integer> consumeIds(int count) throws InterruptedException {
