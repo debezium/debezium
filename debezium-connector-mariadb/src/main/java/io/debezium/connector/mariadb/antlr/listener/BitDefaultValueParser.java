@@ -5,6 +5,7 @@
  */
 package io.debezium.connector.mariadb.antlr.listener;
 
+import static io.debezium.connector.binlog.util.BitDefaultValueUtils.encodeIntroducedLiteral;
 import static io.debezium.connector.binlog.util.BitDefaultValueUtils.parseBinaryLiteral;
 import static io.debezium.connector.binlog.util.BitDefaultValueUtils.parseNumber;
 import static io.debezium.connector.binlog.util.BitDefaultValueUtils.unquote;
@@ -96,11 +97,15 @@ final class BitDefaultValueParser {
         }
         final var parts = literal.STRING_LITERAL();
         for (int index = 0; index < parts.size(); index++) {
-            // An introducer labels the original bytes; it does not transcode them to the named character set.
-            final var variable = index == 0 && literal.STRING_CHARSET_NAME() != null
-                    ? BinlogSystemVariables.CHARSET_NAME_CLIENT
-                    : BinlogSystemVariables.CHARSET_NAME_CONNECTION;
-            bytes.writeBytes(unquote(parts.get(index).getText(), backslashEscapes).getBytes(charset(parser, variable)));
+            final var text = unquote(parts.get(index).getText(), backslashEscapes);
+            if (index == 0 && literal.STRING_CHARSET_NAME() != null) {
+                // An introducer labels the original bytes; it does not transcode them to the named character set.
+                bytes.writeBytes(encodeIntroducedLiteral(text, literal.STRING_CHARSET_NAME().getText(),
+                        charset(parser, BinlogSystemVariables.CHARSET_NAME_CLIENT), DefaultValueParserListener.javaEncodings(parser)));
+            }
+            else {
+                bytes.writeBytes(text.getBytes(charset(parser, BinlogSystemVariables.CHARSET_NAME_CONNECTION)));
+            }
         }
         return new BigInteger(1, bytes.toByteArray());
     }

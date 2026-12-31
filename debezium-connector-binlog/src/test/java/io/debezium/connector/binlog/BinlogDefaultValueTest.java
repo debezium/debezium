@@ -13,6 +13,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -824,7 +826,8 @@ public abstract class BinlogDefaultValueTest<V extends BinlogValueConverters, P 
     protected void assertBitDefaultValue(BitDefaultValueCase testCase) {
         final var tableId = new TableId(null, null, "bit_defaults");
         final String columnType = "bits BIT(" + testCase.width() + ")" + (testCase.nullable() ? " NULL" : " NOT NULL");
-        final String columnDefinition = columnType + " DEFAULT " + testCase.literal();
+        final String literal = asReadByBinlogClient(testCase.literal());
+        final String columnDefinition = columnType + " DEFAULT " + literal;
         final String ddl;
 
         switch (testCase.action()) {
@@ -842,7 +845,7 @@ public abstract class BinlogDefaultValueTest<V extends BinlogValueConverters, P 
             case "alter-default":
                 parser.parse("CREATE TABLE bit_defaults (id INT PRIMARY KEY, " + columnType + " DEFAULT " + testCase.initialDefaultLiteral() + ")", tables);
                 assertThat(getColumnSchema(tables.forTable(tableId), "bits").defaultValue()).isNotNull();
-                ddl = "ALTER TABLE bit_defaults ALTER COLUMN bits SET DEFAULT " + testCase.literal();
+                ddl = "ALTER TABLE bit_defaults ALTER COLUMN bits SET DEFAULT " + literal;
                 break;
             default:
                 throw new IllegalArgumentException("Unexpected DDL action: " + testCase.action());
@@ -856,6 +859,28 @@ public abstract class BinlogDefaultValueTest<V extends BinlogValueConverters, P 
         assertThat(schema.defaultValue()).isEqualTo(expectedBitDefault(testCase));
     }
 
+    /** The client of the cases uses UTF-8, but the binlog client reads a literal with the _latin1 introducer as latin1. */
+    private static String asReadByBinlogClient(String literal) {
+        return literal.startsWith("_latin1") ? new String(literal.getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1) : literal;
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(quoteCharacter = '"', value = {
+            "_latin1'€', 80",
+            "_LATIN1'é', e9",
+            "_euckr'가', b0a1",
+            "_utf8mb4'é', c3a9",
+            "_binary'é', c3a9",
+            "_dec8'é', c3a9" })
+    @FixFor("debezium/dbz#3331")
+    void shouldEncodeIntroducedBitStringDefaultsInTheirCharacterSet(String literal, String expected) {
+        parser.systemVariables().setVariable(BinlogScope.SESSION, CHARSET_NAME_CLIENT, "utf8mb4");
+        parser.parse("CREATE TABLE introduced_bits (bits BIT(64) DEFAULT " + literal + ")", tables);
+
+        final var column = tables.forTable(new TableId(null, null, "introduced_bits")).columnWithName("bits");
+        assertThat(column.defaultValueExpression()).contains(new BigInteger(expected, 16).toString(2));
+    }
+
     @Test
     @FixFor("debezium/dbz#2751")
     void shouldUseSessionCharacterSetsForBitStringDefaults() {
@@ -865,7 +890,7 @@ public abstract class BinlogDefaultValueTest<V extends BinlogValueConverters, P 
                 + "plain_value BIT(64) DEFAULT 'é', "
                 + "adjacent_value BIT(64) DEFAULT 'é' 'é', "
                 + "national_value BIT(64) DEFAULT N'é' 'é', "
-                + "introduced_value BIT(64) DEFAULT _latin1'é' 'é')", tables);
+                + "introduced_value BIT(64) DEFAULT _latin1'Ã©' 'é')", tables);
 
         final var table = tables.forTable(new TableId(null, null, "bit_string_charsets"));
         assertThat(getColumnSchema(table, "plain_value").defaultValue())
