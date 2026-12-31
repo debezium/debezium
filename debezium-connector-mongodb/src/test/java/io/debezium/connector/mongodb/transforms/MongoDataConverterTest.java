@@ -23,6 +23,7 @@ import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.SchemaBuilder;
 import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.data.Timestamp;
+import org.apache.kafka.connect.source.SourceRecord;
 import org.bson.BsonArray;
 import org.bson.BsonDocument;
 import org.bson.BsonRegularExpression;
@@ -39,6 +40,7 @@ import io.debezium.DebeziumException;
 import io.debezium.connector.mongodb.MongoDbSchema;
 import io.debezium.connector.mongodb.transforms.ExtractNewDocumentState.ArrayEncoding;
 import io.debezium.connector.mongodb.transforms.ExtractNewDocumentState.BsonTimestampHandlingMode;
+import io.debezium.data.Envelope.Operation;
 import io.debezium.doc.FixFor;
 import io.debezium.schema.FieldNameSelector;
 import io.debezium.schema.SchemaNameAdjuster;
@@ -639,5 +641,200 @@ public class MongoDataConverterTest {
         assertThat(itemsStruct.getStruct("_0").get("price")).isEqualTo(899);
         assertThat(itemsStruct.getStruct("_1").get("title")).isEqualTo("Product");
         assertThat(itemsStruct.getStruct("_1").get("price")).isEqualTo(899);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3220")
+    void shouldKeepPositionsInMixedArray() {
+        val = BsonDocument.parse("{\"a\": [ {\"x\": 1}, \"hello\" ]}");
+        converter = new MongoDataConverter(ArrayEncoding.DOCUMENT);
+
+        converter.buildSchema(converter.parseBsonDocument(val), builder);
+        final Schema schema = builder.build();
+        final Struct struct = new Struct(schema);
+        val.entrySet().forEach(e -> converter.buildStruct(e, schema, struct));
+
+        final Struct a = struct.getStruct("a");
+        assertThat(a.getStruct("_0").get("x")).isEqualTo(1);
+        assertThat(a.get("_1")).isEqualTo("hello");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3220")
+    void shouldKeepPositionsWhenPlainValueComesFirst() {
+        val = BsonDocument.parse("{\"a\": [ \"hello\", {\"x\": 1} ]}");
+        converter = new MongoDataConverter(ArrayEncoding.DOCUMENT);
+
+        converter.buildSchema(converter.parseBsonDocument(val), builder);
+        final Schema schema = builder.build();
+        final Struct struct = new Struct(schema);
+        val.entrySet().forEach(e -> converter.buildStruct(e, schema, struct));
+
+        final Struct a = struct.getStruct("a");
+        assertThat(a.get("_0")).isEqualTo("hello");
+        assertThat(a.getStruct("_1").get("x")).isEqualTo(1);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3220")
+    void shouldKeepPositionsInArrayWithPlainValuesAroundObject() {
+        val = BsonDocument.parse("{\"a\": [ \"hello\", {\"x\": 1}, \"bye\" ]}");
+        converter = new MongoDataConverter(ArrayEncoding.DOCUMENT);
+
+        converter.buildSchema(converter.parseBsonDocument(val), builder);
+        final Schema schema = builder.build();
+        final Struct struct = new Struct(schema);
+        val.entrySet().forEach(e -> converter.buildStruct(e, schema, struct));
+
+        final Struct a = struct.getStruct("a");
+        assertThat(a.get("_0")).isEqualTo("hello");
+        assertThat(a.getStruct("_1").get("x")).isEqualTo(1);
+        assertThat(a.get("_2")).isEqualTo("bye");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3220")
+    void shouldHandleMixedPrimitiveAndObjectValuesWithDocumentEncoding() {
+        val = BsonDocument.parse("""
+                {
+                    "merged_properties": [
+                        {
+                            "values": [4, 10, {"unit": " ", "value": 10}, {"unit": " ", "value": 4}]
+                        }
+                    ]
+                }
+                """);
+
+        converter = new MongoDataConverter(ArrayEncoding.DOCUMENT);
+
+        final Map<String, Map<Object, BsonType>> schemaMap = converter.parseBsonDocument(val);
+        converter.buildSchema(schemaMap, builder);
+
+        final Schema finalSchema = builder.build();
+        final Struct struct = new Struct(finalSchema);
+        for (final Map.Entry<String, BsonValue> entry : val.entrySet()) {
+            converter.buildStruct(entry, finalSchema, struct);
+        }
+
+        final Struct values = struct.getStruct("merged_properties").getStruct("_0").getStruct("values");
+        assertThat(values.get("_0")).isEqualTo(4);
+        assertThat(values.get("_1")).isEqualTo(10);
+        assertThat(values.getStruct("_2").get("value")).isEqualTo(10);
+        assertThat(values.getStruct("_3").get("value")).isEqualTo(4);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3218")
+    void shouldConvertNestedArraysOfDocuments() {
+        final var items = convertDocumentArrays("{\"items\":[[{\"id\":1},{\"id\":2}],[{\"id\":3}]]}").getStruct("items");
+
+        assertThat(items.schema().fields()).extracting("name").containsExactly("_0", "_1");
+        assertThat(items.getStruct("_0").schema().name()).isEqualTo("pub.items._0");
+        assertThat(items.getStruct("_0").getStruct("_0").getInt32("id")).isEqualTo(1);
+        assertThat(items.getStruct("_0").getStruct("_1").getInt32("id")).isEqualTo(2);
+        assertThat(items.getStruct("_1").getStruct("_0").getInt32("id")).isEqualTo(3);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3218")
+    void shouldPreserveIdenticalNestedArraysWithDocumentEncoding() {
+        final var items = convertDocumentArrays("{\"items\":[[{\"id\":1}],[{\"id\":1}]]}").getStruct("items");
+
+        assertThat(items.getStruct("_0").getStruct("_0").getInt32("id")).isEqualTo(1);
+        assertThat(items.getStruct("_1").getStruct("_0").getInt32("id")).isEqualTo(1);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3218")
+    void shouldPreserveNestedPrimitiveArraysWithDocumentEncoding() {
+        final var converted = convertDocumentArrays("{\"items\":[[[1,2]]],\"labels\":[[\"first\",\"second\"]]}");
+        final var primitives = converted.getStruct("items").getStruct("_0").getStruct("_0");
+        final var labels = converted.getStruct("labels").getStruct("_0");
+
+        assertThat(primitives.schema().name()).isEqualTo("pub.items._0._0");
+        assertThat(primitives.getInt32("_0")).isEqualTo(1);
+        assertThat(primitives.getInt32("_1")).isEqualTo(2);
+        assertThat(labels.getString("_0")).isEqualTo("first");
+        assertThat(labels.getString("_1")).isEqualTo("second");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3218")
+    void shouldPreserveEmptyNestedArrayPositionsWithDocumentEncoding() {
+        final var items = convertDocumentArrays("{\"items\":[[],[],[{\"id\":1}]]}").getStruct("items");
+
+        assertThat(items.getStruct("_0").schema().fields()).isEmpty();
+        assertThat(items.getStruct("_1").schema().fields()).isEmpty();
+        assertThat(items.getStruct("_2").getStruct("_0").getInt32("id")).isEqualTo(1);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3218")
+    void shouldPreserveEmptyDocumentsInsideNestedArrays() {
+        final var items = convertDocumentArrays("{\"items\":[[{},{\"id\":1}]]}").getStruct("items").getStruct("_0");
+
+        assertThat(items.getStruct("_0").schema().fields()).isEmpty();
+        assertThat(items.getStruct("_1").getInt32("id")).isEqualTo(1);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3218")
+    void shouldPreserveMixedPositionsWithNestedArrays() {
+        final var items = convertDocumentArrays("{\"items\":[1,{\"id\":2},[{\"id\":3}],4]}").getStruct("items");
+
+        assertThat(items.getInt32("_0")).isEqualTo(1);
+        assertThat(items.getStruct("_1").getInt32("id")).isEqualTo(2);
+        assertThat(items.getStruct("_2").getStruct("_0").getInt32("id")).isEqualTo(3);
+        assertThat(items.getInt32("_3")).isEqualTo(4);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3218")
+    void shouldConvertNestedArrayInsideDocumentArray() {
+        final var item = convertDocumentArrays("{\"items\":[{\"children\":[[{\"id\":1}]],\"label\":\"parent\"}]}")
+                .getStruct("items").getStruct("_0");
+
+        assertThat(item.getStruct("children").getStruct("_0").getStruct("_0").getInt32("id")).isEqualTo(1);
+        assertThat(item.getString("label")).isEqualTo("parent");
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Operation.class, names = { "READ", "CREATE" })
+    @FixFor("debezium/dbz#3218")
+    void shouldUnwrapNestedArraysFromSnapshotAndStreaming(Operation operation) {
+        final var sourceSchema = SchemaBuilder.struct().name("io.debezium.connector.mongo.Source")
+                .field("name", Schema.STRING_SCHEMA).build();
+        final var envelopeSchema = SchemaBuilder.struct().name("test.db.inventory.Envelope")
+                .field("source", sourceSchema)
+                .field("op", Schema.STRING_SCHEMA)
+                .field("after", Schema.OPTIONAL_STRING_SCHEMA)
+                .field("before", Schema.OPTIONAL_STRING_SCHEMA)
+                .field("updateDescription", SchemaBuilder.struct().optional().build())
+                .build();
+        final var envelope = new Struct(envelopeSchema)
+                .put("source", new Struct(sourceSchema).put("name", "test"))
+                .put("op", operation.code())
+                .put("after", "{\"_id\":1,\"items\":[[{\"id\":2}]]}");
+        final var keySchema = SchemaBuilder.struct().name("test.db.inventory.Key").field("id", Schema.STRING_SCHEMA).build();
+        final var record = new SourceRecord(Map.of("server", "test"), Map.of(), "test.db.inventory", keySchema,
+                new Struct(keySchema).put("id", "1"), envelopeSchema, envelope);
+
+        try (var transformation = new ExtractNewDocumentState<SourceRecord>()) {
+            transformation.configure(Map.of("array.encoding", "document"));
+            final var output = (Struct) transformation.apply(record).value();
+            assertThat(output.getStruct("items").getStruct("_0").getStruct("_0").getInt32("id")).isEqualTo(2);
+        }
+    }
+
+    private Struct convertDocumentArrays(String json) {
+        final var input = BsonDocument.parse(json);
+        final var converter = new MongoDataConverter(ArrayEncoding.DOCUMENT);
+        converter.buildSchema(converter.parseBsonDocument(input), builder);
+        final var schema = builder.build();
+        final var output = new Struct(schema);
+        for (final var entry : input.entrySet()) {
+            converter.buildStruct(entry, schema, output);
+        }
+        return output;
     }
 }
