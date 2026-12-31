@@ -273,6 +273,32 @@ public interface ColumnEditor {
     ColumnEditor comment(String comment);
 
     /**
+     * Determine whether the name of this column is compared with case.
+     *
+     * @return {@code true} if columns whose names differ only by case are different columns; see
+     *         {@link Column#isNameCaseSensitive()}. The default is {@code false}.
+     */
+    default boolean isNameCaseSensitive() {
+        return false;
+    }
+
+    /**
+     * Set whether the name of the column is compared with case. Tables set it on the columns they hold, so that it
+     * matches the table's mode (see {@link Table#isColumnNameCaseSensitive()}).
+     *
+     * @param nameCaseSensitive {@code true} if the name is compared with case
+     * @return this editor so callers can chain methods together
+     * @throws UnsupportedOperationException if {@code nameCaseSensitive} is {@code true} and this editor does not support it
+     */
+    default ColumnEditor nameCaseSensitive(boolean nameCaseSensitive) {
+        if (nameCaseSensitive) {
+            throw new UnsupportedOperationException(
+                    "ColumnEditor '%s' does not support case-sensitive column names".formatted(getClass().getName()));
+        }
+        return this;
+    }
+
+    /**
      * Unsets the default value expression of the column, reverting the editor to the state where {@link #defaultValueExpression(String))}
      * has never been called
      *

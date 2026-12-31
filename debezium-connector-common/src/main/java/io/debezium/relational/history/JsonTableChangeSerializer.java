@@ -225,8 +225,7 @@ public class JsonTableChangeSerializer implements TableChanges.TableChangesSeria
      * @return the table; never null
      */
     public Table fromDocument(TableId id, Document document) {
-        TableEditor editor = metadataFactory.tableEditor()
-                .tableId(id)
+        TableEditor editor = metadataFactory.tableEditor(id)
                 .setDefaultCharsetName(document.getString("defaultCharsetName"));
         if (document.getString("comment") != null) {
             editor.setComment(document.getString("comment"));
@@ -236,7 +235,7 @@ public class JsonTableChangeSerializer implements TableChanges.TableChangesSeria
                 .streamValues()
                 .map(Value::asDocument)
                 .map(v -> {
-                    ColumnEditor columnEditor = metadataFactory.columnEditor()
+                    ColumnEditor columnEditor = metadataFactory.columnEditor(id)
                             .name(v.getString("name"))
                             .jdbcType(v.getInteger("jdbcType"));
 
@@ -323,7 +322,7 @@ public class JsonTableChangeSerializer implements TableChanges.TableChangesSeria
             table = fromDocument(id, tableDocument);
         }
         else {
-            table = metadataFactory.tableEditor().tableId(id).create();
+            table = metadataFactory.tableEditor(id).create();
         }
         return new TableChange(type, table, previousId);
     }

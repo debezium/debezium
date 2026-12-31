@@ -1409,7 +1409,7 @@ public class JdbcConnection implements AutoCloseable {
                 Set<String> seenLowercaseNames = lowercaseColumnNamesByTable.computeIfAbsent(tableId, t -> new HashSet<>());
                 String lowercaseColumnName = columnName.toLowerCase();
 
-                if (!seenLowercaseNames.add(lowercaseColumnName)) {
+                if (!seenLowercaseNames.add(lowercaseColumnName) && !metadataFactory().tableEditor(tableId).isColumnNameCaseSensitive()) {
                     String message = String.format("Table '%s' has columns that differ only by case. " +
                             "Column name: '%s'. " +
                             "Debezium does not support case-sensitive duplicate column names as this causes data corruption. " +
@@ -1466,7 +1466,9 @@ public class JdbcConnection implements AutoCloseable {
 
         final String columnName = columnMetadata.getString(4);
         if (columnFilter == null || columnFilter.matches(tableId.catalog(), tableId.schema(), tableId.table(), columnName)) {
-            ColumnEditor column = metadataFactory().columnEditor().name(columnName);
+            // the column carries the mode of its table from the start, so that it is never interned as another
+            // column whose name differs only by case
+            ColumnEditor column = metadataFactory().columnEditor(tableId).name(columnName);
             column.type(columnMetadata.getString(6));
             column.length(columnMetadata.getInt(7));
             if (columnMetadata.getObject(9) != null) {

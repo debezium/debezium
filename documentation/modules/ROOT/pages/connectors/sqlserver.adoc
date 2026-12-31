@@ -597,6 +597,17 @@ By configuring a property to run the function, you can safely use high-level per
 The {prodname} SQL Server connector does not support change capture for all SQL Server database object types.
 Indexed views, also known as materialized views, are not supported because SQL Server CDC requires the base object of a capture instance to be a table.
 
+In a database with a case-sensitive collation, a table can have columns whose names differ only by case, for example, `Id` and `id`.
+When the connector starts, it checks the collation of each database that it captures.
+If you change the collation of a captured database, the change takes effect after the connector restarts.
+If the connector cannot check a database, for example because the database is offline, it logs a warning and starts.
+When the connector needs a table of that database, it restarts and checks the collation again.
+In a database with a case-sensitive collation, the connector captures such columns as separate fields, each with its own value.
+In this case, column names that you give to the connector, such as the surrogate key of an incremental snapshot signal or the columns in a `snapshot.select.statement.overrides` query, must match the case of the column in the database, as they must in SQL Server.
+In a database with a case-insensitive collation, the connector matches column names ignoring case.
+The properties that match columns by regular expression, such as `column.include.list`, `column.exclude.list`, and `message.key.columns`, ignore case in every database, so a pattern that matches one of these columns also matches the other.
+If the schema history holds a definition of such a table with only one column of each pair, the connector reads the table structure again, and then captures both columns, after you create a new capture instance for the table, as described in xref:online-schema-updates[Online schema updates], or after a restart with xref:sqlserver-property-snapshot-mode[`snapshot.mode`] set to `recovery`.
+
 
 // Type: concept
 // ModuleID: default-names-of-kafka-topics-that-receive-debezium-sql-server-change-event-records

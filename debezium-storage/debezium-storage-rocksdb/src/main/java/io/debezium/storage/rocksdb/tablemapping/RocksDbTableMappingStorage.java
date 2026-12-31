@@ -435,12 +435,12 @@ public class RocksDbTableMappingStorage<V> extends AbstractCachedTableMappingSto
             final var tableId = new TableId(catalog, schema, table);
 
             // Create TableEditor
-            final var editor = metadataFactory.tableEditor().tableId(tableId);
+            final var editor = metadataFactory.tableEditor(tableId);
 
             // Read columns
             final int columnCount = dis.readInt();
             for (int i = 0; i < columnCount; i++) {
-                final var col = deserializeColumn(dis);
+                final var col = deserializeColumn(dis, tableId);
                 editor.addColumn(col);
             }
 
@@ -474,8 +474,8 @@ public class RocksDbTableMappingStorage<V> extends AbstractCachedTableMappingSto
     /**
      * Deserializes a Column from the input stream.
      */
-    private io.debezium.relational.Column deserializeColumn(DataInputStream dis) throws IOException {
-        final var editor = metadataFactory.columnEditor();
+    private io.debezium.relational.Column deserializeColumn(DataInputStream dis, TableId tableId) throws IOException {
+        final var editor = metadataFactory.columnEditor(tableId);
 
         editor.name(dis.readUTF());
         editor.position(dis.readInt());

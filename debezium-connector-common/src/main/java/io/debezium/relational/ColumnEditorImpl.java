@@ -38,6 +38,7 @@ public class ColumnEditorImpl implements ColumnEditor {
     private boolean hasDefaultValue = false;
     private List<String> enumValues;
     private String comment;
+    private boolean nameCaseSensitive = false;
 
     protected ColumnEditorImpl() {
     }
@@ -247,6 +248,17 @@ public class ColumnEditorImpl implements ColumnEditor {
     @Override
     public ColumnEditorImpl comment(String comment) {
         this.comment = comment;
+        return this;
+    }
+
+    @Override
+    public boolean isNameCaseSensitive() {
+        return nameCaseSensitive;
+    }
+
+    @Override
+    public ColumnEditorImpl nameCaseSensitive(boolean nameCaseSensitive) {
+        this.nameCaseSensitive = nameCaseSensitive;
         return this;
     }
 

@@ -859,7 +859,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
         final ResultSetMetaData metaData = rs.getMetaData();
         List<Column> columns = new ArrayList<>();
         for (int i = 1; i <= metaData.getColumnCount(); i++) {
-            Column column = metadataFactory.columnEditor()
+            Column column = metadataFactory.columnEditor(currentTable.id())
                     .name(metaData.getColumnName(i))
                     .jdbcType(metaData.getColumnType(i))
                     .type(metaData.getColumnTypeName(i))
@@ -870,8 +870,7 @@ public abstract class AbstractIncrementalSnapshotChangeEventSource<P extends Par
             columns.add(column);
         }
         Collections.sort(columns);
-        return metadataFactory.tableEditor()
-                .tableId(currentTable.id())
+        return metadataFactory.tableEditor(currentTable.id())
                 .addColumns(columns)
                 .create();
     }

@@ -156,6 +156,16 @@ public interface Column extends Comparable<Column> {
      */
     String comment();
 
+    /**
+     * Determine whether the name of this column is compared with case, so that it never equals a column whose name differs
+     * only by case. A table sets it on the columns it holds (see {@link Table#isColumnNameCaseSensitive()}).
+     *
+     * @return {@code true} if the name is compared with case; the default is {@code false}
+     */
+    default boolean isNameCaseSensitive() {
+        return false;
+    }
+
     @Override
     default int compareTo(Column that) {
         if (this == that) {
