@@ -88,7 +88,7 @@ public abstract class AbstractCachedTableMappingStorage<V> implements TableMappi
      * Normalizes the table identifier based on case sensitivity settings.
      */
     protected TableId normalizeTableId(TableId tableId) {
-        return tableIdCaseInsensitive ? tableId.toLowercase() : tableId;
+        return tableId.lookupKey(tableIdCaseInsensitive);
     }
 
     /**

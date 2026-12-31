@@ -89,6 +89,6 @@ public class ConcurrentMapTableMappingStorage<V> implements TableMappingStorage<
      * @return the normalized table identifier
      */
     private TableId normalizeTableId(TableId tableId) {
-        return tableIdCaseInsensitive ? tableId.toLowercase() : tableId;
+        return tableId.lookupKey(tableIdCaseInsensitive);
     }
 }

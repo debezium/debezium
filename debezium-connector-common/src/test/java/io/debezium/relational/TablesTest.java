@@ -52,6 +52,25 @@ public class TablesTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#125")
+    public void shouldOnlyNormalizeTheCatalogWhenRemovingTablesForDatabase() {
+        final var insensitive = new Tables(true);
+        final var first = new TableId("MyDb", "One", "Member");
+        final var second = new TableId("MyDb", "one", "Member");
+        for (var definitions : List.of(tables, insensitive)) {
+            definitions.overwriteTable(Table.editor().tableId(first).create());
+            definitions.overwriteTable(Table.editor().tableId(second).create());
+            definitions.drainChanges();
+            definitions.removeTablesForDatabase("MYDB", "One");
+        }
+
+        assertThat(tables.tableIds()).containsExactlyInAnyOrder(first, second);
+        assertThat(tables.drainChanges()).isEmpty();
+        assertThat(insensitive.tableIds()).containsExactly(second.lookupKey(true));
+        assertThat(insensitive.drainChanges()).containsExactly(first.lookupKey(true));
+    }
+
+    @Test
     @FixFor("debezium/dbz#2843")
     public void shouldDefaultToStandardFactory() {
         assertThat(new Tables().editOrCreateTable(tableId)).isExactlyInstanceOf(TableEditorImpl.class);

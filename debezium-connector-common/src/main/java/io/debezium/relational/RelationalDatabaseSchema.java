@@ -46,6 +46,7 @@ public abstract class RelationalDatabaseSchema implements DatabaseSchema<TableId
 
     private final SchemasByTableId schemasByTableId;
     private final Tables tables;
+    private final boolean tableIdCaseInsensitive;
 
     protected RelationalDatabaseSchema(RelationalDatabaseConnectorConfig config, TopicNamingStrategy<TableId> topicNamingStrategy,
                                        TableFilter tableFilter, ColumnNameFilter columnFilter, TableSchemaBuilder schemaBuilder,
@@ -60,8 +61,16 @@ public abstract class RelationalDatabaseSchema implements DatabaseSchema<TableId
         this.customKeysMapper = customKeysMapper;
 
         this.schemasByTableId = new SchemasByTableId(config.createSchemaStorage(tableIdCaseInsensitive));
-        this.tables = new Tables(tableIdCaseInsensitive, config);
+        this.tables = new Tables(tableIdCaseInsensitive, config, schemasByTableId::remove);
+        this.tableIdCaseInsensitive = tableIdCaseInsensitive;
         this.taskContext = taskContext;
+    }
+
+    /**
+     * Returns whether the table and schema stores compare table identifiers case-insensitively.
+     */
+    public boolean isTableIdCaseInsensitive() {
+        return tableIdCaseInsensitive;
     }
 
     @Override

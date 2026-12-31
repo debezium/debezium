@@ -10,11 +10,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
@@ -27,8 +29,10 @@ import io.debezium.DebeziumException;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.connector.binlog.charset.BinlogCharsetRegistry;
 import io.debezium.connector.binlog.jdbc.BinlogSystemVariables;
+import io.debezium.connector.binlog.jdbc.LowerCaseTableNames;
 import io.debezium.connector.binlog.metadata.BinlogMetadataTableBuilder;
 import io.debezium.connector.common.CdcSourceTaskContext;
+import io.debezium.pipeline.spi.Offsets;
 import io.debezium.relational.Column;
 import io.debezium.relational.CustomConverterRegistry;
 import io.debezium.relational.DefaultValueConverter;
@@ -75,9 +79,13 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
     private final Map<Long, TableId> excludeTableIdsByTableNumber = new ConcurrentHashMap<>();
     private final BinlogConnectorConfig connectorConfig;
     private final V valueConverter;
-    private final boolean tableIdCaseInsensitive;
     private final BinlogMetadataTableBuilder metadataTableBuilder;
     private final Map<TableId, TableMapMetadataSnapshot> tablesRegisteredFromBinlogMetadata = new ConcurrentHashMap<>();
+    private final LowerCaseTableNames lowerCaseTableNames;
+    /**
+     * The names of known databases by their lowercase name, as created on a server with {@code lower_case_table_names=2}.
+     */
+    private final Map<String, String> databaseNames = new ConcurrentHashMap<>();
 
     /**
      * Creates a binlog-connector based relational schema based on the supplied configuration. The DDL
@@ -88,7 +96,7 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
      * @param defaultValueConverter the connector-specific default value converter, should not be null
      * @param topicNamingStrategy the topic naming strategy to be used, should not be null
      * @param schemaNameAdjuster the schema name adjuster, should not be null
-     * @param tableIdCaseInsensitive whether table identifiers are case-insensitive
+     * @param lowerCaseTableNames how the server stores and compares database and table names, should not be null
      * @param converterRegistry
      */
     public BinlogDatabaseSchema(BinlogConnectorConfig connectorConfig,
@@ -96,7 +104,7 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
                                 D defaultValueConverter,
                                 TopicNamingStrategy<TableId> topicNamingStrategy,
                                 SchemaNameAdjuster schemaNameAdjuster,
-                                boolean tableIdCaseInsensitive, CustomConverterRegistry converterRegistry,
+                                LowerCaseTableNames lowerCaseTableNames, CustomConverterRegistry converterRegistry,
                                 CdcSourceTaskContext<? extends CommonConnectorConfig> taskContext) {
         super(connectorConfig,
                 topicNamingStrategy,
@@ -111,13 +119,13 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
                         connectorConfig.getFieldNamer(),
                         false,
                         connectorConfig.getEventConvertingFailureHandlingMode()),
-                tableIdCaseInsensitive,
+                lowerCaseTableNames.isCaseInsensitive(),
                 connectorConfig.getKeyMapper(), taskContext);
         this.ddlParser = createDdlParser(connectorConfig, valueConverter);
         this.connectorConfig = connectorConfig;
         this.filters = connectorConfig.getTableFilters();
         this.valueConverter = valueConverter;
-        this.tableIdCaseInsensitive = tableIdCaseInsensitive;
+        this.lowerCaseTableNames = lowerCaseTableNames;
         this.metadataTableBuilder = new BinlogMetadataTableBuilder(
                 () -> connectorConfig.getServiceRegistry().tryGetService(BinlogCharsetRegistry.class));
     }
@@ -134,11 +142,16 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
      */
     Table parseTableDefinition(TableId tableId, String createTableDdl, Map<String, String> systemVariables) {
         final DdlParser parser = createDdlParser(connectorConfig, valueConverter);
-        final Tables parsedTables = new Tables(tableIdCaseInsensitive);
+        final Tables parsedTables = new Tables(lowerCaseTableNames.isCaseInsensitive());
         systemVariables.forEach((name, value) -> parser.systemVariables().setVariable(BinlogSystemVariables.BinlogScope.SESSION, name, value));
         parser.setCurrentDatabase(tableId.catalog());
         parser.parse(createTableDdl, parsedTables);
-        return parsedTables.forTable(tableId);
+        final Table table = parsedTables.forTable(tableId);
+        if (table == null) {
+            return null;
+        }
+        final Table knownTable = tables().forTable(table.id());
+        return table.edit().tableId(knownTable != null ? knownTable.id() : toServerTableId(table.id())).create();
     }
 
     @Override
@@ -190,7 +203,11 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
      * @return array of table names
      */
     public String[] capturedTablesAsStringArray() {
-        return tableIds().stream().map(TableId::toString).toArray(String[]::new);
+        return tableIds().stream()
+                .map(this::tableFor)
+                .filter(Objects::nonNull)
+                .map(table -> table.id().toString())
+                .toArray(String[]::new);
     }
 
     /**
@@ -238,7 +255,9 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
             return false;
         }
         excludeTableIdsByTableNumber.remove(tableNumber);
-        tableIdsByTableNumber.put(tableNumber, id);
+        // With case-insensitive table names, TABLE_MAP events can use a different case than the table schema.
+        // Events use the identifier of the table schema, so that all of them refer to the table by the same name.
+        tableIdsByTableNumber.put(tableNumber, tableSchema.id());
         return true;
     }
 
@@ -300,13 +319,16 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
         }
         // Rebuild after either parsed DDL invalidates the registration or TABLE_MAP metadata changes.
         // The latter also catches schema changes made with sql_log_bin=OFF.
-        final TableMapMetadataSnapshot registered = tablesRegisteredFromBinlogMetadata.get(tableId);
+        final TableId lookupKey = metadataRegistrationKey(tableId);
+        final TableMapMetadataSnapshot registered = tablesRegisteredFromBinlogMetadata.get(lookupKey);
         if (registered != null && registered.matches(metadata) && schemaFor(tableId) != null) {
             return true;
         }
-        final Table table = metadataTableBuilder.build(tableId, metadata);
-        validateBinlogMetadataKey(table);
         final Table previousTable = tableFor(tableId);
+        // TABLE_MAP can be lowercase even when the server preserves the declared name.
+        final TableId schemaId = previousTable != null ? previousTable.id() : toServerTableId(tableId);
+        final Table table = metadataTableBuilder.build(schemaId, metadata);
+        validateBinlogMetadataKey(table);
         if (registered == null && previousTable != null) {
             final List<String> previousKeyColumns = keyColumnNames(previousTable);
             final List<String> reconstructedKeyColumns = keyColumnNames(table);
@@ -317,7 +339,7 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
             }
         }
         refresh(table);
-        tablesRegisteredFromBinlogMetadata.put(tableId, TableMapMetadataSnapshot.of(metadata));
+        tablesRegisteredFromBinlogMetadata.put(lookupKey, TableMapMetadataSnapshot.of(metadata));
         return true;
     }
 
@@ -413,6 +435,10 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
         }
     }
 
+    private TableId metadataRegistrationKey(TableId tableId) {
+        return tableId.lookupKey(isTableIdCaseInsensitive());
+    }
+
     /**
      * Mark tables affected by parsed DDL statements as dirty so that the next {@code TABLE_MAP} event
      * rebuilds their schema from the binlog metadata. Statements that cannot be attributed to a specific
@@ -433,11 +459,11 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
                 tablesRegisteredFromBinlogMetadata.clear();
                 return;
             }
-            tablesRegisteredFromBinlogMetadata.remove(tableId);
+            tablesRegisteredFromBinlogMetadata.remove(metadataRegistrationKey(tableId));
             if (event instanceof DdlParserListener.TableAlteredEvent alteredEvent) {
                 final TableId previousTableId = alteredEvent.previousTableId();
                 if (previousTableId != null) {
-                    tablesRegisteredFromBinlogMetadata.remove(previousTableId);
+                    tablesRegisteredFromBinlogMetadata.remove(metadataRegistrationKey(previousTableId));
                 }
             }
         }));
@@ -545,6 +571,117 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
         tableIds().forEach(id -> buildAndRegisterSchema(tableFor(id)));
     }
 
+    /**
+     * Loads the server's spelling before recovery, including databases with no tables in the history.
+     * Only lower_case_table_names=2 needs a lookup because MySQL lowercases the session database.
+     */
+    public void initializeDatabaseNames(Supplier<List<String>> availableDatabases) {
+        if (lowerCaseTableNames == LowerCaseTableNames.CASE_INSENSITIVE) {
+            for (String name : availableDatabases.get()) {
+                databaseNames.put(TableId.catalogLookupKey(name, true), name);
+            }
+        }
+    }
+
+    @Override
+    public void recover(Offsets<?, ?> offsets) throws InterruptedException {
+        super.recover(offsets);
+        // The schema history can contain names recorded before they followed lower_case_table_names
+        if (lowerCaseTableNames.isCaseInsensitive() && applyServerNamesToTables()) {
+            refreshSchemas();
+        }
+    }
+
+    /**
+     * Returns the identifier under which the server reports the given table, based on {@code lower_case_table_names}.
+     * With {@code 1}, database and table names are lowercase. With {@code 2}, the table name is kept and the database
+     * name is resolved to the name of the known database, because MySQL records the session database in lowercase.
+     *
+     * @param tableId the table identifier; may be null
+     * @return the table identifier as reported by the server, or null if the given identifier is null
+     */
+    protected TableId toServerTableId(TableId tableId) {
+        return lowerCaseTableNames.toServerTableId(tableId, databaseNames::get);
+    }
+
+    /**
+     * Returns the name under which the server reports the given database, based on {@code lower_case_table_names}.
+     *
+     * @param databaseName the database name; may be null
+     * @return the database name as reported by the server, or null if the given name is null
+     */
+    protected String toServerDatabaseName(String databaseName) {
+        return lowerCaseTableNames.toServerDatabaseName(databaseName, databaseNames::get);
+    }
+
+    /**
+     * Renames the table affected by a DDL statement to the name reported by the server, if needed.
+     */
+    private TableId applyServerName(TableId tableId) {
+        if (tableId == null || !lowerCaseTableNames.isCaseInsensitive()) {
+            return tableId;
+        }
+        final Table table = tables().forTable(tableId);
+        if (table == null) {
+            // The table was dropped or renamed by the statement
+            return toServerTableId(tableId);
+        }
+        final TableId serverTableId = toServerTableId(table.id());
+        if (!serverTableId.equals(table.id())) {
+            tables().overwriteTable(table.edit().tableId(serverTableId).create());
+        }
+        return serverTableId;
+    }
+
+    /**
+     * Renames recovered tables to the names reported by the server, if needed.
+     *
+     * @return true if any table was renamed
+     */
+    private boolean applyServerNamesToTables() {
+        final List<Table> knownTables = tables().tableIds().stream()
+                .map(tables()::forTable)
+                .filter(Objects::nonNull)
+                .toList();
+        if (lowerCaseTableNames == LowerCaseTableNames.CASE_INSENSITIVE) {
+            knownTables.forEach(table -> rememberRecoveredDatabaseName(table.id().catalog()));
+        }
+        boolean renamed = false;
+        for (Table table : knownTables) {
+            final TableId serverTableId = toServerTableId(table.id());
+            if (!serverTableId.equals(table.id())) {
+                tables().overwriteTable(table.edit().tableId(serverTableId).create());
+                renamed = true;
+            }
+        }
+        return renamed;
+    }
+
+    /**
+     * Records the name of a database created or dropped by a DDL statement. With {@code lower_case_table_names=2}, the
+     * server keeps the name as it was created.
+     */
+    private void rememberDatabaseName(DdlParserListener.Event event) {
+        if (lowerCaseTableNames != LowerCaseTableNames.CASE_INSENSITIVE) {
+            return;
+        }
+        if (event instanceof DdlParserListener.DatabaseCreatedEvent created && !Strings.isNullOrEmpty(created.databaseName())) {
+            databaseNames.put(TableId.catalogLookupKey(created.databaseName(), true), created.databaseName());
+        }
+        else if (event instanceof DdlParserListener.DatabaseDroppedEvent dropped && !Strings.isNullOrEmpty(dropped.databaseName())) {
+            databaseNames.remove(TableId.catalogLookupKey(dropped.databaseName(), true));
+        }
+    }
+
+    // Mixed-case names from history can fill gaps in the server listing. A lowercase
+    // catalog may just be the session database recorded in a MySQL binlog event.
+    private void rememberRecoveredDatabaseName(String databaseName) {
+        final String key = TableId.catalogLookupKey(databaseName, true);
+        if (databaseName != null && !databaseName.equals(key)) {
+            databaseNames.putIfAbsent(key, databaseName);
+        }
+    }
+
     private List<SchemaChangeEvent> parseDdl(P partition, String ddlStatements, String databaseName, O offset,
                                              Instant sourceTime, boolean snapshot) {
         final List<SchemaChangeEvent> schemaChangeEvents = new ArrayList<>(3);
@@ -594,18 +731,23 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
                 // They also apply to more databases than 'databaseName', so we need to apply the DDL statements in
                 // the same order they were read for each _affected_ database, grouped together if multiple apply
                 // to the same _affected_ database...
-                ddlChanges.getEventsByDatabase((String dbName, List<DdlParserListener.Event> events) -> {
+                ddlChanges.getEventsByDatabase((String parsedDbName, List<DdlParserListener.Event> events) -> {
+                    events.forEach(this::rememberDatabaseName);
+                    final String dbName = toServerDatabaseName(parsedDbName);
                     final String sanitizedDbName = Strings.defaultIfEmpty(dbName, "");
                     if (acceptableDatabase(dbName)) {
+                        // Applying a server name can update the table definition. Resolve it once per event.
+                        final Map<DdlParserListener.Event, TableId> resolvedIds = new IdentityHashMap<>();
                         final Set<TableId> tableIds = new HashSet<>();
-                        events.forEach(event -> {
-                            final TableId tableId = getTableId(event);
+                        for (var event : events) {
+                            final TableId tableId = applyServerName(getTableId(event));
                             if (tableId != null) {
+                                resolvedIds.put(event, tableId);
                                 tableIds.add(tableId);
                             }
-                        });
+                        }
                         events.forEach(event -> {
-                            final TableId tableId = getTableId(event);
+                            final TableId tableId = resolvedIds.get(event);
                             handleTableEvent(offset, dbName, tableIds, sourceTime);
                             // For SET with multiple parameters
                             if (event instanceof DdlParserListener.TableCreatedEvent) {
@@ -668,7 +810,7 @@ public abstract class BinlogDatabaseSchema<P extends BinlogPartition, O extends 
                     null,
                     event.statement(),
                     tableId != null ? tables().forTable(tableId) : null,
-                    ((DdlParserListener.TableAlteredEvent) event).previousTableId());
+                    toServerTableId(((DdlParserListener.TableAlteredEvent) event).previousTableId()));
         }
         else {
             Table table = getTable(tableId, type);

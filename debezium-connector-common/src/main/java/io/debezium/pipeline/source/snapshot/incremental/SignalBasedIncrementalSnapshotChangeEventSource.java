@@ -71,7 +71,9 @@ public class SignalBasedIncrementalSnapshotChangeEventSource<P extends Partition
         }
 
         return connectorConfig.getSignalingDataCollectionIds().stream()
-                .filter(signalCollection -> partitionDatabase.equals(getDatabaseName(signalCollection).get()))
+                .filter(signalCollection -> getDatabaseName(signalCollection)
+                        .map(database -> isSameDatabase(partitionDatabase, database))
+                        .orElse(false))
                 .map(this::getSignalTableName)
                 .findFirst()
                 .orElse(null);
