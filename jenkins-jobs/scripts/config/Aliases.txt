@@ -406,6 +406,7 @@ spicy-sauce,Yossi Shirizli
 ss666,Shuai Liu
 ssouris,Stathis Souris
 Steviep,Stephen Powis
+StevSant,Bryan Menoscal
 stt-bakr,Barnabas Kralik
 subkanthi,Kanthi Subramanian
 subodh,Subodh Kant Chaturvedi
