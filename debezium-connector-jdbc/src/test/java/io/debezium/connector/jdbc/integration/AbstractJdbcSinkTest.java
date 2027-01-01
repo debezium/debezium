@@ -36,6 +36,7 @@ import io.debezium.connector.jdbc.JdbcSinkConnectorConfig;
 import io.debezium.connector.jdbc.JdbcSinkConnectorTask;
 import io.debezium.connector.jdbc.JdbcSinkTaskTestContext;
 import io.debezium.connector.jdbc.junit.jupiter.Sink;
+import io.debezium.connector.jdbc.junit.jupiter.SinkType;
 import io.debezium.sink.naming.CollectionNamingStrategy;
 import io.debezium.sink.naming.DefaultCollectionNamingStrategy;
 
@@ -80,6 +81,11 @@ public abstract class AbstractJdbcSinkTest extends AbstractBaseJdbcSinkTest {
         config.put(JdbcSinkConnectorConfig.CONNECTION_URL, sink.getJdbcUrl());
         config.put(JdbcSinkConnectorConfig.CONNECTION_USER, sink.getUsername());
         config.put(JdbcSinkConnectorConfig.CONNECTION_PASSWORD, sink.getPassword());
+        if (sink.getType().is(SinkType.ORACLE)) {
+            // Each test opens a new pool; too many connections in a short time make the Oracle listener refuse new ones
+            config.put(JdbcSinkConnectorConfig.CONNECTION_POOL_MIN_SIZE, "1");
+            config.put(JdbcSinkConnectorConfig.CONNECTION_POOL_MAX_SIZE, "1");
+        }
         return config;
     }
 
@@ -156,8 +162,8 @@ public abstract class AbstractJdbcSinkTest extends AbstractBaseJdbcSinkTest {
             sinkTask.start(properties);
         }
         catch (Exception e) {
-            sinkTask = null;
-            sinkConnector = null;
+            // Kafka Connect also stops a task that failed to start
+            stopSinkConnector();
             throw new RuntimeException(e);
         }
     }
