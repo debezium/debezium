@@ -127,7 +127,7 @@ public abstract class BinlogTemporalSnapshotIT<C extends SourceConnector> extend
 
     @ParameterizedTest(name = "{0}")
     @CsvSource({ "DATE, 2020-02-31", "DATETIME, 2020-02-31 10:00:00" })
-    @FixFor("debezium/dbz#2921")
+    @FixFor({ "debezium/dbz#2921", "debezium/dbz#3408" })
     void shouldFailSnapshotOnInvalidDateWithFailMode(String type, String value) throws Exception {
         final AtomicReference<Throwable> failure = new AtomicReference<>();
         executeStatements(database.getDatabaseName(),
@@ -137,7 +137,8 @@ public abstract class BinlogTemporalSnapshotIT<C extends SourceConnector> extend
         start(getConnectorClass(), connectorConfig(0).build(), (success, message, error) -> failure.set(error));
 
         // The snapshot stops instead of retrying, like streaming does
-        Awaitility.await().atMost(60, TimeUnit.SECONDS).until(() -> !isEngineRunning.get());
+        // The engine clears the running flag before it calls the completion callback, so wait for the failure itself
+        Awaitility.await().atMost(60, TimeUnit.SECONDS).until(() -> failure.get() != null);
         assertThat(failure.get()).hasStackTraceContaining("Invalid value in column 'v' of table '" + database.qualifiedTableName(TABLE) + "'");
     }
 
