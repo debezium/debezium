@@ -128,7 +128,7 @@ You can configure the transformation to do any of the following:
 
 * Add metadata from the change event to the simplified Kafka record. The default behavior is that the SMT does not add metadata.
 
-* Keep Kafka records that contain change events for `DELETE` operations in the stream. The default behavior is that the SMT drops Kafka records for `DELETE` operation change events because most consumers cannot yet handle them.
+* Control how the SMT handles the Kafka records that a `DELETE` operation generates. By default, the SMT converts the `DELETE` change event to a record that has a `null` value, and drops the tombstone record that follows it.
 
 A database `DELETE` operation causes {prodname} to generate two Kafka records:
 
@@ -136,13 +136,17 @@ A database `DELETE` operation causes {prodname} to generate two Kafka records:
 * A tombstone record that has the same key as the deleted row and a value of `null`. This record is a marker for Apache Kafka. It indicates that
 link:{link-kafka-docs}/#compaction[log compaction] can remove all records that have this key.
 
-Instead of dropping the record that contains the `before` row data, you can configure the event flattening SMT to do one of the following:
+You can configure how the event flattening SMT handles the record that contains the `before` row data. The SMT can drop the record, or do one of the following:
 
-* Keep the record in the stream and edit it to have only the `"value": "null"` field.
+* Keep the record in the stream and set its value to `null`. This is the default behavior.
 
 * Keep the record in the stream and edit it to have a `value` field that contains the key/value pairs that were in the `before` field with an added `"__deleted": "true"` entry.
 
-Similarly, instead of dropping the tombstone record, you can configure the event flattening SMT to keep the tombstone record in the stream.
+* Convert the record to a tombstone record.
+
+By default, the SMT drops the original tombstone record. You can configure the SMT to keep it in the stream.
+
+For more information, see the xref:extract-new-record-state-delete-tombstone-handling-mode[`delete.tombstone.handling.mode`] option.
 
 // Type: concept
 // ModuleID: configuration-of-debezium-event-flattening-transformation
@@ -277,8 +281,13 @@ The following table describes the options that you can specify to configure the 
 Set one of the following options:
 
 `drop`:: The SMT removes both the `DELETE` event and `TOMBSTONE` from the stream.
-`tombstone` (default):: The SMT retains `TOMBSTONE` records in the stream.
-The `TOMBSTONE` record contains only the following value: `"value": "null"`.
+
+`tombstone` (default):: The SMT removes the original `TOMBSTONE` record from the stream, and converts the `DELETE` event to a record that has a `null` value.
+Converters such as Avro or Protobuf serialize the record to a null value, which Kafka treats as a tombstone.
++
+The `JsonConverter` serializes the record to a value that is not empty, so Kafka log compaction never fully removes the key from the topic.
+If you use the `JsonConverter` and write to a topic that uses log compaction, set this option to `delete-to-tombstone`, or to `rewrite-with-tombstone` if the connector emits tombstone records.
+
 `rewrite`:: The SMT retains the change event record in the stream and makes the following changes:
 * Adds a `value` field to the record that contains the key/value pairs from the `before` field of the original record.
 * Adds `+__deleted: true+` to the `value` of the record.

@@ -77,7 +77,7 @@ public class ExtractNewRecordStateConfigDefinition {
             .withDefault(DeleteTombstoneHandling.TOMBSTONE.getValue())
             .withDescription("How to handle delete records. Options are: "
                     + "drop - Remove the delete event and tombstone from the stream."
-                    + "tombstone (default) - For each delete event, leave only a tombstone in the stream."
+                    + "tombstone (default) - Convert each delete event to a record with a null value, and remove the original tombstone from the stream."
                     + "rewrite - Remove tombstone from the record, and add a `__deleted` field with the value `true`."
                     + "rewrite-with-tombstone - Retain tombstone in record and add a `__deleted` field with the value `true`."
                     + "delete-to-tombstone - Convert delete events to tombstone events and drop tombstone events.")
