@@ -30,6 +30,8 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -64,6 +66,8 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -98,6 +102,8 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -133,6 +139,8 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -168,6 +176,8 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -208,6 +218,10 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
+        with:
+          project-dir: core
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -262,6 +276,10 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
+        with:
+          project-dir: core
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -315,6 +333,10 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
+        with:
+          project-dir: core
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -365,6 +387,10 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
+        with:
+          project-dir: core
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -416,6 +442,10 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
+        with:
+          project-dir: core
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -467,6 +497,10 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
+        with:
+          project-dir: core
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -520,6 +554,10 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
+        with:
+          project-dir: core
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -574,6 +612,10 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
+        with:
+          project-dir: core
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -633,6 +675,10 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
+        with:
+          project-dir: core
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -699,6 +745,8 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
       - name: Cache
         uses: actions/cache/restore@v6
         with:
@@ -739,6 +787,10 @@ jobs:
         with:
           website: jdk.java.net
           release: ${{ matrix.feature.release }}
+      - name: Cache Maven wrapper distribution
+        uses: debezium/dbz/.github/actions/maven-wrapper-cache@main
+        with:
+          project-dir: core
       - name: Cache
         uses: actions/cache/restore@v6
         with:
