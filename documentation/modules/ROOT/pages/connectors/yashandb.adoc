@@ -1856,6 +1856,18 @@ Set one of the following values:
 `none`:: No locks are acquired.
 `shared`:: Shared locks are acquired.
 
+|[[yashandb-property-snapshot-retry-max]]<<yashandb-property-snapshot-retry-max, `+snapshot.retry.max+`>>
+|`0`
+|The number of times a transient read failure of a single table or chunk may be retried during the snapshot. The budget is per retriable unit; only failures the connector classifies as retriable are retried. A retried table or chunk resumes from the last emitted key where possible so that rows are not emitted twice. Defaults to `0` (no retries).
+
+|[[yashandb-property-snapshot-retry-total-max]]<<yashandb-property-snapshot-retry-total-max, `+snapshot.retry.total.max+`>>
+|`0`
+|An optional ceiling on the total number of retries across all tables and chunks during a single snapshot. Defaults to `0` (no overall ceiling; the per-unit `snapshot.retry.max` budget governs on its own).
+
+|[[yashandb-property-snapshot-retry-delay-ms]]<<yashandb-property-snapshot-retry-delay-ms, `+snapshot.retry.delay.ms+`>>
+|`10000`
+|The number of milliseconds to wait before retrying a table or chunk read that failed with a retriable error during the snapshot.
+
 |[[yashandb-property-lob-enabled]]<<yashandb-property-lob-enabled, `+lob.enabled+`>>
 |`false`
 |Specifies whether large object (CLOB or BLOB, and so on.) column values are emitted in change events.
