@@ -29,6 +29,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -79,8 +80,10 @@ import io.debezium.junit.logging.LogInterceptor;
 import io.debezium.pipeline.DataChangeEvent;
 import io.debezium.pipeline.EventDispatcher;
 import io.debezium.pipeline.source.spi.ChangeEventSource.ChangeEventSourceContext;
+import io.debezium.relational.Attribute;
 import io.debezium.relational.CustomConverterRegistry;
 import io.debezium.relational.Table;
+import io.debezium.relational.TableEditor;
 import io.debezium.relational.TableId;
 import io.debezium.schema.SchemaNameAdjuster;
 import io.debezium.schema.SchemaTopicNamingStrategy;
@@ -1921,6 +1924,360 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
     }
 
     @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangeOfRecycleBinTableWhoseOriginalTableIsNotCaptured() throws Exception {
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            // the recycle bin is asked once, and the warning is logged once for the table
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Skipping changes of table")).hasSize(1);
+            assertThat(logInterceptor.containsWarnMessage("DBZ_TMP_1")).isTrue();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangeOfRecycleBinTableWhoseOriginalSchemaIsNotIncluded() throws Exception {
+        final Configuration config = getConfig().with(OracleConnectorConfig.TABLE_INCLUDE_LIST, "DEBEZIUM\\..*").build();
+        try (var source = getChangeEventSource(config)) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "OTHER", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldNotSkipChangeOfRecycleBinTableWhoseOriginalTableIsCaptured() throws Exception {
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_KEEP"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+
+            // a captured table is not touched, the regular processing decides
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldNotSkipChangeOfRecycleBinTableThatIsNotInTheRecycleBin() throws Exception {
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldNotSkipChangeOfRecycleBinTableWhenTheRecycleBinCannotBeQueried() throws Exception {
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBinFailure = new SQLException("ORA-00942: table or view does not exist");
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldAskTheRecycleBinOnceForNameThatIsNotInItUntilTheRetryTime() throws Exception {
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            for (int i = 0; i < 3; i++) {
+                source.processEvent(getDroppedTableInsertLogMinerEventRow(2 + i, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+            }
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+
+            source.now += 61_000L;
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(5, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+            assertThat(source.recycleBinQueries).isEqualTo(2);
+
+            // nothing is skipped meanwhile
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(4);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldAskTheFailingRecycleBinOnceAndWarnOnceUntilTheRetryTime() throws Exception {
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBinFailure = new SQLException("ORA-00942: table or view does not exist");
+
+            for (int i = 0; i < 3; i++) {
+                source.processEvent(getDroppedTableInsertLogMinerEventRow(2 + i, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+            }
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Cannot find the original table")).hasSize(1);
+
+            source.now += 61_000L;
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(5, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+            assertThat(source.recycleBinQueries).isEqualTo(2);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Cannot find the original table")).hasSize(2);
+
+            // the decision does not change, nothing is skipped
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(4);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldAskTheRecycleBinOncePerNameWhenThereAreManyNames() throws Exception {
+        final int names = 5_000;
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            final AtomicReference<TableId> tableId = new AtomicReference<>();
+            final LogMinerEventRow row = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L);
+            Mockito.when(row.getTableId()).thenAnswer(invocation -> tableId.get());
+            for (int round = 0; round < 2; round++) {
+                for (int i = 0; i < names; i++) {
+                    tableId.set(addRecycleBinTable(source, i));
+                    source.processEvent(row);
+                }
+            }
+
+            assertThat(source.recycleBinQueries).isEqualTo(names);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Skipping changes of table")).hasSize(names);
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldNotEvictRecycleBinNameThatIsStillUsed() throws Exception {
+        // one more than the number of names that are kept, not counting the used one
+        final int names = 10_001;
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            final AtomicReference<TableId> tableId = new AtomicReference<>();
+            final LogMinerEventRow row = getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L);
+            Mockito.when(row.getTableId()).thenAnswer(invocation -> tableId.get());
+            for (int i = 1; i <= names; i++) {
+                tableId.set(addRecycleBinTable(source, i));
+                source.processEvent(row);
+                if (i % 1_000 == 0) {
+                    tableId.set(addRecycleBinTable(source, 0));
+                    source.processEvent(row);
+                }
+            }
+            tableId.set(addRecycleBinTable(source, 0));
+            source.processEvent(row);
+
+            assertThat(source.recycleBinQueries).isEqualTo(names + 1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldNotFailWhenTheObjectIdOfCapturedTableHasNoValue() throws Exception {
+        refreshTableWithObjectId("DBZ_KEEP", 250290L);
+        final TableId tableId = TableId.parse("ORCLPDB1.DEBEZIUM.DBZ_KEEP");
+        schema.getTables().overwriteTable(schema.tableFor(tableId).edit().removeAttribute(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID)
+                .addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).create()).create());
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // the table is not known by the object id, so the original name decides
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+        }
+    }
+
+    private TableId addRecycleBinTable(BufferedStreamingChangeEventSource source, int number) {
+        final String name = String.format("BIN$%022d==$0", number);
+        source.recycleBin.put(name, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_" + number));
+        return new TableId(CATALOG_NAME, "DEBEZIUM", name);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldNotSkipChangeOfCapturedTableThatWasRenamedToExcludedNameAndDropped() throws Exception {
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // the rename was not read yet, so the change is from the time when the table was captured
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+            assertThat(source.recycleBinQueries).isEqualTo(0);
+            assertThat(logInterceptor.containsWarnMessage("Skipping changes of table")).isFalse();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangeOfRenamedTableOnceTheRenameWasRead() throws Exception {
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
+        schema.getTables().removeTable(new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_BEFORE_RENAME"));
+        assertThat(schema.getTableIdByObjectId(250290L, null)).isNotNull();
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // the object id is still cached for the old name, but the table is no longer captured
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangeOfRenamedTableWhenTheOldNameIsAnotherTable() throws Exception {
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250291L);
+        assertThat(schema.getTableIdByObjectId(250290L, null)).isNotNull();
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // the table with the old name was created again and is another object
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangeOfExcludedTableThatIsInTheSchema() throws Exception {
+        refreshTableWithObjectId("DBZ_TMP_1", 250290L);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // the schema can also have tables that are not captured
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangeOfRenamedTableWithoutRecordedObjectId() throws Exception {
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", null);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250290L));
+
+            // without an object id the last name of the table decides
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldNotSkipChangesOfPartitionedTableThatWasRenamedToExcludedNameAndDropped() throws Exception {
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+            source.recycleBinObjectId = 250290L;
+
+            // the rows have the object ids of two partitions
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250291L));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250292L));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(4, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250291L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(3);
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+            assertThat(logInterceptor.containsWarnMessage("Skipping changes of table")).isFalse();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangesOfPartitionedTableOnceTheRenameWasRead() throws Exception {
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+            source.recycleBinObjectId = 250290L;
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250291L));
+            schema.getTables().removeTable(new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_BEFORE_RENAME"));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250291L));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(4, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250292L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Skipping changes of table")).hasSize(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldSkipChangesOfPartitionedTableThatWasNeverCaptured() throws Exception {
+        refreshTableWithObjectId("DBZ_BEFORE_RENAME", 250290L);
+        final LogInterceptor logInterceptor = new LogInterceptor(AbstractLogMinerStreamingChangeEventSource.class);
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+            source.recycleBinObjectId = 250280L;
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250281L));
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(3, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250282L));
+
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1)).isNull();
+            assertThat(source.recycleBinQueries).isEqualTo(1);
+            assertThat(logInterceptor.getLogEntriesThatContainsMessage("Skipping changes of table")).hasSize(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldNotSkipChangeOfPurgedTable() throws Exception {
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            // the name of a purged table says nothing about the table, so nothing is skipped
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "UNKNOWN", "OBJ# 250282", 250282L));
+
+            assertThat(source.recycleBinQueries).isZero();
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldNotSkipChangeOfTableWithRegularName() throws Exception {
+        try (var source = getChangeEventSource(getExcludeListConfig().build())) {
+            source.processEvent(getInsertLogMinerEventRow(2, TRANSACTION_ID_1));
+
+            assertThat(source.recycleBinQueries).isZero();
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3364")
+    void shouldLeaveDroppedTablesToTheHybridStrategy() throws Exception {
+        final Configuration config = getExcludeListConfig().with(OracleConnectorConfig.LOG_MINING_STRATEGY, "hybrid").build();
+        try (var source = getChangeEventSource(config)) {
+            source.recycleBin.put(RECYCLE_BIN_NAME, new TableId(CATALOG_NAME, "DEBEZIUM", "DBZ_TMP_1"));
+
+            source.processEvent(getDroppedTableInsertLogMinerEventRow(2, TRANSACTION_ID_1, "DEBEZIUM", RECYCLE_BIN_NAME, 250283L));
+
+            // the hybrid strategy resolves the table by itself at commit
+            assertThat(source.recycleBinQueries).isZero();
+            assertThat(source.getTransactionCache().getTransaction(TRANSACTION_ID_1).getNumberOfEvents()).isEqualTo(1);
+        }
+    }
+
+    @Test
     @FixFor("debezium/dbz#2798")
     void shouldSkipEventForNonCapturedTableResolvedFromPrimaryOnPhysicalStandby() throws Exception {
         final Configuration config = getPhysicalStandbyConfig().build();
@@ -2231,6 +2588,38 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
 
     private LogMinerEventRow endLogMinerEventRow(boolean rollback, long scn, String transactionId) {
         return rollback ? getRollbackLogMinerEventRow(scn, transactionId, 1) : getCommitLogMinerEventRow(scn, transactionId, 1);
+    }
+
+    private static final String RECYCLE_BIN_NAME = "BIN$AbCdEfGhIjKlMnOpQrStUw==$0";
+
+    private void refreshTableWithObjectId(String tableName, Long objectId) {
+        final TableEditor editor = OracleRelationalMetadataFactory.INSTANCE.tableEditor()
+                .tableId(new TableId(CATALOG_NAME, "DEBEZIUM", tableName))
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("ID").type("VARCHAR2(50)").create())
+                .addColumn(OracleRelationalMetadataFactory.INSTANCE.columnEditor().name("DATA").type("VARCHAR2(50)").create());
+        if (objectId != null) {
+            editor.addAttribute(Attribute.editor().name(OracleDatabaseSchema.ATTRIBUTE_OBJECT_ID).value(objectId).create());
+        }
+        schema.refresh(editor.create());
+    }
+
+    private Configuration.Builder getExcludeListConfig() {
+        return getConfig().with(OracleConnectorConfig.TABLE_EXCLUDE_LIST, "DEBEZIUM\\.DBZ_TMP_.*");
+    }
+
+    /**
+     * Creates an INSERT row of a dropped table, which LogMiner names as {@code BIN$...} (recycle bin) or
+     * {@code UNKNOWN.OBJ# <id>} (purged), with a dictionary mismatch status.
+     */
+    private LogMinerEventRow getDroppedTableInsertLogMinerEventRow(long scn, String transactionId, String schemaName, String tableName, long objectId) {
+        final LogMinerEventRow row = getInsertLogMinerEventRow(scn, transactionId, Instant.now(), "TEST_TABLE", "AAAAAAAAAAAAAAAAAB", "'Test'");
+        Mockito.when(row.getTableId()).thenReturn(new TableId(CATALOG_NAME, schemaName, tableName));
+        Mockito.when(row.getTableName()).thenReturn(tableName);
+        Mockito.when(row.getObjectId()).thenReturn(objectId);
+        Mockito.when(row.getDataObjectId()).thenReturn(objectId);
+        Mockito.when(row.hasErrorStatus()).thenReturn(true);
+        Mockito.when(row.getInfo()).thenReturn("Dictionary Mismatch");
+        return row;
     }
 
     private Configuration.Builder getPhysicalStandbyConfig() {
@@ -2753,6 +3142,14 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
 
         private final ChangeEventSourceContext context;
 
+        /** The recycle bin that the source asks for the original table of a recycle bin name */
+        final Map<String, TableId> recycleBin = new HashMap<>();
+        /** The object id of the table that the recycle bin reports */
+        Long recycleBinObjectId;
+        int recycleBinQueries;
+        SQLException recycleBinFailure;
+        long now = 1_000_000L;
+
         public BufferedStreamingChangeEventSource(
                                                   OracleConnectorConfig connectorConfig,
                                                   OracleConnectionFactory connectionFactory,
@@ -2769,6 +3166,21 @@ public abstract class AbstractBufferedLogMinerStreamingChangeEventSourceTest ext
         protected ChangeEventSourceContext getContext() {
             // Necessary for mock purposes only
             return context;
+        }
+
+        @Override
+        protected Clock getClock() {
+            return () -> now;
+        }
+
+        @Override
+        protected RecycleBinTable queryRecycleBinTable(TableId recycleBinTableId) throws SQLException {
+            recycleBinQueries++;
+            if (recycleBinFailure != null) {
+                throw recycleBinFailure;
+            }
+            final TableId originalTableId = recycleBin.get(recycleBinTableId.table());
+            return originalTableId == null ? null : new RecycleBinTable(originalTableId, recycleBinObjectId);
         }
 
         @Override
