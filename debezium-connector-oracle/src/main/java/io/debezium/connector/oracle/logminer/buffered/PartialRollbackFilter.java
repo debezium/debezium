@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import io.debezium.annotation.VisibleForTesting;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
+import io.debezium.relational.TableId;
 import io.debezium.util.Loggings;
 
 /**
@@ -102,6 +103,11 @@ public final class PartialRollbackFilter implements IntPredicate {
 
     // The events that the walks looked at while stepping back to the change of a rollback row
     private int steps;
+
+    // [ci] dbz1960 diagnostic: the positions the current walk visited, newest first
+    private int[] diagVisited = new int[16];
+    private int diagCount;
+    private boolean diag;
 
     private PartialRollbackFilter(String transactionId, OracleEventFormat metadata, IntFunction<LogMinerEvent> eventLoader) {
         this.transactionId = transactionId;
@@ -399,11 +405,16 @@ public final class PartialRollbackFilter implements IntPredicate {
         multiRowInsert.reset();
 
         walks++;
+        diag = isDiagnosticTable(tx.tableId(markerId));
+        diagCount = 0;
         if (findChangeOfRow() && extendOverStatement()) {
             skipRolledBackStatement();
         }
 
         steppedOverIotChanges.skipIfWalkMarked();
+        if (diag) {
+            logDiagnosticWalk(markerId);
+        }
 
         // The walk stepped back over every rollback row between the first of the run and this one
         runs.push(end, markerId, beforeRun == NONE ? end - 1 : beforeRun);
@@ -419,6 +430,7 @@ public final class PartialRollbackFilter implements IntPredicate {
         while (cursor >= 0) {
             final int entry = cursor;
             cursor = previousLive(cursor);
+            diagVisit(entry);
 
             steps++;
             final EventType eventType = tx.eventType(entry);
@@ -568,6 +580,7 @@ public final class PartialRollbackFilter implements IntPredicate {
         while (cursor >= 0) {
             final int entry = cursor;
             cursor = previousLive(cursor);
+            diagVisit(entry);
 
             final EventType eventType = tx.eventType(entry);
             if (isOtherTable(entry)) {
@@ -671,6 +684,39 @@ public final class PartialRollbackFilter implements IntPredicate {
             return;
         }
         skipped.set(rolledBackEntry, end);
+    }
+
+    private void diagVisit(int entry) {
+        if (diag) {
+            if (diagCount == diagVisited.length) {
+                diagVisited = Arrays.copyOf(diagVisited, diagCount * 2);
+            }
+            diagVisited[diagCount++] = entry;
+        }
+    }
+
+    private static boolean isDiagnosticTable(TableId tableId) {
+        return tableId != null && tableId.table() != null && tableId.table().startsWith("DBZ1960_");
+    }
+
+    // [ci] dbz1960 diagnostic: log every position the walk visited and whether it is now marked as undone
+    private void logDiagnosticWalk(int markerId) {
+        final StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < diagCount; i++) {
+            final int id = diagVisited[i];
+            sb.append("\n  [").append(i).append("] pos=").append(id)
+                    .append(" type=").append(tx.eventType(id))
+                    .append(" scn=").append(tx.scn(id))
+                    .append(" rsId=").append(tx.rsId(id))
+                    .append(" rowId=").append(tx.rowIdAsString(id))
+                    .append(" table=").append(tx.tableId(id) == null ? null : tx.tableId(id).table())
+                    .append(" seq=").append(tx.sequence(id))
+                    .append(" rollback=").append(tx.isRollback(id))
+                    .append(" marked=").append(skipped.get(id));
+        }
+        LOGGER.info("[dbz1960-diag] undo walk in transaction '{}' for rollback row pos={} type={} scn={} rsId={} rowId={}: end={} rolledBackEntry={} "
+                + "lobStartEntry={} visited (newest first):{}", transactionId, markerId, rollbackType, tx.scn(markerId), tx.rsId(markerId),
+                tx.rowIdAsString(markerId), end, rolledBackEntry, lobStartEntry, sb);
     }
 
     /**
