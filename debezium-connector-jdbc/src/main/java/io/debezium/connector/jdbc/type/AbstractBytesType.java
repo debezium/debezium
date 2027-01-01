@@ -10,6 +10,7 @@ import java.util.List;
 
 import org.apache.kafka.connect.data.Schema;
 
+import io.debezium.connector.jdbc.util.ByteArrayUtils;
 import io.debezium.sink.valuebinding.ValueBindDescriptor;
 
 /**
@@ -27,7 +28,9 @@ public abstract class AbstractBytesType extends AbstractType {
     @Override
     public List<ValueBindDescriptor> bind(int index, Schema schema, Object value) {
         if (value instanceof ByteBuffer) {
-            return List.of(new ValueBindDescriptor(index, ((ByteBuffer) value).array()));
+            // Copy only the remaining bytes; the backing array may be larger than the value,
+            // offset, read-only or absent (direct buffer).
+            return List.of(new ValueBindDescriptor(index, ByteArrayUtils.getByteArrayFromValue(value)));
         }
         return super.bind(index, schema, value);
     }

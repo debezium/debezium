@@ -5,12 +5,14 @@
  */
 package io.debezium.connector.jdbc.dialect.oracle;
 
+import java.nio.ByteBuffer;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAccessor;
+import java.util.List;
 import java.util.Optional;
 
 import org.hibernate.SessionFactory;
@@ -23,7 +25,11 @@ import io.debezium.connector.jdbc.dialect.DatabaseDialect;
 import io.debezium.connector.jdbc.dialect.DatabaseDialectProvider;
 import io.debezium.connector.jdbc.dialect.GeneralDatabaseDialect;
 import io.debezium.connector.jdbc.dialect.SqlStatementBuilder;
+import io.debezium.connector.jdbc.field.JdbcFieldDescriptor;
 import io.debezium.connector.jdbc.relational.TableDescriptor;
+import io.debezium.connector.jdbc.type.AbstractBytesType;
+import io.debezium.connector.jdbc.util.ByteArrayUtils;
+import io.debezium.sink.valuebinding.ValueBindDescriptor;
 
 /**
  * A {@link DatabaseDialect} implementation for Oracle.
@@ -58,6 +64,25 @@ public class OracleDatabaseDialect extends GeneralDatabaseDialect {
         super(config, sessionFactory);
     }
 
+    /**
+     * A binary key value is bound without a SQL type: the driver sends RAW, which can be compared in the {@code ON}
+     * clause of a {@code MERGE} and in a {@code WHERE} clause, while a BLOB cannot (ORA-22848). All other binary
+     * values are bound as BLOB by {@link BytesType}: bound as RAW, a value above 2000 bytes can fail with ORA-00600
+     * when Oracle joins the {@code MERGE} by hash.
+     */
+    @Override
+    public List<ValueBindDescriptor> bindValue(JdbcFieldDescriptor field, int startIndex, Object value) {
+        if (field.isKey() && (value instanceof byte[] || value instanceof ByteBuffer)
+                && getSchemaType(field.getSchema()) instanceof AbstractBytesType) {
+            final byte[] bytes = ByteArrayUtils.getByteArrayFromValue(value);
+            // an empty value is not a valid key, it stays a BLOB bind so that the statement fails
+            if (bytes.length > 0) {
+                return List.of(new ValueBindDescriptor(startIndex, bytes));
+            }
+        }
+        return super.bindValue(field, startIndex, value);
+    }
+
     @Override
     protected Optional<String> getDatabaseTimeZoneQuery() {
         return Optional.of("SELECT DBTIMEZONE, SESSIONTIMEZONE FROM DUAL");
@@ -74,6 +99,7 @@ public class OracleDatabaseDialect extends GeneralDatabaseDialect {
 
         registerType(NumberType.INSTANCE);
         registerType(BytesType.INSTANCE);
+        registerType(RawType.INSTANCE);
         registerType(ZonedTimestampType.INSTANCE);
         registerType(ZonedTimeType.INSTANCE);
         registerType(StructuredTimeType.INSTANCE);
