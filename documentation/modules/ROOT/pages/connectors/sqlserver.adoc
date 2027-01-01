@@ -1593,6 +1593,26 @@ If the data source does not provide {prodname} with the event time, then the fie
 `event_count` (for `END` events):: Total number of events emmitted by the transaction.
 `data_collections` (for `END` events):: An array of pairs of `data_collection` and `event_count` elements that indicates the number of events that the connector emits for changes that originate from a data collection.
 
+When transaction metadata is enabled, the connector detects that a transaction has ended by querying link:https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/change-data-capture-sys-dm-cdc-log-scan-sessions[sys.dm_cdc_log_scan_sessions].
+It runs the query at twice the polling interval of the capture job, which it reads from the link:https://learn.microsoft.com/en-us/sql/relational-databases/system-tables/dbo-cdc-jobs-transact-sql[msdb.dbo.cdc_jobs] table.
+If the connector user is not a member of the `db_owner` or `sysadmin` role, grant it the following permissions:
+
+* `SELECT` on `msdb.dbo.cdc_jobs`. This requires a user for the connector login in the `msdb` database. If the connector cannot read the table, it uses a default polling interval of 5 seconds.
+* `VIEW DATABASE PERFORMANCE STATE` in the captured database (`VIEW DATABASE STATE` before SQL Server 2022). If the connector cannot query the view, it emits the transaction `END` event only after it detects the first event from a subsequent transaction.
+
+For example:
+[source,sql]
+----
+USE msdb;
+CREATE USER <connector_user> FOR LOGIN <connector_login>;
+GRANT SELECT ON dbo.cdc_jobs TO <connector_user>;
+USE <captured_database>;
+GRANT VIEW DATABASE PERFORMANCE STATE TO <connector_user>;
+----
+
+The connector logs a single warning that names the missing permission.
+When transaction metadata is disabled, the connector does not run these queries.
+
 [WARNING]
 ====
 When the {prodname} SQL Server connector captures changes from an Always On read-only replica, it does not reliably emit an `END` transaction marker immediately after a transaction completes.

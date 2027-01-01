@@ -136,8 +136,11 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
         this.schema = schema;
         this.notificationService = notificationService;
         this.pollInterval = connectorConfig.getPollInterval();
-        this.endTransactionTimerDelay = metadataConnection.getCdcCapturePollingInterval()
-                .multipliedBy(INTERVAL_BETWEEN_TRANSACTION_END_CHECKS_BASED_ON_CDC_CAPTURE_POLL_FACTOR);
+        // The end of a transaction is only detected to emit the transaction END event. sys.dm_cdc_log_scan_sessions
+        // returns no records if the queried database is in the secondary role of an Always On availability group.
+        this.endTransactionTimerDelay = connectorConfig.shouldProvideTransactionMetadata() && !connectorConfig.isReadOnlyDatabaseConnection()
+                ? metadataConnection.getCdcCapturePollingInterval().multipliedBy(INTERVAL_BETWEEN_TRANSACTION_END_CHECKS_BASED_ON_CDC_CAPTURE_POLL_FACTOR)
+                : null;
         this.snapshotterService = snapshotterService;
         this.directMode = connectorConfig.getDataQueryMode() == SqlServerConnectorConfig.DataQueryMode.DIRECT;
         final Duration intervalBetweenCommitsBasedOnPoll = this.pollInterval.multipliedBy(INTERVAL_BETWEEN_COMMITS_BASED_ON_POLL_FACTOR);
@@ -687,8 +690,7 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
     }
 
     private void resetEndTransactionTimer() {
-        // sys.dm_cdc_log_scan_sessions returns no records if the queried database is in the secondary role of an Always On availability group
-        if (!connectorConfig.isReadOnlyDatabaseConnection()) {
+        if (endTransactionTimerDelay != null) {
             endTransactionTimer = ElapsedTimeStrategy.constant(clock, endTransactionTimerDelay);
         }
     }
