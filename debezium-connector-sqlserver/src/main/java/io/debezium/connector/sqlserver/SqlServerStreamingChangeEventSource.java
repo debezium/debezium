@@ -495,6 +495,17 @@ public class SqlServerStreamingChangeEventSource implements StreamingChangeEvent
             LOGGER.info("Migration skipped, no table schema changes detected.");
             return;
         }
+
+        if (tableSchema.columns().isEmpty()) {
+            // The source table is looked up by name; if it was renamed or dropped after the capture instance
+            // was detected, none of the captured columns are found. Applying that empty schema would drop the
+            // data of every subsequent event, so the current schema is kept instead.
+            LOGGER.warn("Migration to {} skipped, none of the captured columns were found in source table {}; it may have been renamed or dropped. "
+                    + "Keeping the current table schema.", newTable, newTable.getSourceTableId());
+            newTable.setSourceTable(oldTableSchema);
+            return;
+        }
+
         withCaptureStartPosition(offsetContext, newTable,
                 () -> dispatcher.dispatchSchemaChangeEvent(partition, offsetContext, newTable.getSourceTableId(),
                         new SqlServerSchemaChangeEventEmitter(partition, offsetContext, newTable, tableSchema, schema,

@@ -2946,6 +2946,9 @@ public class SqlServerConnectorIT extends AbstractAsyncEngineConnectorTest {
         connection.execute(
                 "CREATE TABLE account (id int, name varchar(30), amount integer primary key(id))");
         TestHelper.enableTableCdc(connection, "account");
+        // Make sure the capture instance is published before the snapshot records its position,
+        // otherwise streaming detects it as a new capture instance and migrates the schema late
+        TestHelper.waitForMaxLsnPastChangeTablesStartLsn(connection);
 
         final Configuration config = TestHelper.defaultConfig()
                 .with(SqlServerConnectorConfig.SNAPSHOT_MODE, SnapshotMode.INITIAL)
@@ -3004,6 +3007,58 @@ public class SqlServerConnectorIT extends AbstractAsyncEngineConnectorTest {
                                 .put("name", "some_value")
                                 .put("amount", 240))
                 .valueAfterFieldSchemaIsEqualTo(expectedSchema);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2988")
+    public void shouldNotMigrateRenamedTableToEmptySchemaWhenCheckpointIsProcessedAfterRename() throws Exception {
+        connection.execute("CREATE TABLE account (id int, name varchar(30), amount integer primary key(id))");
+        TestHelper.enableTableCdc(connection, "account");
+        // Rule out the capture-job race of shouldStreamToOldTableAfterRename: dbo_account is published before the connector starts
+        TestHelper.waitForMaxLsnPastChangeTablesStartLsn(connection);
+
+        final Configuration config = TestHelper.defaultConfig()
+                .with(SqlServerConnectorConfig.SNAPSHOT_MODE, SnapshotMode.INITIAL)
+                .build();
+
+        start(SqlServerConnector.class, config);
+        assertConnectorIsRunning();
+        // Snapshot schema change record
+        consumeRecordsByTopic(1);
+        TestHelper.waitForStreamingStarted();
+
+        final Schema expectedSchema = SchemaBuilder.struct()
+                .optional()
+                .name("server1.testDB1.dbo.account.Value")
+                .field("id", Schema.INT32_SCHEMA)
+                .field("name", Schema.OPTIONAL_STRING_SCHEMA)
+                .field("amount", Schema.OPTIONAL_INT32_SCHEMA)
+                .build();
+
+        connection.execute("INSERT INTO account VALUES(10, 'some_name', 120)");
+        List<SourceRecord> recordsForTopic = consumeRecordsByTopic(1).recordsForTopic("server1.testDB1.dbo.account");
+        assertThat(recordsForTopic).hasSize(1);
+        SourceRecordAssert.assertThat(recordsForTopic.get(0))
+                .valueAfterFieldIsEqualTo(new Struct(expectedSchema).put("id", 10).put("name", "some_name").put("amount", 120));
+
+        // A second capture instance with exactly the same columns: the connector queues a schema migration
+        // checkpoint for it although the table structure did not change. Nothing is written to either change
+        // table, so the checkpoint stays queued until the next transaction arrives.
+        final LogInterceptor logInterceptor = new LogInterceptor(SqlServerStreamingChangeEventSource.class);
+        TestHelper.enableTableCdc(connection, "account", "dbo_account_v2");
+        TestHelper.waitForMaxLsnPastChangeTablesStartLsn(connection);
+        Awaitility.await("Checkpoint queued for dbo_account_v2")
+                .atMost(TestHelper.waitTimeForRecords() * 6L, TimeUnit.SECONDS)
+                .until(() -> logInterceptor.containsMessage("Schema will be changed for Capture instance \"dbo_account_v2\""));
+
+        // The table is renamed before the queued checkpoint is processed
+        connection.execute("EXEC sp_rename 'account', 'account_new'");
+        connection.execute("INSERT INTO account_new VALUES (11, 'some_value', 240)");
+
+        recordsForTopic = consumeRecordsByTopic(1).recordsForTopic("server1.testDB1.dbo.account");
+        assertThat(recordsForTopic).hasSize(1);
+        SourceRecordAssert.assertThat(recordsForTopic.get(0))
+                .valueAfterFieldIsEqualTo(new Struct(expectedSchema).put("id", 11).put("name", "some_value").put("amount", 240));
     }
 
     @Test
