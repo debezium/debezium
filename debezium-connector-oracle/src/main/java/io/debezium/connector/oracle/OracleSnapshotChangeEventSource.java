@@ -185,7 +185,7 @@ public class OracleSnapshotChangeEventSource extends RelationalSnapshotChangeEve
     @Override
     protected String enhanceOverriddenSelect(RelationalSnapshotContext<OraclePartition, OracleOffsetContext> snapshotContext,
                                              String overriddenSelect, TableId tableId) {
-        String snapshotOffset = (String) snapshotContext.offset.getOffset().get(SourceInfo.SCN_KEY);
+        String snapshotOffset = snapshotContext.offset.getSnapshotQueryScn().toString();
         String token = connectorConfig.getTokenToReplaceInSnapshotPredicate();
         if (token != null) {
             return overriddenSelect.replaceAll(token, " AS OF SCN " + snapshotOffset);
@@ -216,7 +216,7 @@ public class OracleSnapshotChangeEventSource extends RelationalSnapshotChangeEve
     protected Instant getSnapshotSourceTimestamp(JdbcConnection jdbcConnection, OracleOffsetContext offset, TableId tableId) {
         try {
             final OracleConnection oracleConnection = (OracleConnection) jdbcConnection;
-            return oracleConnection.getScnToTimestamp(offset.getScn())
+            return oracleConnection.getScnToTimestamp(offset.getSnapshotQueryScn())
                     .orElseThrow(() -> new ConnectException("Failed reading SCN timestamp from database"))
                     // Database host timezone adjustment
                     .minusSeconds(oracleConnection.getDatabaseSystemTime().getOffset().getTotalSeconds())
@@ -276,6 +276,9 @@ public class OracleSnapshotChangeEventSource extends RelationalSnapshotChangeEve
 
     @Override
     protected OracleOffsetContext copyOffset(RelationalSnapshotContext<OraclePartition, OracleOffsetContext> snapshotContext) {
-        return connectorConfig.getAdapter().copyOffset(connectorConfig, snapshotContext.offset);
+        final OracleOffsetContext copy = connectorConfig.getAdapter().copyOffset(connectorConfig, snapshotContext.offset);
+        // The copy is loaded from the offsets, which do not hold the blocking snapshot SCN
+        copy.setBlockingSnapshotScn(snapshotContext.offset.getBlockingSnapshotScn());
+        return copy;
     }
 }
