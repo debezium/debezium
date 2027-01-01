@@ -27,6 +27,7 @@ public class Transaction {
     private final String userName;
     private final Integer redoThreadId;
     private final String clientId;
+    private final UnsupportedUndoRows unsupportedUndoRows = new UnsupportedUndoRows();
 
     private int numberOfEvents;
 
@@ -146,6 +147,14 @@ public class Transaction {
      */
     public void start() {
         numberOfEvents = 0;
+        unsupportedUndoRows.clear();
+    }
+
+    /**
+     * @return the {@code UNSUPPORTED} rows of the transaction, which are not among its events
+     */
+    UnsupportedUndoRows getUnsupportedUndoRows() {
+        return unsupportedUndoRows;
     }
 
     /**

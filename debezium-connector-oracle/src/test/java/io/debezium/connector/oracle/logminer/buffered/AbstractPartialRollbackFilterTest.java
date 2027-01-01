@@ -15,17 +15,23 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.mockito.Mockito;
 
 import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.logminer.events.EventType;
 import io.debezium.connector.oracle.logminer.events.LogMinerEvent;
+import io.debezium.connector.oracle.logminer.events.LogMinerEventRow;
 import io.debezium.connector.oracle.logminer.events.LogMinerRedoEvent;
 import io.debezium.doc.FixFor;
 import io.debezium.junit.logging.LogInterceptor;
+import io.debezium.relational.Column;
+import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 import io.debezium.util.Loggings;
 
 import ch.qos.logback.classic.Level;
+import oracle.jdbc.OracleTypes;
 
 public abstract class AbstractPartialRollbackFilterTest {
     protected static final TableId TABLE = TableId.parse("db.schema.table");
@@ -2434,6 +2440,307 @@ public abstract class AbstractPartialRollbackFilterTest {
         assertThat(logInterceptor.containsWarnMessage("Manual investigation is required")).isFalse();
     }
 
+    // UNSUPPORTED rows, the undo of a change to a piece of a chained row other than the first one
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfOnlyChangeOfRow() throws Exception {
+        final LogMinerEvent before = event(EventType.UPDATE, 0, ROW_1, "1");
+        final LogMinerEvent after = event(EventType.UPDATE, 0, ROW_1, "5");
+        assertThat(mined(
+                before,
+                event(EventType.UPDATE, 0, ROW_2, "2"),
+                event(EventType.UPDATE, 0, ROW_3, "3"),
+                event(EventType.UNSUPPORTED, 1, ROW_3, "4"),
+                event(EventType.UNSUPPORTED, 1, ROW_2, "4"),
+                after)).containsExactly(before, after);
+        assertThat(isUnresolvedWarned()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoFilterCanBeCreatedAgain() throws Exception {
+        final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+        final Transaction transaction = transaction("1");
+        final LogMinerEvent kept = event(EventType.UPDATE, 0, ROW_2, "2");
+        assertThat(mined(cache, transaction, event(EventType.UPDATE, 0, ROW_1, "1"), kept, event(EventType.UNSUPPORTED, 1, ROW_1, "3")))
+                .containsExactly(kept);
+        assertThat(events(cache, transaction)).containsExactly(kept);
+        assertThat(isUnresolvedWarned()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfRowWithSeveralChangesKeepsAllOfThem() throws Exception {
+        // The committed change is before the undone one, or after it
+        assertAllKept(event(EventType.UPDATE, 0, ROW_1, "1"),
+                event(EventType.UPDATE, 0, ROW_1, "2"),
+                event(EventType.UNSUPPORTED, 1, ROW_1, "3"));
+        assertAllKept(event(EventType.UPDATE, 0, ROW_1, "1"),
+                event(EventType.UNSUPPORTED, 1, ROW_1, "2"),
+                event(EventType.UPDATE, 0, ROW_1, "3"));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoReturnedAfterLaterChangesOfItsRow() throws Exception {
+        // UPDATE A (F1); SAVEPOINT s; UPDATE B (F4); UPDATE A (F2); ROLLBACK TO SAVEPOINT s; UPDATE A (F6); UPDATE B (F5);
+        // LogMiner returns the undo of F2 after the committed F6, which is the last change of its row by then
+        // Version: 19.3 and 26ai Free Release 23.26
+        assertAllKept(event(EventType.UPDATE, 0, ROW_1, "1"),
+                event(EventType.UPDATE, 0, ROW_2, "2"),
+                event(EventType.UPDATE, 0, ROW_1, "3"),
+                event(EventType.UNSUPPORTED, 1, ROW_2, "4"),
+                event(EventType.UPDATE, 0, ROW_1, "5"),
+                event(EventType.UNSUPPORTED, 1, ROW_1, "4"),
+                event(EventType.UPDATE, 0, ROW_2, "6"));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoWithTwoUndoRowsOrTwoKindsOfUndo() throws Exception {
+        // Two undone changes, of which only one is in the buffer
+        assertAllKept(event(EventType.UPDATE, 0, ROW_1, "1"),
+                event(EventType.UNSUPPORTED, 1, ROW_1, "2"),
+                event(EventType.UNSUPPORTED, 1, ROW_1, "3"));
+
+        // The change that an ordinary undo leaves out still counts, so the other one is kept
+        final LogMinerEvent kept = event(EventType.UPDATE, 0, ROW_1, "1");
+        final LogMinerEvent undo = event(EventType.UPDATE, 1, ROW_1, "3");
+        assertThat(mined(kept, event(EventType.UPDATE, 0, ROW_1, "2"), undo, event(EventType.UNSUPPORTED, 1, ROW_1, "4"))).containsExactly(kept, undo);
+
+        // SAVEPOINT s1;
+        // UPDATE T SET C = 'X' WHERE ID = 22; -- the second row piece
+        // UPDATE T SET A = 'Z' WHERE ID = 5;
+        // UPDATE T SET A = 'Y' WHERE ID = 22;
+        // ROLLBACK TO SAVEPOINT s1;
+        // The ordinary undo rows are resolved as if the UNSUPPORTED row was not there, whose change is still emitted
+        final LogMinerEvent secondPiece = event(EventType.UPDATE, 0, ROW_1, "1");
+        final LogMinerEvent undoOfRow1 = event(EventType.UPDATE, 1, ROW_1, "4");
+        final LogMinerEvent undoOfRow2 = event(EventType.UPDATE, 1, ROW_2, "5");
+        assertThat(mined(secondPiece, event(EventType.UPDATE, 0, ROW_2, "2"), event(EventType.UPDATE, 0, ROW_1, "3"),
+                undoOfRow1, undoOfRow2, event(EventType.UNSUPPORTED, 1, ROW_1, "6"))).containsExactly(secondPiece, undoOfRow1, undoOfRow2);
+        assertThat(isUnresolvedWarned()).isTrue();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoDoesNotLeaveOutOtherChanges() throws Exception {
+        // An INSERT or DELETE of the row
+        assertAllKept(event(EventType.INSERT, 0, ROW_1, "1"), event(EventType.UNSUPPORTED, 1, ROW_1, "2"));
+        assertAllKept(event(EventType.DELETE, 0, ROW_1, "1"), event(EventType.UNSUPPORTED, 1, ROW_1, "2"));
+        assertAllKept(event(EventType.INSERT, 0, ROW_1, "1"), event(EventType.UPDATE, 0, ROW_1, "2"), event(EventType.UNSUPPORTED, 1, ROW_1, "3"));
+        // A change after the undo, or of another table
+        assertAllKept(event(EventType.UNSUPPORTED, 1, ROW_1, "1"), event(EventType.UPDATE, 0, ROW_1, "2"));
+        assertAllKept(event(EventType.UPDATE, 0, ROW_1, "1", OTHER_TABLE), event(EventType.UNSUPPORTED, 1, ROW_1, "2"));
+        // A change of the table without a row location can be of any row
+        assertAllKept(event(EventType.UPDATE, 0, "AABVajAAAAAAAAAAAA", "1"), event(EventType.UPDATE, 0, ROW_1, "2"),
+                event(EventType.UNSUPPORTED, 1, ROW_1, "3"));
+        // An UNSUPPORTED row without the undo flag is a change of the row, or of an unknown one
+        assertAllKept(event(EventType.UPDATE, 0, ROW_1, "1"), event(EventType.UNSUPPORTED, 0, ROW_1, "2"), event(EventType.UNSUPPORTED, 1, ROW_1, "3"));
+        assertAllKept(event(EventType.UPDATE, 0, ROW_1, "1"), event(EventType.UNSUPPORTED, 0, "AAAAAAAAAAAAAAAAAA", "2"),
+                event(EventType.UNSUPPORTED, 1, ROW_1, "3"));
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfRowWithoutChangesIsNotWarnedAbout() throws Exception {
+        final LogMinerEvent other = event(EventType.UPDATE, 0, ROW_1, "1");
+        assertThat(mined(other, event(EventType.UNSUPPORTED, 1, ROW_2, "2"), event(EventType.UNSUPPORTED, 1, "AAAAAAAAAAAAAAAAAA", "3")))
+                .containsExactly(other);
+        assertThat(isUnresolvedWarned()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfTransactionNotReadFromItsStart() throws Exception {
+        final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+        final Transaction transaction = transaction("1");
+        transaction.getUnsupportedUndoRows().markIncomplete();
+        final LogMinerEvent update = event(EventType.UPDATE, 0, ROW_1, "1");
+        assertThat(mined(cache, transaction, update, event(EventType.UNSUPPORTED, 1, ROW_1, "2"))).containsExactly(update);
+
+        // The rows noted by an earlier mining pass are read again
+        final Transaction reread = transaction("2");
+        for (int pass = 0; pass < 2; pass++) {
+            cache.resetTransactionToStart(reread);
+            note(reread, event(EventType.UNSUPPORTED, 1, ROW_2, "1"));
+        }
+        assertThat(mined(cache, reread, event(EventType.UPDATE, 0, ROW_1, "1"), event(EventType.UNSUPPORTED, 1, ROW_1, "2"))).isEmpty();
+    }
+
+    @Test
+    @Timeout(30)
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfManyRowsIsLinear() throws Exception {
+        final String[] rowIds = rowIds(20_000);
+        final LogMinerEvent[] rows = new LogMinerEvent[2 * rowIds.length];
+        for (int i = 0; i < rowIds.length; i++) {
+            rows[i] = event(EventType.UPDATE, 0, rowIds[i], "1");
+            rows[rows.length - 1 - i] = event(EventType.UNSUPPORTED, 1, rowIds[i], "2");
+        }
+        assertThat(mined(rows)).isEmpty();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoIsOnlyResolvedForTablesWithOrdinaryColumns() {
+        for (String type : List.of("NUMBER", "VARCHAR2", "TIMESTAMP(6) WITH TIME ZONE", "INTERVAL DAY(2) TO SECOND(6)")) {
+            assertThat(isResolvable(type, OracleTypes.OTHER, 100, true)).as(type).isTrue();
+        }
+        for (String type : List.of("CLOB", "BLOB", "XMLTYPE", "LONG", "JSON", "BOOLEAN", "BFILE", "ANYDATA", "MY_OBJECT")) {
+            assertThat(isResolvable(type, OracleTypes.OTHER, 100, false)).as(type).isFalse();
+        }
+        // A column whose values LogMiner can replace by a placeholder is not ordinary, whatever the database reports
+        assertThat(isResolvable("VARCHAR2", OracleTypes.VARCHAR, 4001, false)).isFalse();
+        assertThat(isResolvable("RAW", OracleTypes.RAW, 2000, false)).isTrue();
+        assertThat(isResolvable("RAW", OracleTypes.RAW, 2001, false)).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoIsNotResolvedForStringColumnsThatMayBeExtended() {
+        // Without MAX_STRING_SIZE=EXTENDED no string column is stored as a LOB
+        assertThat(isResolvable("VARCHAR2", OracleTypes.VARCHAR, 4000, false)).isTrue();
+        // Without a byte length a column may be an extended string, by the length semantics or the character set
+        for (String type : List.of("VARCHAR2", "NVARCHAR2")) {
+            assertThat(isResolvable(type, OracleTypes.VARCHAR, 1000, true)).as(type).isTrue();
+            assertThat(isResolvable(type, OracleTypes.VARCHAR, 1001, true)).as(type).isFalse();
+            assertThat(isResolvable(type, OracleTypes.VARCHAR, Column.UNSET_INT_VALUE, true)).as(type).isFalse();
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoTableDefinitionIsEvaluatedOnceUntilItChanges() {
+        final UnsupportedUndoRows.Tables tables = new UnsupportedUndoRows.Tables(false);
+        final Table table = tableWith("NUMBER", OracleTypes.NUMBER, 10);
+        final UnsupportedUndoRows.Definition definition = tables.of(TableId.parse(TABLE.toString()), table);
+        assertThat(tables.of(TableId.parse(TABLE.toString()), table)).isSameAs(definition);
+        assertThat(definition.resolvable()).isTrue();
+        // A schema change replaces the table
+        final UnsupportedUndoRows.Definition changed = tables.of(TABLE, tableWith("CLOB", OracleTypes.CLOB, 0));
+        assertThat(changed.resolvable()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoOfTableChangedDuringTransaction() throws Exception {
+        final UnsupportedUndoRows.Tables tables = new UnsupportedUndoRows.Tables(false);
+        final Table ordinary = tableWith("NUMBER", OracleTypes.NUMBER, 10);
+        final Table withLob = tableWith("CLOB", OracleTypes.CLOB, 0);
+        // A row of the table is noted while it has a LOB column, before or after the undo of the change
+        for (List<Table> definitions : List.of(List.of(ordinary, withLob), List.of(withLob, ordinary))) {
+            final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+            final Transaction transaction = transaction("ddl" + transactions++);
+            final LogMinerEvent update = event(EventType.UPDATE, 0, ROW_1, "1");
+            addEvent(cache, transaction, update);
+            for (Table table : definitions) {
+                final String rowId = table == ordinary ? ROW_1 : ROW_2;
+                note(transaction, event(EventType.UNSUPPORTED, 1, rowId, "2"), tables.of(TABLE, table));
+            }
+            assertThat(events(cache, transaction)).containsExactly(update);
+        }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3359")
+    public void testUnsupportedUndoIsNotResolvedForTransactionWithTooManyRows() throws Exception {
+        final String[] rowIds = rowIds(UnsupportedUndoRows.MAX_ROWS + 1);
+        final LogMinerEventRow row = Mockito.mock(LogMinerEventRow.class, Mockito.withSettings().stubOnly());
+        final int[] next = { 0 };
+        Mockito.when(row.getRowId()).thenAnswer(invocation -> rowIds[next[0]]);
+        Mockito.when(row.isRollbackFlag()).thenReturn(true);
+        final UnsupportedUndoRows.Definition definition = new UnsupportedUndoRows.Tables(false).of(TABLE, tableWith("NUMBER", OracleTypes.NUMBER, 10));
+
+        for (int count : new int[]{ UnsupportedUndoRows.MAX_ROWS, rowIds.length }) {
+            unsupportedUndoRowsLog.clear();
+            final LogMinerTransactionCache cache = cacheProvider.getTransactionCache();
+            final Transaction transaction = transaction("many" + transactions++);
+            final LogMinerEvent update = event(EventType.UPDATE, 0, rowIds[0], "1");
+            addEvent(cache, transaction, update);
+            for (next[0] = 0; next[0] < count; next[0]++) {
+                transaction.getUnsupportedUndoRows().add(row, definition, 1);
+            }
+            if (count > UnsupportedUndoRows.MAX_ROWS) {
+                // The rows noted so far are dropped, so the change of the first row is not left out
+                assertThat(events(cache, transaction)).containsExactly(update);
+                // Once there were too many, the rows are not noted again, also after the transaction is read again
+                transaction.getUnsupportedUndoRows().clear();
+                next[0] = 0;
+                transaction.getUnsupportedUndoRows().add(row, definition, 1);
+                assertThat(events(cache, transaction)).containsExactly(update);
+                assertThat(unsupportedUndoRowsLog.countOccurrences("too many to keep track of")).isEqualTo(1);
+            }
+            else {
+                assertThat(events(cache, transaction)).isEmpty();
+                assertThat(unsupportedUndoRowsLog.countOccurrences("too many to keep track of")).isZero();
+            }
+        }
+    }
+
+    private static final String ROW_1 = "AABVajAAGAAB7IDAAA";
+    private static final String ROW_2 = "AABVajAAGAAB7IDAAB";
+    private static final String ROW_3 = "AABVajAAGAAB7IDAAC";
+
+    private final LogInterceptor unsupportedUndoRowsLog = new LogInterceptor(UnsupportedUndoRows.class);
+
+    private boolean isUnresolvedWarned() {
+        return unsupportedUndoRowsLog.containsWarnMessage("Manual investigation is required");
+    }
+
+    private static boolean isResolvable(String type, int jdbcType, int length, boolean extendedStrings) {
+        return UnsupportedUndoRows.isResolvable(tableWith(type, jdbcType, length), extendedStrings);
+    }
+
+    private static Table tableWith(String type, int jdbcType, int length) {
+        return Table.editor().tableId(TABLE)
+                .addColumn(Column.editor().name("ID").type("NUMBER").jdbcType(OracleTypes.NUMBER).create())
+                .addColumn(Column.editor().name("DATA").type(type).jdbcType(jdbcType).length(length).create())
+                .create();
+    }
+
+    private void assertAllKept(LogMinerEvent... rows) throws InterruptedException {
+        unsupportedUndoRowsLog.clear();
+        assertThat(mined(rows)).containsExactly(Arrays.stream(rows).filter(row -> row.getEventType() != EventType.UNSUPPORTED).toArray(LogMinerEvent[]::new));
+        assertThat(isUnresolvedWarned()).isTrue();
+    }
+
+    private LogMinerEvent[] mined(LogMinerEvent... rows) throws InterruptedException {
+        return mined(cacheProvider.getTransactionCache(), transaction("tx" + transactions++), rows);
+    }
+
+    private int transactions;
+
+    /**
+     * Handles the rows as the streaming source does, which does not store the {@code UNSUPPORTED} ones.
+     */
+    private LogMinerEvent[] mined(LogMinerTransactionCache cache, Transaction transaction, LogMinerEvent... rows) throws InterruptedException {
+        for (LogMinerEvent row : rows) {
+            if (row.getEventType() == EventType.UNSUPPORTED) {
+                note(transaction, row);
+            }
+            else {
+                addEvent(cache, transaction, row);
+            }
+        }
+        return events(cache, transaction);
+    }
+
+    private final UnsupportedUndoRows.Tables tableDefinitions = new UnsupportedUndoRows.Tables(false);
+
+    private void note(Transaction transaction, LogMinerEvent event) {
+        note(transaction, event, tableDefinitions.of(event.getTableId(), tableWith("VARCHAR2", OracleTypes.VARCHAR, 4000)));
+    }
+
+    private static void note(Transaction transaction, LogMinerEvent event, UnsupportedUndoRows.Definition definition) {
+        final LogMinerEventRow row = Mockito.mock(LogMinerEventRow.class, Mockito.withSettings().stubOnly());
+        Mockito.when(row.getRowId()).thenReturn(event.getRowIdAsString());
+        Mockito.when(row.getTableId()).thenReturn(event.getTableId());
+        Mockito.when(row.isRollbackFlag()).thenReturn(event.isRollbackFlag());
+        transaction.getUnsupportedUndoRows().add(row, definition, transaction.getNumberOfEvents());
+    }
+
     private LogMinerEvent event(EventType eventType, int rollback, String rowId, String rsId) {
         return event(eventType, rollback, rowId, rsId, TABLE);
     }
@@ -2486,7 +2793,8 @@ public abstract class AbstractPartialRollbackFilterTest {
 
     private LogMinerEvent[] events(LogMinerTransactionCache cache, Transaction transaction) throws InterruptedException {
         List<LogMinerEvent> result = new ArrayList<>(transaction.getNumberOfEvents());
-        cache.forEachEventFiltered(transaction, PartialRollbackFilter.forTransaction(cache, transaction, isLobMined(cache, transaction)), result::add);
+        cache.forEachEventFiltered(transaction, transaction.getUnsupportedUndoRows().filter(transaction.getTransactionId(), cache.getEventFormat(transaction),
+                PartialRollbackFilter.forTransaction(cache, transaction, isLobMined(cache, transaction))), result::add);
         return result.toArray(new LogMinerEvent[result.size()]);
     }
 

@@ -33,6 +33,7 @@ import io.debezium.config.Configuration;
 import io.debezium.connector.oracle.OracleConnection;
 import io.debezium.connector.oracle.OracleConnectorConfig;
 import io.debezium.connector.oracle.OracleDatabaseSchema;
+import io.debezium.connector.oracle.OracleOffsetContext;
 import io.debezium.connector.oracle.OraclePartition;
 import io.debezium.connector.oracle.Scn;
 import io.debezium.connector.oracle.jdbc.OracleConnectionFactory;
@@ -83,6 +84,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
     private final String queryString;
     private final CacheProvider cacheProvider;
+    private final UnsupportedUndoRows.Tables unsupportedUndoTables;
 
     private Instant lastProcessedScnChangeTime = null;
     private Scn lastProcessedScn = Scn.NULL;
@@ -125,6 +127,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
         this.queryString = new BufferedLogMinerQueryBuilder(connectorConfig).getQuery();
         this.cacheProvider = createCacheProvider(connectorConfig);
+        this.unsupportedUndoTables = new UnsupportedUndoRows.Tables(schema.isExtendedStringsSupported());
     }
 
     @Override
@@ -304,6 +307,10 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             getMetrics().setLastMiningFetchRange(startScn, endScn);
 
             miningPass.begin();
+            // The rows of these transactions before the start SCN are not read by this pass
+            getTransactionCache().transactions(transactions -> transactions
+                    .filter(transaction -> transaction.getStartScn().compareTo(startScn) <= 0)
+                    .forEach(transaction -> transaction.getUnsupportedUndoRows().markIncomplete()));
             executeAndProcessQuery(statement);
             if (miningPass.isDiscarded()) {
                 // Nothing of the pass remains, so the next pass reads the same range again
@@ -414,6 +421,28 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
     }
 
     @Override
+    protected void handleUnsupportedEvent(LogMinerEventRow event) {
+        super.handleUnsupportedEvent(event);
+        noteRowNotStored(event);
+    }
+
+    @Override
+    protected void handleMissingScnEvent(LogMinerEventRow event) {
+        super.handleMissingScnEvent(event);
+        getTransactionCache().transactions(transactions -> transactions
+                .forEach(transaction -> transaction.getUnsupportedUndoRows().markIncomplete()));
+    }
+
+    private void noteRowNotStored(LogMinerEventRow event) {
+        final Transaction transaction = getTransactionCache().getTransaction(event.getTransactionId());
+        if (transaction != null) {
+            final Table table = event.getTableId() == null ? null : getSchema().tableFor(event.getTableId());
+            final UnsupportedUndoRows.Definition definition = table == null ? null : unsupportedUndoTables.of(event.getTableId(), table);
+            transaction.getUnsupportedUndoRows().add(event, definition, transaction.getNumberOfEvents());
+        }
+    }
+
+    @Override
     protected void handleRowEvent(LogMinerEventRow event) throws InterruptedException {
         switch (event.getEventType()) {
             case INSERT, UPDATE, DELETE -> {
@@ -424,6 +453,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                 else if (Strings.isNullOrBlank(event.getRedoSql())) {
                     LOGGER.trace("Data event in transaction {} with SCN {} has empty redo SQL: {}",
                             event.getTransactionId(), event.getScn(), Loggings.maybeRedactSensitiveData(event));
+                    noteRowNotStored(event);
                 }
                 else {
                     storeForCommit(event);
@@ -594,6 +624,11 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             final boolean skipEvents = isTransactionSkippedAtCommit(transaction);
             dispatchTransactionCommittedEvent = !skipEvents;
             final ZoneOffset databaseOffset = getMetrics().getDatabaseOffset();
+            final UnsupportedUndoRows.Filter filter = transaction.getUnsupportedUndoRows().filter(transactionId,
+                    getTransactionCache().getEventFormat(transaction),
+                    PartialRollbackFilter.forTransaction(getTransactionCache(), transaction, getConfig().isLobEnabled()));
+            final Long rolledBackChangesHash = filter.rolledBackChangesHash();
+            restartTransactionIfNumberedDifferently(transactionId, rolledBackChangesHash);
             StatementGroupCommitConsumer.Handler<LogMinerEvent> delegate = (event, eventTrxId, sequence) -> {
                 // Update SCN in offset context only if processed SCN less than SCN of other transactions
                 if (smallestScn.isNull() || commitScn.compareTo(smallestScn) < 0) {
@@ -621,6 +656,7 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
                 getOffsetContext().setEventCommitScn(row.getScn());
                 getOffsetContext().setTransactionId(transactionId);
                 getOffsetContext().setTransactionSequence(sequence);
+                getOffsetContext().setTransactionRolledBackChangesHash(rolledBackChangesHash);
                 getOffsetContext().setUserName(transaction.getUserName());
                 getOffsetContext().setSourceTime(event.getChangeTime().minusSeconds(databaseOffset.getTotalSeconds()));
                 getOffsetContext().setTableId(event.getTableId());
@@ -653,8 +689,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
             try (StatementGroupCommitConsumer commitConsumer = new StatementGroupCommitConsumer(delegate,
                     SequenceSource.DISPATCH_ORDER, getConfig(), getSchema(),
                     (table, column, event) -> reselectLobValue(table, column, event, commitScn))) {
-                getTransactionCache().forEachEventFiltered(transaction,
-                        PartialRollbackFilter.forTransaction(getTransactionCache(), transaction, getConfig().isLobEnabled()), event -> {
+                getTransactionCache().forEachEventFiltered(transaction, filter,
+                        event -> {
                             if (!getContext().isRunning()) {
                                 return false;
                             }
@@ -711,6 +747,20 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
         }
 
         updateCommitMetrics(row, Duration.between(start, Instant.now()), numEvents);
+    }
+
+    /**
+     * The events of a transaction are numbered without the changes that are left out. If the run before a restart left
+     * out other ones, the sequence in the offsets can be the one of an event that was not emitted yet.
+     */
+    private void restartTransactionIfNumberedDifferently(String transactionId, Long rolledBackChangesHash) {
+        final OracleOffsetContext offsets = getOffsetContext();
+        if (Objects.equals(offsets.getTransactionId(), transactionId) && offsets.getTransactionSequence() != null
+                && !Objects.equals(offsets.getTransactionRolledBackChangesHash(), rolledBackChangesHash)) {
+            LOGGER.warn("Transaction {} was emitted up to event {} before the restart, but now other rolled back changes are left out, so its events "
+                    + "are numbered differently. It is emitted from its first event again.", transactionId, offsets.getTransactionSequence());
+            offsets.setTransactionSequence(null);
+        }
     }
 
     @Override
@@ -1297,6 +1347,8 @@ public class BufferedLogMinerStreamingChangeEventSource extends AbstractLogMiner
 
                 getMetrics().setActiveTransactionCount(getTransactionCache().getTransactionCount());
             }
+            // Rows before this one may not have been read
+            transaction.getUnsupportedUndoRows().markIncomplete();
         }
 
         final int eventId = transaction.getNextEventId();
