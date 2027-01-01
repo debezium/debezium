@@ -7,7 +7,6 @@ package io.debezium.connector.oracle.relational;
 
 import io.debezium.relational.Column;
 import io.debezium.relational.ColumnEditorImpl;
-import io.debezium.util.Interner;
 
 /**
  * The {@link OracleColumnEditor} implementation.
@@ -31,6 +30,6 @@ final class OracleColumnEditorImpl extends ColumnEditorImpl implements OracleCol
 
     @Override
     public OracleColumn create() {
-        return Interner.intern(new OracleColumnImpl(this));
+        return internKeepingColumnName(new OracleColumnImpl(this));
     }
 }

@@ -252,7 +252,13 @@ public class ColumnEditorImpl implements ColumnEditor {
 
     @Override
     public Column create() {
-        return Interner.intern(new ColumnImpl(this));
+        return internKeepingColumnName(new ColumnImpl(this));
+    }
+
+    /** Reuses a pooled column only when its spelling also matches. Column equality ignores name case. */
+    protected static <T extends Column> T internKeepingColumnName(T column) {
+        final T pooled = Interner.intern(column);
+        return pooled == column || pooled.name().equals(column.name()) ? pooled : column;
     }
 
     @Override

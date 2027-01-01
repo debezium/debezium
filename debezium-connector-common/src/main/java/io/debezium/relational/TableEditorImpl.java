@@ -337,6 +337,12 @@ public class TableEditorImpl implements TableEditor {
     @Override
     public Table create() {
         checkCreatable();
-        return Interner.intern(new TableImpl(this));
+        return internKeepingColumnNames(new TableImpl(this));
+    }
+
+    /** Reuses a pooled table only when its column names also match exactly. */
+    protected static <T extends Table> T internKeepingColumnNames(T table) {
+        final T pooled = Interner.intern(table);
+        return pooled == table || TableImpl.sameColumnNames(pooled.columns(), table.columns()) ? pooled : table;
     }
 }

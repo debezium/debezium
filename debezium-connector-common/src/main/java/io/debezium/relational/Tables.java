@@ -349,7 +349,7 @@ public final class Tables {
     public Table overwriteTable(Table table) {
         return lock.write(() -> {
             // keep a connector's subclass intact; only copy foreign Table implementations
-            Table updated = Interner.intern(table instanceof TableImpl ? table : new TableImpl(table));
+            Table updated = TableEditorImpl.internKeepingColumnNames(table instanceof TableImpl ? table : new TableImpl(table));
             try {
                 return tablesByTableId.put(updated.id(), updated);
             }
@@ -419,7 +419,7 @@ public final class Tables {
             Table existing = tablesByTableId.get(tableId);
             Table updated = changer.apply(existing);
             if (updated != existing) {
-                tablesByTableId.put(tableId, Interner.intern(updated));
+                tablesByTableId.put(tableId, TableEditorImpl.internKeepingColumnNames(updated));
             }
             changes.add(tableId);
             return existing;
