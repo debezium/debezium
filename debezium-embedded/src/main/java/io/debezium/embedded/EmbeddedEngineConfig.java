@@ -149,7 +149,7 @@ public interface EmbeddedEngineConfig {
             .withImportance(ConfigDef.Importance.LOW)
             .withDefault(false)
             .withDescription("Whether an OpenTelemetry span is created for each execution of a transformation listed in '" + TRANSFORMS.name() + "'. "
-                    + "Spans are only created for records that carry a propagated trace context in their headers, or when a span is active. "
+                    + "Spans are only created for records that carry a valid trace context in their headers. "
                     + "Requires the OpenTelemetry API on the classpath.");
 
     Field TRANSFORMS_TRACING_INCLUDE = Field.create("tracing.transforms.include")

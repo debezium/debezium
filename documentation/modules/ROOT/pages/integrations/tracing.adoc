@@ -211,10 +211,11 @@ For each traced transformation, the engine:
 * records the `debezium.transform.alias`, `debezium.transform.type` and `debezium.transform.outcome` (`passed`, `filtered` or `failed`) attributes
 * sets the span status to error and records the `error.type` attribute when the transformation throws an exception
 
-Spans are created only for records that carry a valid trace context, or when a span is already active, so the engine does not start new traces for untraced records.
+The engine creates a transformation span only if the configured OpenTelemetry propagator extracts a valid trace context from the record headers.
+An active span on the worker thread is not used as a fallback.
 Because the `ActivateTracingSpan` SMT adds the trace context to the record headers, transformations that run before it are not traced unless the records already carry a context.
 Transformations that are skipped by their predicate are not traced.
-The span inherits the sampling decision of the record's trace context.
+Use a parent-based OpenTelemetry sampler to respect the sampling decision in the record's trace context.
 Record keys, values and exception messages are not recorded.
 
 Transformation spans require the OpenTelemetry API on the classpath.

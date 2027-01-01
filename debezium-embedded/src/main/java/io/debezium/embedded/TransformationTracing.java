@@ -68,7 +68,7 @@ final class TransformationTracing {
             public SourceRecord apply(SourceRecord record) {
                 final Context parent = GlobalOpenTelemetry.getPropagators()
                         .getTextMapPropagator()
-                        .extract(Context.current(), record.headers(), HEADERS_GETTER);
+                        .extract(Context.root(), record.headers(), HEADERS_GETTER);
                 if (!Span.fromContext(parent).getSpanContext().isValid()) {
                     return delegate.apply(record);
                 }

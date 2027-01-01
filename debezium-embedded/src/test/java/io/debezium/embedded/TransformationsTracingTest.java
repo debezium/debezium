@@ -8,11 +8,14 @@ package io.debezium.embedded;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.kafka.common.config.ConfigDef;
@@ -35,6 +38,7 @@ import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.propagation.ContextPropagators;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.testing.time.TestClock;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
@@ -51,12 +55,14 @@ public class TransformationsTracingTest {
     private static final long SLOW_MILLIS = 100;
 
     private final InMemorySpanExporter exporter = InMemorySpanExporter.create();
+    private OpenTelemetrySdk sdk;
 
     @BeforeEach
     void installSdk() {
         GlobalOpenTelemetry.resetForTest();
-        OpenTelemetrySdk.builder()
+        sdk = OpenTelemetrySdk.builder()
                 .setTracerProvider(SdkTracerProvider.builder()
+                        .setClock(SlowTransformation.CLOCK)
                         .setSampler(Sampler.parentBased(Sampler.alwaysOn()))
                         .addSpanProcessor(SimpleSpanProcessor.create(exporter))
                         .build())
@@ -68,6 +74,7 @@ public class TransformationsTracingTest {
     @AfterEach
     void resetSdk() {
         GlobalOpenTelemetry.resetForTest();
+        sdk.close();
     }
 
     @Test
@@ -100,8 +107,8 @@ public class TransformationsTracingTest {
     @Test
     void shouldMeasureOnlyTheTransformationExecution() throws Exception {
         final SourceRecord record = record(SAMPLED_TRACE_ID, SAMPLED_SPAN_ID, "01");
-        TimeUnit.MILLISECONDS.sleep(SLOW_MILLIS);
-        final long beforeInvocation = TimeUnit.MILLISECONDS.toNanos(System.currentTimeMillis());
+        SlowTransformation.CLOCK.advance(SLOW_MILLIS, TimeUnit.MILLISECONDS);
+        final long beforeInvocation = SlowTransformation.CLOCK.now();
 
         try (Transformations transformations = new Transformations(config("fast,slow", true, null))) {
             transformations.transform(record);
@@ -109,9 +116,9 @@ public class TransformationsTracingTest {
 
         final SpanData fast = span("debezium-transform fast");
         final SpanData slow = span("debezium-transform slow");
-        assertThat(fast.getStartEpochNanos()).isGreaterThanOrEqualTo(beforeInvocation);
-        assertThat(slow.getEndEpochNanos() - slow.getStartEpochNanos()).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(SLOW_MILLIS));
-        assertThat(fast.getEndEpochNanos() - fast.getStartEpochNanos()).isLessThan(TimeUnit.MILLISECONDS.toNanos(SLOW_MILLIS));
+        assertThat(fast.getStartEpochNanos()).isEqualTo(beforeInvocation);
+        assertThat(fast.getEndEpochNanos()).isEqualTo(beforeInvocation);
+        assertThat(slow.getEndEpochNanos() - slow.getStartEpochNanos()).isEqualTo(TimeUnit.MILLISECONDS.toNanos(SLOW_MILLIS));
     }
 
     @Test
@@ -142,6 +149,60 @@ public class TransformationsTracingTest {
 
         assertThat(exporter.getFinishedSpanItems()).isEmpty();
         assertThat(CapturingTransformation.CAPTURED).hasSize(1);
+    }
+
+    @Test
+    void shouldIsolateRecordContextsOnReusedWorkers() throws Exception {
+        final var workers = Executors.newFixedThreadPool(2);
+        try (Transformations transformations = new Transformations(config("a", true, null))) {
+            final var first = workers.submit(() -> processBatch(transformations, SAMPLED_TRACE_ID, SAMPLED_SPAN_ID));
+            final var second = workers.submit(() -> processBatch(transformations, OTHER_TRACE_ID, OTHER_SPAN_ID));
+            first.get(10, TimeUnit.SECONDS);
+            second.get(10, TimeUnit.SECONDS);
+        }
+        finally {
+            workers.shutdownNow();
+        }
+
+        assertThat(exporter.getFinishedSpanItems()).filteredOn(span -> span.getName().equals("debezium-transform a"))
+                .satisfiesExactlyInAnyOrder(
+                        span -> assertChildOf(span, SAMPLED_TRACE_ID, SAMPLED_SPAN_ID),
+                        span -> assertChildOf(span, OTHER_TRACE_ID, OTHER_SPAN_ID));
+        assertThat(CapturingTransformation.CAPTURED).hasSize(8);
+    }
+
+    private void processBatch(Transformations transformations, String traceId, String spanId) {
+        final Span worker = sdk.getTracer("test").spanBuilder("worker").startSpan();
+        try (var ignored = worker.makeCurrent()) {
+            transformations.transform(record(traceId, spanId, "01"));
+            transformations.transform(record(UNSAMPLED_TRACE_ID, UNSAMPLED_SPAN_ID, "00"));
+            transformations.transform(recordWithHeaders(new ConnectHeaders()));
+            transformations.transform(recordWithHeaders(new ConnectHeaders().addString("traceparent", "invalid")));
+            assertThat(Span.current()).isSameAs(worker);
+        }
+        finally {
+            worker.end();
+        }
+    }
+
+    @Test
+    void shouldRunTransformationsWithoutOpenTelemetryApi() throws Exception {
+        final var parent = new ClassLoader(Transformations.class.getClassLoader()) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.startsWith("io.opentelemetry.") || name.startsWith("io.debezium.embedded.")) {
+                    throw new ClassNotFoundException(name);
+                }
+                return super.loadClass(name, resolve);
+            }
+        };
+        final URL classes = Transformations.class.getProtectionDomain().getCodeSource().getLocation();
+        try (var loader = new URLClassLoader(new URL[]{ classes }, parent)) {
+            final var type = loader.loadClass(Transformations.class.getName());
+            try (var chain = (AutoCloseable) type.getConstructor(Configuration.class).newInstance(config("drop", true, null))) {
+                assertThat(type.getMethod("transform", SourceRecord.class).invoke(chain, record(SAMPLED_TRACE_ID, SAMPLED_SPAN_ID, "01"))).isNull();
+            }
+        }
     }
 
     @Test
@@ -254,14 +315,11 @@ public class TransformationsTracingTest {
     }
 
     public static class SlowTransformation extends TestTransformation {
+        static final TestClock CLOCK = TestClock.create();
+
         @Override
         public SourceRecord apply(SourceRecord record) {
-            try {
-                TimeUnit.MILLISECONDS.sleep(SLOW_MILLIS);
-            }
-            catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            CLOCK.advance(SLOW_MILLIS, TimeUnit.MILLISECONDS);
             return record;
         }
     }
