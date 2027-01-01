@@ -1391,7 +1391,7 @@ public abstract class AbstractJdbcSinkPipelineIT extends AbstractJdbcSinkIT {
                 "nclob",
                 List.of("'hello world'"),
                 List.of("hello world"),
-                (record) -> assertColumn(sink, record, "data", getTextType()),
+                (record) -> assertColumn(sink, record, "data", getNClobType(source)),
                 ResultSet::getString);
     }
 
@@ -3396,6 +3396,10 @@ public abstract class AbstractJdbcSinkPipelineIT extends AbstractJdbcSinkIT {
 
     protected String getTextType() {
         return getTextType(false);
+    }
+
+    protected String getNClobType(Source source) {
+        return getTextType();
     }
 
     protected abstract String getBinaryType(Source source, String sourceDataType);

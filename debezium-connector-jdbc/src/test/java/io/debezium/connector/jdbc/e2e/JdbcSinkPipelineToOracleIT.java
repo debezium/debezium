@@ -155,6 +155,13 @@ public class JdbcSinkPipelineToOracleIT extends AbstractJdbcSinkPipelineIT {
     }
 
     @Override
+    protected String getNClobType(Source source) {
+        // with the source column type propagated, an Oracle NCLOB column is created as NCLOB
+        final boolean nationalized = source.getType().is(SourceType.ORACLE) && source.getOptions().isColumnTypePropagated();
+        return getTextType(nationalized);
+    }
+
+    @Override
     protected String getBinaryType(Source source, String sourceDataType) {
         return "BLOB";
     }
