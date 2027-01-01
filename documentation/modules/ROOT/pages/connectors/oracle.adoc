@@ -35,6 +35,7 @@ You can configure the connector to emit change events for specific subsets of sc
 
 ifdef::community[]
 For information about the Oracle Database versions that are compatible with this connector, see the link:https://debezium.io/releases/[{prodname} release overview].
+For teams migrating off Oracle 19c to PostgreSQL 18, see the link:https://quorumproof.com/blog/oracle-19c-to-postgresql-migration-checklist/[Oracle 19c to PostgreSQL 18 Migration Checklist] covering `NUMBER` to `numeric` mapping, empty-string vs `NULL` behavior, and row-hash verification.
 endif::community[]
 ifdef::product[]
 For information about the Oracle Database versions that are compatible with this connector, see the link:{LinkDebeziumSupportedConfigurations}[{NameDebeziumSupportedConfigurations}].
