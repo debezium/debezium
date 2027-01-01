@@ -7165,7 +7165,7 @@ Because {prodname} does not have direct file system access, the log must be regi
 In some instances, redo thread inconsistency results in an error that reports the SCN is not available.
 If this exception occurs, check the log entries that precede the error for indications that connector exceeded the maximum number of retries.
 +
-When the Oracle ARC process takes more time to complete the archival than the {prodname} Oracle connector allows, you can adjust the internal connector configuration property `internal.log.mining.query.max.retries` to increase the number of retry attempts.
+When the Oracle ARC process takes more time to complete the archival than the {prodname} Oracle connector allows, you can adjust the internal connector configuration property `internal.log.mining.log.query.max.retries` to increase the number of retry attempts.
 By default, the connector retries up to `5` attempts before it throws an exception.
 
 [id="what-causes-ora-01555-and-how-to-handle-it"]
