@@ -50,9 +50,12 @@ import io.debezium.util.Loggings;
  * A {@code DBMS_LOB} procedure is stored as a {@code SELECT_LOB_LOCATOR} with the real row id, then one or more
  * {@code LOB_WRITE} or {@code LOB_ERASE} with the real or an empty row id ({@code LOB_TRIM} is not stored), then an
  * {@code INTERNAL} marker row with the real row id and the table, followed by the {@code INTERNAL} row-piece update
- * with the real row id and no table. With {@code lob.enabled=false} an undo reads both {@code INTERNAL} rows, which
- * are the only trace of the procedure; otherwise it reads only the marker row. The mined {@code INTERNAL} rows are all
- * stored, and the ones an undo does not read are left out before the walks.
+ * with the real row id and no table. An undo reads both {@code INTERNAL} rows, which have a sequence above two; with
+ * {@code lob.enabled=false} they are the only trace of the procedure. The mined {@code INTERNAL} rows are all stored,
+ * and the ones an undo does not read are left out before the walks.
+ * <p>
+ * An {@code INTERNAL} row carries no table, so the final row of a LOB statement on a table that is not captured is
+ * stored as well, while the undo row of that statement is not. A walk steps over such a row.
  *
  * @author Chris Cranford
  */
@@ -63,6 +66,7 @@ public final class PartialRollbackFilter implements IntPredicate {
     private static final Logger RECORD_LOGGER = LoggerFactory.getLogger(Loggings.class);
 
     private static final int NONE = -1;
+    private static final int LOB_STATEMENT_END_SEQUENCE = 3;
     private static final IntPredicate ACCEPT_ALL = position -> true;
 
     private final String transactionId;
@@ -162,11 +166,13 @@ public final class PartialRollbackFilter implements IntPredicate {
      * returns are all stored with their transaction.
      * <p>
      * A bookkeeping row is never read, and is passed over as if it were not stored: an {@code INTERNAL} row with the
-     * undo flag, without a row location or with a sequence of one, and an unnamed operation 118. Any other {@code INTERNAL}
-     * row is read only when it completes the event before it: an event without a row id, or an event of the same row
-     * that a LOB statement ends in, which is a {@code SELECT_LOB_LOCATOR} or {@code LOB_*} row when LOB columns are
-     * mined, and an {@code UPDATE} or another read {@code INTERNAL} row when they are not. An {@code INTERNAL} row that
-     * is left out completes nothing, so neither does the one after it.
+     * undo flag, without a row location or with a sequence of one, and an unnamed operation 118. An {@code INTERNAL} row
+     * with a sequence above two ends a LOB statement and is always read: the row before it can belong to another row or
+     * be an undo row, as with {@code lob.enabled=false}, where the statement leaves no other event. Any other
+     * {@code INTERNAL} row is read only when it completes the event before it: an event without a row id, or an event of
+     * the same row that a LOB statement ends in, which is a {@code SELECT_LOB_LOCATOR} or {@code LOB_*} row when LOB
+     * columns are mined, and an {@code UPDATE} or another read {@code INTERNAL} row when they are not. An
+     * {@code INTERNAL} row that is left out completes nothing.
      *
      * @param lobEnabled whether LOB columns are mined
      */
@@ -183,7 +189,7 @@ public final class PartialRollbackFilter implements IntPredicate {
             else if (tx.eventType(id) != EventType.INTERNAL) {
                 previous = id;
             }
-            else if (previous != NONE && completes(id, previous, lobEnabled)) {
+            else if (endsLobStatement(id) || (previous != NONE && completes(id, previous, lobEnabled))) {
                 previous = id;
             }
             else {
@@ -200,6 +206,15 @@ public final class PartialRollbackFilter implements IntPredicate {
         }
         // The rows the query left out before every INTERNAL row was mined
         return eventType == EventType.INTERNAL && (tx.isRollback(id) || tx.hasEmptyRowLocation(id) || tx.sequence(id) == 1);
+    }
+
+    /**
+     * @return whether the {@code INTERNAL} row is the final row of a LOB statement, whatever the row before it. This is
+     *         not documented by Oracle: in the LogMiner output of 19.3 and 23.26 the final row of a LOB statement has a
+     *         {@code SEQUENCE#} of {@value #LOB_STATEMENT_END_SEQUENCE} or more, and a row lock has one or two
+     */
+    private boolean endsLobStatement(int id) {
+        return tx.sequence(id) >= LOB_STATEMENT_END_SEQUENCE;
     }
 
     /**
@@ -416,6 +431,7 @@ public final class PartialRollbackFilter implements IntPredicate {
      * @return {@code true} if the walk goes on over the rest of the statement, {@code false} if it is resolved
      */
     private boolean findChangeOfRow() {
+        boolean steppedOverOtherRow = false;
         while (cursor >= 0) {
             final int entry = cursor;
             cursor = previousLive(cursor);
@@ -448,6 +464,19 @@ public final class PartialRollbackFilter implements IntPredicate {
             }
             else if (isOtherTable(entry)) {
                 logCannotApplyRollbackToSavepointWarning("TABLE_NAME", tx.tableId(entry));
+                return false;
+            }
+            else if (eventType == EventType.INTERNAL && !tx.hasEmptyRowId(entry) && !tx.sameRowId(entry, rollbackEvent)) {
+                // The end of a LOB statement on another row whose undo row is not stored, as with a table that is not
+                // captured. Never the change the rollback row reverts; it is usually after the savepoint, so it is
+                // undone with the change the walk finds
+                steppedOverOtherRow = true;
+                continue;
+            }
+            else if (steppedOverOtherRow && tx.hasEmptyRowId(entry)) {
+                // A LOB statement that sets a column to itself leaves no change to find, so the row stepped over may
+                // be before the savepoint, and this event part of a statement that must be kept
+                logCannotApplyRollbackToSavepointWarning("ROW_ID", tx.rowIdAsString(entry));
                 return false;
             }
             else if (tx.sameRowId(entry, rollbackEvent)) {
