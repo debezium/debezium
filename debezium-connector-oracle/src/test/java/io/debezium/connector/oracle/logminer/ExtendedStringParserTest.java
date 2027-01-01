@@ -108,4 +108,40 @@ public class ExtendedStringParserTest {
         assertThat(entry.getOldValues()[1]).isEqualTo("a''b");
         assertThat(entry.getNewValues()[1]).isEqualTo("a''b");
     }
+
+    @Test
+    @FixFor("debezium/dbz#3348")
+    public void shouldKeepQuotedNullTextAndParseTrailingIsNullInWhereClause() {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("EXTTEST.EXT_NULL_TEXT"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("V").create())
+                .addColumn(Column.editor().name("N").create())
+                .addColumn(Column.editor().name("BIG").create())
+                .addColumn(Column.editor().name("O").create())
+                .addColumn(Column.editor().name("Z").create())
+                .create();
+
+        // SQL_REDO captured from an Oracle 19c LogMiner session with max_string_size set to EXTENDED.
+        // V and O hold the texts NULL and null, N and Z are SQL nulls, and Z is the last predicate.
+        final String redoSql = "DECLARE\n" +
+                " TempLob CLOB;\n" +
+                " buf_c\t VARCHAR2(32767);\n" +
+                " Stmt\t CLOB;\n" +
+                "BEGIN\n" +
+                " DBMS_LOB.CreateTemporary(TempLob, FALSE);\n" +
+                " Stmt := 'update \"EXTTEST\".\"EXT_NULL_TEXT\" set \"BIG\" = :BIG where \"ID\" = ''1'' and \"V\" = ''NULL''" +
+                " and \"N\" IS NULL and \"O\" = ''null'' and \"Z\" IS NULL;';";
+
+        final LogMinerDmlEntry entry = parser.parse(redoSql, table);
+
+        assertThat(parser.getColumnName()).isEqualTo("BIG");
+        for (Object[] values : new Object[][]{ entry.getOldValues(), entry.getNewValues() }) {
+            assertThat(values[0]).isEqualTo("1");
+            assertThat(values[1]).isEqualTo("NULL");
+            assertThat(values[2]).isNull();
+            assertThat(values[4]).isEqualTo("null");
+            assertThat(values[5]).isNull();
+        }
+    }
 }

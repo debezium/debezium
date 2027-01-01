@@ -212,7 +212,8 @@ public abstract class AbstractSingleColumnSqlRedoPreambleParser implements Singl
                     quotedValue = true;
                 }
             }
-            else if (c == ' ' && !inSingleQuotes && nested == 0) {
+            else if ((c == ' ' || c == ';') && !inSingleQuotes && nested == 0) {
+                // A semicolon outside of quotes and parentheses ends the statement, so it ends the value
                 last = i;
                 index = i;
                 break;
@@ -230,7 +231,8 @@ public abstract class AbstractSingleColumnSqlRedoPreambleParser implements Singl
                 value = unescape(sql.substring(start), quotedValue);
                 index = sql.length();
             }
-            if (!value.equalsIgnoreCase("null")) {
+            // Only the unquoted token null is a SQL null; a quoted literal with the text NULL is a value
+            if (quotedValue || !value.equalsIgnoreCase("null")) {
                 columnValues[columnIndex] = value;
             }
         }

@@ -145,7 +145,7 @@ public class XmlBeginParserTest {
     }
 
     @Test
-    @FixFor("DBZ-7489")
+    @FixFor({ "DBZ-7489", "debezium/dbz#3348" })
     public void shouldParseTextXmlDocBeginThatEndsWithIsNull() {
         final Table table = Table.editor()
                 .tableId(TableId.parse("SCHEMA.TABLE"))
@@ -160,7 +160,10 @@ public class XmlBeginParserTest {
 
         LogMinerEventRow event = textSqlEvent(
                 "update \"SCHEMA\".\"TABLE\" a set a.\"PROPERTIES\" = XMLType(:1)  where a.\"COLUMN_A\" = '314107' and a.\"COLUMN_B\" = '69265' and a.\"COLUMN_D\" = '74' and a.\"TIME_A\" = TO_TIMESTAMP_TZ('2024-02-14 10:58:02.202590 +01:00') and a.\"TIME_B\" = TO_TIMESTAMP_TZ('3000-01-01 00:00:00.000000 +00:00') and a.\"MODIFICATIONTIME\" IS NULL;");
-        parser.parse(event, table);
+        final XmlBeginParser.XmlBegin result = parser.parse(event, table);
+        assertThat(result.parsedEvent().getOldValues()[4]).isEqualTo("TO_TIMESTAMP_TZ('3000-01-01 00:00:00.000000 +00:00')");
+        assertThat(result.parsedEvent().getOldValues()[5]).isNull();
+        assertThat(result.parsedEvent().getNewValues()[5]).isNull();
     }
 
     // ---- quote layers ----
@@ -199,6 +202,24 @@ public class XmlBeginParserTest {
     @FixFor({ "debezium/dbz#3347", "DBZ-4994" })
     public void shouldUnescapeComplexValueInXmlTextWhereValue() {
         assertXmlTextValue("2\"'\" sd f\"\"\" '''' ''", "2\"''\" sd f\"\"\" '''''''' ''''");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3348")
+    public void shouldKeepQuotedNullTextInXmlTextWhereValue() {
+        final Table table = Table.editor()
+                .tableId(TableId.parse("DEBEZIUM.XML_TEST"))
+                .addColumn(Column.editor().name("ID").create())
+                .addColumn(Column.editor().name("VAL").create())
+                .addColumn(Column.editor().name("VAL2").create())
+                .addColumn(Column.editor().name("DATA").create())
+                .create();
+        final LogMinerEventRow event = textSqlEvent("update \"DEBEZIUM\".\"XML_TEST\" a set a.\"DATA\" = XMLType(:1)  where a.\"ID\" = '1' and a.\"VAL2\" IS NULL"
+                + " and a.\"VAL\" = 'NULL';");
+        final XmlBeginParser.XmlBegin result = parser.parse(event, table);
+        assertThat(result.parsedEvent().getOldValues()[1]).isEqualTo("NULL");
+        assertThat(result.parsedEvent().getOldValues()[2]).isNull();
+        assertThat(result.parsedEvent().getNewValues()[1]).isEqualTo("NULL");
     }
 
     private LogMinerEventRow binarySqlEvent(String sql) {
