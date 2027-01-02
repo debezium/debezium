@@ -350,23 +350,118 @@ public class JdbcSinkConnectorConfigTest extends AbstractBaseJdbcSinkTest {
         assertThat(Duration.parse(timeout)).isEqualTo(Duration.ofSeconds(60));
     }
 
-    // @Test
-    // public void testNonDefaultSchemaEvolutionProperty() {
-    // final Map<String, String> properties = new HashMap<>();
-    // properties.put(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION, "advanced");
-    //
-    // final JdbcSinkConnectorConfig config = getConfig(properties);
-    // assertThat(config.validateAndRecord(List.of(JdbcSinkConnectorConfig.SCHEMA_EVOLUTION_FIELD), LOGGER::error)).isTrue();
-    // assertThat(config.getSchemaEvolutionMode()).isEqualTo(SchemaEvolutionMode.ADVANCED);
-    // }
+    @Test
+    @FixFor("debezium/dbz#3047")
+    public void testBatchOptimizationEnabledByDefault() {
+        final JdbcSinkConnectorConfig config = getConfig(connectionProperties());
+        assertThat(config.isBatchOptimization()).isTrue();
+    }
 
-    // @Test
-    // public void testDataTypeMappingProperty() {
-    // final Map<String, String> properties = new HashMap<>();
-    // properties.put(JdbcSinkConnectorConfig.DATA_TYPE_MAPPING, "table.column:GEOMETRY,table.column2:INT");
-    //
-    // final JdbcSinkConnectorConfig config = getConfig(properties);
-    // assertThat(config.validateAndRecord(List.of(JdbcSinkConnectorConfig.DATA_TYPE_MAPPING_FIELD), LOGGER::error)).isTrue();
-    // assertThat(config.getDataTypeMapping()).contains("table.column:GEOMETRY", "table.column2:INT");
-    // }
+    @Test
+    @FixFor("debezium/dbz#3047")
+    public void testBatchOptimizationCanBeDisabled() {
+        final Map<String, String> properties = connectionProperties();
+        properties.put(JdbcSinkConnectorConfig.BATCH_OPTIMIZATION, "false");
+        final JdbcSinkConnectorConfig config = getConfig(properties);
+        assertThat(config.isBatchOptimization()).isFalse();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3047")
+    public void testBatchOptimizationAppendsMySqlParameter() {
+        final Map<String, String> properties = new HashMap<>();
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_URL, "jdbc:mysql://localhost:3306/testdb");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_USER, "user");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_PASSWORD, "pass");
+
+        final Properties ormProperties = new JdbcSinkConnectorConfig(properties).getHibernateConfiguration().getProperties();
+        assertThat(ormProperties.get(AvailableSettings.JAKARTA_JDBC_URL).toString())
+                .isEqualTo("jdbc:mysql://localhost:3306/testdb?rewriteBatchedStatements=true");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3047")
+    public void testBatchOptimizationAppendsPostgresParameter() {
+        final Map<String, String> properties = new HashMap<>();
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_URL, "jdbc:postgresql://localhost:5432/testdb");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_USER, "user");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_PASSWORD, "pass");
+
+        final Properties ormProperties = new JdbcSinkConnectorConfig(properties).getHibernateConfiguration().getProperties();
+        assertThat(ormProperties.get(AvailableSettings.JAKARTA_JDBC_URL).toString())
+                .isEqualTo("jdbc:postgresql://localhost:5432/testdb?reWriteBatchedInserts=true");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3047")
+    public void testBatchOptimizationAppendsSqlServerParameter() {
+        final Map<String, String> properties = new HashMap<>();
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_URL, "jdbc:sqlserver://localhost:1433;databaseName=testdb");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_USER, "user");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_PASSWORD, "pass");
+
+        final Properties ormProperties = new JdbcSinkConnectorConfig(properties).getHibernateConfiguration().getProperties();
+        assertThat(ormProperties.get(AvailableSettings.JAKARTA_JDBC_URL).toString())
+                .isEqualTo("jdbc:sqlserver://localhost:1433;databaseName=testdb;useBulkCopyForBatchInsert=true");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3047")
+    public void testBatchOptimizationAppendsToMySqlUrlWithExistingParams() {
+        final Map<String, String> properties = new HashMap<>();
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_URL, "jdbc:mysql://localhost:3306/testdb?useSSL=false");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_USER, "user");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_PASSWORD, "pass");
+
+        final Properties ormProperties = new JdbcSinkConnectorConfig(properties).getHibernateConfiguration().getProperties();
+        assertThat(ormProperties.get(AvailableSettings.JAKARTA_JDBC_URL).toString())
+                .isEqualTo("jdbc:mysql://localhost:3306/testdb?useSSL=false&rewriteBatchedStatements=true");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3047")
+    public void testBatchOptimizationSkipsWhenParameterAlreadyPresent() {
+        final Map<String, String> properties = new HashMap<>();
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_URL, "jdbc:mysql://localhost:3306/testdb?rewriteBatchedStatements=false");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_USER, "user");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_PASSWORD, "pass");
+
+        final Properties ormProperties = new JdbcSinkConnectorConfig(properties).getHibernateConfiguration().getProperties();
+        assertThat(ormProperties.get(AvailableSettings.JAKARTA_JDBC_URL).toString())
+                .isEqualTo("jdbc:mysql://localhost:3306/testdb?rewriteBatchedStatements=false");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3047")
+    public void testBatchOptimizationDisabledDoesNotModifyUrl() {
+        final Map<String, String> properties = new HashMap<>();
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_URL, "jdbc:mysql://localhost:3306/testdb");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_USER, "user");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_PASSWORD, "pass");
+        properties.put(JdbcSinkConnectorConfig.BATCH_OPTIMIZATION, "false");
+
+        final Properties ormProperties = new JdbcSinkConnectorConfig(properties).getHibernateConfiguration().getProperties();
+        assertThat(ormProperties.get(AvailableSettings.JAKARTA_JDBC_URL).toString())
+                .isEqualTo("jdbc:mysql://localhost:3306/testdb");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3047")
+    public void testBatchOptimizationAppendsMariaDbParameter() {
+        final Map<String, String> properties = new HashMap<>();
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_URL, "jdbc:mariadb://localhost:3306/testdb");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_USER, "user");
+        properties.put(JdbcSinkConnectorConfig.CONNECTION_PASSWORD, "pass");
+
+        final Properties ormProperties = new JdbcSinkConnectorConfig(properties).getHibernateConfiguration().getProperties();
+        assertThat(ormProperties.get(AvailableSettings.JAKARTA_JDBC_URL).toString())
+                .isEqualTo("jdbc:mariadb://localhost:3306/testdb?rewriteBatchedStatements=true");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3047")
+    public void testBatchOptimizationIgnoresUnknownDriver() {
+        final Properties ormProperties = new JdbcSinkConnectorConfig(connectionProperties()).getHibernateConfiguration().getProperties();
+        assertThat(ormProperties.get(AvailableSettings.JAKARTA_JDBC_URL).toString()).isEqualTo("jdbc://url");
+    }
 }
