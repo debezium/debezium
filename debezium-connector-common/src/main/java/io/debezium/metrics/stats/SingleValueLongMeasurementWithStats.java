@@ -18,25 +18,36 @@ public abstract class SingleValueLongMeasurementWithStats<T extends SingleValueE
         implements MeasurementStatistics<T, Long> {
 
     private final MeasurementStatistics<T, Long> statistics;
+    private final boolean statisticsEnabled;
 
     public SingleValueLongMeasurementWithStats(MeasurementStatistics<T, Long> statistics) {
         this.statistics = statistics;
+        this.statisticsEnabled = statistics.isEnabled();
+    }
+
+    @Override
+    public boolean isEnabled() {
+        return statisticsEnabled;
     }
 
     @Override
     public synchronized Double getValueAtQuantile(double quantile) {
-        return statistics.getValueAtQuantile(quantile);
+        return statisticsEnabled ? statistics.getValueAtQuantile(quantile) : null;
     }
 
     @Override
     public synchronized void accept(T event) {
         super.accept(event);
-        statistics.accept(event);
+        if (statisticsEnabled) {
+            statistics.accept(event);
+        }
     }
 
     @Override
     public synchronized void reset() {
         super.reset();
-        statistics.reset();
+        if (statisticsEnabled) {
+            statistics.reset();
+        }
     }
 }
