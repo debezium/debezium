@@ -811,6 +811,48 @@ public class TimezoneConverterTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3420")
+    public void testZonedTimestampNearDayLightSavingsChange() {
+        assertZonedTimestampConversion("Europe/Berlin", "2026-03-29T01:30:00Z", "2026-03-29T03:30:00+02:00");
+        assertZonedTimestampConversion("Europe/Berlin", "2026-10-25T01:30:00Z", "2026-10-25T02:30:00+01:00");
+        assertZonedTimestampConversion("America/New_York", "2026-03-08T05:00:00Z", "2026-03-08T00:00:00-05:00");
+        assertZonedTimestampConversion("America/New_York", "2026-11-01T03:00:00Z", "2026-10-31T23:00:00-04:00");
+    }
+
+    private void assertZonedTimestampConversion(String timezone, String value, String expected) {
+        final TimezoneConverter<SourceRecord> converter = new TimezoneConverter<>();
+        Map<String, String> props = new HashMap<>();
+        props.put("converted.timezone", timezone);
+        converter.configure(props);
+
+        final Struct before = new Struct(recordSchema);
+        final Struct source = new Struct(sourceSchema);
+
+        before.put("id", (byte) 1);
+        before.put("name", "Amy Rose");
+        before.put("order_date_zoned_timestamp", value);
+
+        source.put("table", "customers");
+        source.put("lsn", 1);
+
+        final Envelope envelope = Envelope.defineSchema()
+                .withName("dummy.Envelope")
+                .withRecord(recordSchema)
+                .withSource(sourceSchema)
+                .build();
+
+        SourceRecord record = new SourceRecord(
+                new HashMap<>(),
+                new HashMap<>(),
+                "db.server1.table1",
+                envelope.schema(),
+                envelope.create(before, source, Instant.now()));
+
+        final Struct transformedAfter = ((Struct) converter.apply(record).value()).getStruct(Envelope.FieldName.AFTER);
+        assertThat(transformedAfter.get("order_date_zoned_timestamp")).isEqualTo(expected);
+    }
+
+    @Test
     public void testUnsupportedLogicalTypes() {
         final LogInterceptor logInterceptor = new LogInterceptor(TimezoneConverter.class);
 

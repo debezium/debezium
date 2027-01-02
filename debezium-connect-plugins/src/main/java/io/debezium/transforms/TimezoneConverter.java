@@ -277,7 +277,7 @@ public class TimezoneConverter<R extends ConnectRecord<R>> implements Transforma
         switch (schemaName) {
             case ZonedTimestamp.SCHEMA_NAME:
                 OffsetDateTime offsetDateTime = OffsetDateTime.parse((String) fieldValue, DateTimeFormatter.ISO_OFFSET_DATE_TIME);
-                zoneOffset = zoneId.getRules().getOffset(offsetDateTime.toLocalDateTime());
+                zoneOffset = zoneId.getRules().getOffset(offsetDateTime.toInstant());
                 OffsetDateTime offsetDateTimeWithZone = offsetDateTime.withOffsetSameInstant(zoneOffset);
                 updatedFieldValue = ZonedTimestamp.toIsoString(offsetDateTimeWithZone, null);
                 break;
