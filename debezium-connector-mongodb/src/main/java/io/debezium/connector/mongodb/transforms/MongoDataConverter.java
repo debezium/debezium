@@ -172,28 +172,38 @@ public class MongoDataConverter {
                 ? new ArrayEncodingArrayStrategy()
                 : new ArrayEncodingDocumentStrategy();
 
-        int documentIndex = 0;
-        for (BsonValue value : array) {
+        final boolean documentEncoding = arrayEncoding == ArrayEncoding.DOCUMENT;
+        boolean hasPlainValues = false;
+        int position = 0;
 
+        for (BsonValue value : array) {
             switch (value.getBsonType()) {
                 case ARRAY:
                     unifiedSchema.put(traverseArray(value.asArray()), BsonType.ARRAY);
+                    if (documentEncoding) {
+                        arrayElementList.add(null);
+                    }
                     break;
                 case DOCUMENT:
                     final Map<String, Map<Object, BsonType>> documentSchema = parseBsonDocument(value.asDocument());
-                    strategy.processDocument(documentSchema, unifiedSchema, documentIndex++);
+                    strategy.processDocument(documentSchema, unifiedSchema, position);
+                    if (documentEncoding) {
+                        arrayElementList.add(null);
+                    }
                     break;
                 default:
                     arrayElementList.add(value);
+                    hasPlainValues = true;
                     break;
             }
+            position++;
         }
 
         // Finalize schema based on strategy
         strategy.finalizeSchema(unifiedSchema);
 
         // Handle primitive array elements
-        if (!arrayElementList.isEmpty()) {
+        if (hasPlainValues) {
             final Set<BsonType> types = new LinkedHashSet<>();
             for (Object element : arrayElementList) {
                 if (element instanceof BsonValue) {
