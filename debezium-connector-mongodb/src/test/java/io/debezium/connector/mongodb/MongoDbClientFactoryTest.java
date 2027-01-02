@@ -7,18 +7,26 @@ package io.debezium.connector.mongodb;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.bson.UuidRepresentation;
 import org.junit.jupiter.api.Test;
 
+import com.mongodb.MongoInterruptedException;
 import com.mongodb.ReadPreference;
+import com.mongodb.client.MongoClient;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.mongodb.connection.DefaultMongoDbAuthProvider;
 import io.debezium.connector.mongodb.connection.client.DefaultMongoDbClientFactory;
+import io.debezium.connector.mongodb.connection.client.MongoDbClient;
 
 public class MongoDbClientFactoryTest {
     private Configuration config(ConnectionResourceTracker tracker) {
@@ -150,6 +158,46 @@ public class MongoDbClientFactoryTest {
             tracker.assertClientsCreated();
             tracker.assertReleased();
         }
+    }
+
+    @Test
+    void shouldCloseDriverWhenInterruptedWhileTheClientCloses() throws Exception {
+        final CountDownLatch closeStarted = new CountDownLatch(1);
+        final AtomicBoolean driverClosed = new AtomicBoolean();
+        final MongoClient driver = mock(MongoClient.class);
+        doAnswer(invocation -> {
+            closeStarted.countDown();
+            try {
+                // the driver takes its cluster lock interruptibly, so an interrupt aborts the close
+                Thread.sleep(500);
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new MongoInterruptedException("Interrupted waiting for lock", e);
+            }
+            driverClosed.set(true);
+            return null;
+        }).when(driver).close();
+
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final Thread caller = new Thread(() -> {
+            try {
+                new MongoDbClient(driver).close();
+            }
+            catch (Throwable t) {
+                failure.set(t);
+            }
+        }, "client-closer");
+        caller.start();
+
+        assertThat(closeStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        caller.interrupt();
+        caller.join(TimeUnit.SECONDS.toMillis(5));
+
+        assertThat(caller.isAlive()).isFalse();
+        assertThat(failure.get()).isNull();
+        assertThat(driverClosed).isTrue();
+        assertThat(caller.isInterrupted()).isTrue();
     }
 
     public static class CountingAuthProvider extends DefaultMongoDbAuthProvider {
