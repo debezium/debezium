@@ -103,6 +103,19 @@ public class PostgresMetricsIT extends AbstractMetricsTest<PostgresConnector> {
     }
 
     @Test
+    @FixFor("debezium/dbz#3417")
+    public void shouldReportNoRemainingTablesWhenSignalDataCollectionIsConfigured() throws Exception {
+        TestHelper.execute("CREATE TABLE debezium_signal (id varchar(42) PRIMARY KEY, type varchar(32), data varchar(2048));");
+
+        start(config -> config.with(PostgresConnectorConfig.SIGNAL_DATA_COLLECTION, "public.debezium_signal"));
+        waitForStreamingRunning(connector(), server());
+
+        final MBeanServer mBeanServer = ManagementFactory.getPlatformMBeanServer();
+        assertThat(mBeanServer.getAttribute(getSnapshotMetricsObjectName(), "TotalTableCount")).isEqualTo(2);
+        assertThat(mBeanServer.getAttribute(getSnapshotMetricsObjectName(), "RemainingTableCount")).isEqualTo(0);
+    }
+
+    @Test
     @FixFor("debezium/dbz#2624")
     @SkipWhenDecoderPluginNameIsNot(value = SkipWhenDecoderPluginNameIsNot.DecoderPluginName.PGOUTPUT, reason = "Only supported on PgOutput")
     @SkipWhenDatabaseVersion(check = LESS_THAN, major = 14, minor = 0, reason = "Message not supported for PG version < 14")
