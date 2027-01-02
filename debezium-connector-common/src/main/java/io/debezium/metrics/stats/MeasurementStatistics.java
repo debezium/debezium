@@ -21,6 +21,14 @@ public interface MeasurementStatistics<T extends SingleValueEvent<V>, V> extends
 
     Double getValueAtQuantile(double quantile);
 
+    /**
+     * Whether these statistics collect anything. The value must not change during the lifetime of the instance.
+     * When it is {@code false}, callers may skip {@code accept()}, {@code reset()} and the quantile queries.
+     */
+    default boolean isEnabled() {
+        return true;
+    }
+
     default Double getValueAtP50() {
         return getValueAtQuantile(0.50);
     }

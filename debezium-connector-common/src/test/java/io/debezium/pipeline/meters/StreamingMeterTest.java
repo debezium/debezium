@@ -77,6 +77,22 @@ public class StreamingMeterTest {
         assertThat(meter.getMilliSecondsBehindSourceP50()).isNull();
     }
 
+    @Test
+    @FixFor("debezium/dbz#3298")
+    public void shouldReturnNullQuantilesWhenStatisticsDisabled() {
+        final var meter = meter(Configuration.create().with(CommonConnectorConfig.STATISTICS_METRICS_ENABLED, false).build());
+
+        meter.onEvent(TABLE_ID, null, null, null);
+
+        assertThat(meter.getMilliSecondsBehindSource()).isGreaterThanOrEqualTo(LAG_MS);
+        assertThat(meter.getMilliSecondsBehindSourceMinValue()).isNotNull();
+        assertThat(meter.getMilliSecondsBehindSourceMaxValue()).isNotNull();
+        assertThat(meter.getMilliSecondsBehindSourceAverageValue()).isNotNull();
+        assertThat(meter.getMilliSecondsBehindSourceP50()).isNull();
+        assertThat(meter.getMilliSecondsBehindSourceP95()).isNull();
+        assertThat(meter.getMilliSecondsBehindSourceP99()).isNull();
+    }
+
     private StreamingMeter meter(Configuration config) {
         return new StreamingMeter(new TestConnectorConfig(config), Collections::emptyList, metadataProvider);
     }

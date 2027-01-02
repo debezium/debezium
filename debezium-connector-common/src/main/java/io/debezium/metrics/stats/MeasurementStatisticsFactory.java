@@ -26,6 +26,11 @@ public class MeasurementStatisticsFactory {
 
     private static class NoopStatistics<T extends SingleValueEvent<V>, V> implements MeasurementStatistics<T, V> {
         @Override
+        public boolean isEnabled() {
+            return false;
+        }
+
+        @Override
         public Double getValueAtP99() {
             return null;
         }
