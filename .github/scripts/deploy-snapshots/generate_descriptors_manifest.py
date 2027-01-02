@@ -22,8 +22,12 @@ def build_components(output_dir: Path) -> dict:
             except (ValueError, OSError) as e:
                 print(f"  - WARNING: failed to parse {descriptor.name}: {e}")
                 continue
+            real_class_name = data.get("className")
+            manifest_class_name = (real_class_name.strip()
+                                   if isinstance(real_class_name, str) and real_class_name.strip()
+                                   else descriptor.stem)
             entries.append({
-                "class": descriptor.stem,
+                "class": manifest_class_name,
                 "name": data.get("name") or "",
                 "description": (data.get("metadata") or {}).get("description") or "",
                 "descriptor": f"{component_type}/{descriptor.name}",

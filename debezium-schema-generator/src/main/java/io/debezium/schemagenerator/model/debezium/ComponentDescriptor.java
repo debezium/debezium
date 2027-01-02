@@ -15,9 +15,10 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
  * Root model for Debezium Descriptor format (DDD-13).
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-@JsonPropertyOrder({ "name", "type", "version", "metadata", "properties", "groups" })
+@JsonPropertyOrder({ "name", "className", "type", "version", "metadata", "properties", "groups" })
 public record ComponentDescriptor(
         @JsonProperty("name") String name,
+        @JsonProperty("className") String className,
         @JsonProperty("type") String type,
         @JsonProperty("version") String version,
         @JsonProperty("metadata") Metadata metadata,

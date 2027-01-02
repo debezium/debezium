@@ -71,6 +71,7 @@ public class DebeziumDescriptorSchemaCreator {
 
         return new ComponentDescriptor(
                 componentMetadata.getComponentDescriptor().getDisplayName(),
+                componentMetadata.getComponentDescriptor().getClassName(),
                 componentMetadata.getComponentDescriptor().getType(),
                 componentMetadata.getComponentDescriptor().getVersion(),
                 metadata,

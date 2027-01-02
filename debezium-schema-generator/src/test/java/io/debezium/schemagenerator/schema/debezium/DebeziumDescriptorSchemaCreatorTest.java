@@ -38,6 +38,7 @@ class DebeziumDescriptorSchemaCreatorTest {
 
         assertThat(descriptor).isNotNull();
         assertThat(descriptor.name()).isEqualTo("Debezium PostgreSQL Connector");
+        assertThat(descriptor.className()).isEqualTo("io.debezium.connector.postgresql.PostgresConnector");
         assertThat(descriptor.type()).isEqualTo("source-connector");
         assertThat(descriptor.version()).isEqualTo("1.0.0");
         assertThat(descriptor.metadata()).isNotNull();

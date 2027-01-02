@@ -71,6 +71,7 @@ class DebeziumDescriptorSchemaTest {
         JsonNode descriptorNode = objectMapper.readTree(descriptorJson);
 
         assertThat(descriptorNode.has("name")).isTrue();
+        assertThat(descriptorNode.has("className")).isTrue();
         assertThat(descriptorNode.has("type")).isTrue();
         assertThat(descriptorNode.has("version")).isTrue();
         assertThat(descriptorNode.has("metadata")).isTrue();
@@ -78,6 +79,7 @@ class DebeziumDescriptorSchemaTest {
         assertThat(descriptorNode.has("groups")).isTrue();
 
         assertThat(descriptorNode.get("name").asText()).isEqualTo("Debezium PostgreSQL Connector");
+        assertThat(descriptorNode.get("className").asText()).isEqualTo("io.debezium.connector.postgresql.PostgresConnector");
         assertThat(descriptorNode.get("type").asText()).isEqualTo("source-connector");
         assertThat(descriptorNode.get("version").asText()).isEqualTo("1.0.0-SNAPSHOT");
 
