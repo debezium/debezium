@@ -81,6 +81,15 @@ public interface AsyncEngineConfig extends EmbeddedEngineConfig {
             .withValidation(Field::isPositiveInteger);
 
     /**
+     * An internal field that specifies whether an engine with commit participants registers the JMX MBean with the metrics of its
+     * commits, see {@link CommitMetricsMXBean}.
+     */
+    Field COMMIT_METRICS_ENABLED = Field.createInternal("commit.metrics.enabled")
+            .withDescription("Whether an engine with commit participants registers the JMX MBean with the metrics of its commits.")
+            .withDefault(true)
+            .withValidation(Field::isBoolean);
+
+    /**
      * The array of all exposed fields.
      */
     Field.Set ALL_FIELDS = EmbeddedEngineConfig.ALL_FIELDS.with(
@@ -89,5 +98,6 @@ public interface AsyncEngineConfig extends EmbeddedEngineConfig {
             RECORD_PROCESSING_ORDER,
             RECORD_PROCESSING_WITH_SERIAL_CONSUMER,
             // internal fields
-            TASK_MANAGEMENT_TIMEOUT_MS);
+            TASK_MANAGEMENT_TIMEOUT_MS,
+            COMMIT_METRICS_ENABLED);
 }

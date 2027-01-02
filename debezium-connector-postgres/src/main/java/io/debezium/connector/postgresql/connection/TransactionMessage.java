@@ -21,11 +21,20 @@ public class TransactionMessage implements ReplicationMessage {
     private final long transactionId;
     private final Instant commitTime;
     private final Operation operation;
+    private final Lsn commitLsn;
 
     public TransactionMessage(Operation operation, long transactionId, Instant commitTime) {
+        this(operation, transactionId, commitTime, null);
+    }
+
+    /**
+     * @param commitLsn the LSN of the commit of the transaction, which pgoutput tells with BEGIN; may be null
+     */
+    public TransactionMessage(Operation operation, long transactionId, Instant commitTime, Lsn commitLsn) {
         this.operation = operation;
         this.transactionId = transactionId;
         this.commitTime = commitTime;
+        this.commitLsn = commitLsn;
     }
 
     @Override
@@ -64,8 +73,13 @@ public class TransactionMessage implements ReplicationMessage {
     }
 
     @Override
+    public Lsn getCommitLsn() {
+        return commitLsn;
+    }
+
+    @Override
     public String toString() {
         return "TransactionMessage [transactionId=" + transactionId + ", commitTime=" + commitTime + ", operation="
-                + operation + "]";
+                + operation + ", commitLsn=" + commitLsn + "]";
     }
 }

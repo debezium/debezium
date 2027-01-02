@@ -439,6 +439,7 @@ public class PostgresStreamingChangeEventSource implements StreamingChangeEventS
         if (message.isTransactionalMessage()) {
             if (message.getOperation() == Operation.BEGIN) {
                 offsetContext.clearOrigin();
+                offsetContext.beginTransaction(message.getCommitLsn());
             }
 
             offsetContext.updateWalPosition(lsn, lastCompletelyProcessedLsn, message.getCommitTime(), toLong(message.getTransactionId()),
@@ -475,6 +476,7 @@ public class PostgresStreamingChangeEventSource implements StreamingChangeEventS
         }
         else if (message.getOperation() == Operation.MESSAGE) {
             final LogicalDecodingMessage logicalMessage = (LogicalDecodingMessage) message;
+            offsetContext.logicalDecodingMessage(lsn, logicalMessage.isTransactional());
             offsetContext.updateWalPosition(lsn, lastCompletelyProcessedLsn, logicalMessage.getCommitTime(), toLong(logicalMessage.getTransactionId()),
                     getSlotXmin(),
                     logicalMessage.getOperation());

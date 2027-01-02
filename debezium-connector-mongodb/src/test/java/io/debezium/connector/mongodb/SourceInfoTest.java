@@ -220,6 +220,33 @@ public class SourceInfoTest {
     }
 
     @Test
+    @FixFor("debezium/dbz#3277")
+    void sequenceOfAChangeStreamEventIsTheDataOfItsResumeToken() {
+        source.changeStreamEvent(mockEventChangeStreamCursor().tryNext());
+
+        assertThat(source.struct().getString(SourceInfo.SEQUENCE_KEY))
+                .isEqualTo("[\"" + CHANGE_RESUME_TOKEN.getString("_data").getValue() + "\"]");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    void positionWithoutAnEventHasNoSequence() {
+        source.changeStreamEvent(mockEventChangeStreamCursor().tryNext());
+        source.noEvent(new BsonTimestamp(1666193825, 1));
+
+        assertThat(source.struct().getString(SourceInfo.SEQUENCE_KEY)).isNull();
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    void eventThatAnInitialSnapshotReadsHasNoSequence() {
+        source.startInitialSnapshot();
+        source.changeStreamEvent(mockEventChangeStreamCursor().tryNext());
+
+        assertThat(source.struct().getString(SourceInfo.SEQUENCE_KEY)).isNull();
+    }
+
+    @Test
     void shouldReturnOffsetForUnusedReplicaNameDuringInitialSnapshot() {
         source.startInitialSnapshot();
         assertSourceInfoContents(source, false, null, new BsonTimestamp(0), "true");

@@ -49,11 +49,12 @@ public abstract class AbstractSourceInfoStructMaker<T extends AbstractSourceInfo
                 .put(AbstractSourceInfo.DATABASE_NAME_KEY, database)
                 .put(AbstractSourceInfo.TIMESTAMP_US_KEY, (timestamp.getEpochSecond() * 1_000_000) + (timestamp.getNano() / 1_000))
                 .put(AbstractSourceInfo.TIMESTAMP_NS_KEY, (timestamp.getEpochSecond() * 1_000_000_000L) + timestamp.getNano());
-        final String sequence = sourceInfo.sequence();
+        final SnapshotRecord snapshot = sourceInfo.snapshot();
+        // The events that a snapshot reads have no position in the source, see AbstractSourceInfo#sequence()
+        final String sequence = snapshot == null || snapshot == SnapshotRecord.FALSE ? sourceInfo.sequence() : null;
         if (sequence != null) {
             ret.put(AbstractSourceInfo.SEQUENCE_KEY, sequence);
         }
-        final SnapshotRecord snapshot = sourceInfo.snapshot();
         if (snapshot != null) {
             snapshot.toSource(ret);
         }

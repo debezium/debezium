@@ -8,6 +8,8 @@ package io.debezium.connector.binlog;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.kafka.connect.data.Schema;
@@ -155,6 +157,62 @@ public abstract class BinlogRestartIT<C extends SourceConnector> extends Abstrac
         start(getConnectorClass(), config);
         waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
         assertThat(consumeIds(2)).containsExactly(4, 10);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    public void shouldTellTheSameSequenceWhenResumingInTheMiddleOfAnEvent() throws Exception {
+        config = DATABASE.defaultConfig()
+                .with(BinlogConnectorConfig.SNAPSHOT_MODE, BinlogConnectorConfig.SnapshotMode.NO_DATA)
+                .with(BinlogConnectorConfig.TABLE_INCLUDE_LIST, DATABASE.qualifiedTableName("position_table"))
+                .with(BinlogConnectorConfig.INCLUDE_SCHEMA_CHANGES, false)
+                .build();
+        executeStatements(DATABASE.getDatabaseName(), "CREATE TABLE position_table (id INT PRIMARY KEY)");
+
+        // Stores an offset before the transaction, from which a run without a restart reads it all.
+        start(getConnectorClass(), config);
+        waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
+        executeStatements(DATABASE.getDatabaseName(), "INSERT INTO position_table VALUES (1)");
+        assertThat(consumeIds(1)).containsExactly(1);
+        stopConnector();
+        final Path offsets = Files.createTestingPath("file-connector-offsets-position.txt").toAbsolutePath();
+        final Path history = Files.createTestingPath("file-schema-history-position.txt").toAbsolutePath();
+        java.nio.file.Files.copy(OFFSET_STORE_PATH, offsets, StandardCopyOption.REPLACE_EXISTING);
+        // There is no schema history when the connector reads the table structure from the binlog metadata.
+        final boolean withHistory = java.nio.file.Files.exists(SCHEMA_HISTORY_PATH);
+        if (withHistory) {
+            java.nio.file.Files.copy(SCHEMA_HISTORY_PATH, history, StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        // One transaction: an event with the rows 2 to 5, then two events of one row. The first run stops at row 4.
+        start(getConnectorClass(), config, record -> id(record) == 4);
+        waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
+        executeStatements(DATABASE.getDatabaseName(), "BEGIN", "INSERT INTO position_table VALUES (2),(3),(4),(5)",
+                "INSERT INTO position_table VALUES (6)", "INSERT INTO position_table VALUES (7)", "COMMIT");
+        final List<SourceRecord> resumed = new ArrayList<>(consumeRecordsByTopic(2).allRecordsInOrder());
+        waitForEngineShutdown();
+        stopConnector();
+
+        start(getConnectorClass(), config);
+        waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
+        resumed.addAll(consumeRecordsByTopic(4).allRecordsInOrder());
+        stopConnector();
+        assertThat(resumed.stream().map(BinlogRestartIT::id).toList()).containsExactly(2, 3, 4, 5, 6, 7);
+
+        java.nio.file.Files.copy(offsets, OFFSET_STORE_PATH, StandardCopyOption.REPLACE_EXISTING);
+        if (withHistory) {
+            java.nio.file.Files.copy(history, SCHEMA_HISTORY_PATH, StandardCopyOption.REPLACE_EXISTING);
+        }
+        start(getConnectorClass(), config);
+        waitForStreamingRunning(getConnectorName(), DATABASE.getServerName());
+        final List<SourceRecord> uninterrupted = consumeRecordsByTopic(6).allRecordsInOrder();
+
+        assertThat(resumed.stream().map(BinlogRestartIT::eventPosition).toList()).doesNotContainNull().doesNotHaveDuplicates()
+                .containsExactlyElementsOf(uninterrupted.stream().map(BinlogRestartIT::eventPosition).toList());
+    }
+
+    private static String eventPosition(SourceRecord record) {
+        return ((Struct) record.value()).getStruct("source").getString("sequence");
     }
 
     private List<Integer> consumeIds(int count) throws InterruptedException {

@@ -365,6 +365,52 @@ public abstract class BinlogSourceInfoTest<S extends BinlogSourceInfo, O extends
         handleTransactionCommit(transactionStart + 90, 10);
     }
 
+    @Test
+    @FixFor("debezium/dbz#3277")
+    void sequenceOfAnEventOfAGtidTransactionHasTheGtidTheNumberOfTheEventAndTheRow() {
+        offsetContext.setBinlogStartPoint(FILENAME, 100);
+        offsetContext.setEventPosition(100, 10);
+        offsetContext.startGtid("gtid-1", GTID_SET);
+        offsetContext.completeEvent();
+        handleTransactionBegin(110, 10);
+        offsetContext.completeEvent();
+        offsetContext.setEventPosition(120, 10); // TABLE_MAP
+        offsetContext.completeEvent();
+        offsetContext.setEventPosition(130, 10);
+        offsetContext.setRowNumber(1, 2);
+
+        assertThat(sequence()).isEqualTo("[\"gtid-1\",\"3\",\"1\"]");
+
+        offsetContext.completeEvent();
+        handleTransactionCommit(140, 10);
+        offsetContext.completeEvent();
+        // An anonymous transaction, which a server that changes its GTID mode can write after a GTID transaction
+        handleTransactionBegin(150, 10);
+        offsetContext.completeEvent();
+        offsetContext.setEventPosition(160, 10);
+        offsetContext.setRowNumber(0, 1);
+
+        assertThat(sequence()).isEqualTo("[\"" + FILENAME + "\",\"160\",\"0\"]");
+    }
+
+    @Test
+    @FixFor("debezium/dbz#3277")
+    void sequenceOfAStatementAfterARowsEventHasNoRowNumberOfTheRowsEvent() {
+        offsetContext.setBinlogStartPoint(FILENAME, 100);
+        offsetContext.setEventPosition(100, 10);
+        offsetContext.setRowNumber(1, 2);
+        offsetContext.completeEvent();
+        // A TRUNCATE TABLE statement, which has no rows
+        offsetContext.setEventPosition(110, 10);
+
+        assertThat(source.struct().getInt32(BinlogSourceInfo.BINLOG_ROW_IN_EVENT_OFFSET_KEY)).isEqualTo(0);
+        assertThat(sequence()).isEqualTo("[\"" + FILENAME + "\",\"110\",\"0\"]");
+    }
+
+    private String sequence() {
+        return source.struct().getString(BinlogSourceInfo.SEQUENCE_KEY);
+    }
+
     // -------------------------------------------------------------------------------------
     // Utility methods
     // -------------------------------------------------------------------------------------

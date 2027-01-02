@@ -65,6 +65,8 @@ public class SimpleSourceConnector extends SourceConnector {
     public static final String DEFAULT_TOPIC_NAME = "simple.topic";
     public static final String INCLUDE_TIMESTAMP = "include.timestamp";
     public static final String RETRIABLE_ERROR_ON = "error.retriable.on";
+    public static final String PARTITION_NAME = "partition.name";
+    public static final String DEFAULT_PARTITION_NAME = "simple";
     public static final int DEFAULT_RECORD_COUNT_PER_BATCH = 1;
     public static final int DEFAULT_BATCH_COUNT = 10;
     public static final boolean DEFAULT_INCLUDE_TIMESTAMP = false;
@@ -138,7 +140,7 @@ public class SimpleSourceConnector extends SourceConnector {
                 }
 
                 // Create the partition and schemas ...
-                Map<String, ?> partition = Collect.hashMapOf("source", "simple");
+                Map<String, ?> partition = Collect.hashMapOf("source", config.getString(PARTITION_NAME, DEFAULT_PARTITION_NAME));
                 Schema keySchema = SchemaBuilder.struct()
                         .name("simple.key")
                         .field("id", Schema.INT32_SCHEMA)

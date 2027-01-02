@@ -109,6 +109,21 @@ public class SourceInfo extends BaseSourceInfo {
                 "]";
     }
 
+    /**
+     * Returns the position of the change event: the commit LSN, the command id when the connector reads it, the change
+     * LSN, and the number of the event among the events at that position, {@code event_serial_no}. After a restart, the
+     * connector skips the changes up to the stored position and number and goes on counting from it, so an event read
+     * again gets the same sequence. Compared value by value, the LSNs as strings and the numbers as numbers, the sequence
+     * follows the order in which the connector reads the changes of a database.
+     */
+    @Override
+    protected String sequence() {
+        if (commitLsn == null || !commitLsn.isAvailable() || changeLsn == null || !changeLsn.isAvailable()) {
+            return null;
+        }
+        return sequenceOf(commitLsn, commandId, changeLsn, eventSerialNo);
+    }
+
     @Override
     protected Instant timestamp() {
         return sourceTime;

@@ -3563,11 +3563,11 @@ public class PostgresConnectorIT extends AbstractAsyncEngineConnectorTest {
 
         assertEquals(4 * n_inserts, records.size());
         List<Long> second_transaction_sequence = getSequence(records.get(5));
-        assertEquals(second_transaction_sequence.size(), 2);
+        assertEquals(second_transaction_sequence.size(), 3);
         assertEquals(second_transaction_sequence.get(0), getSequence(records.get(6)).get(0));
 
         List<Long> third_transaction_sequence = getSequence(records.get(9));
-        assertEquals(third_transaction_sequence.size(), 2);
+        assertEquals(third_transaction_sequence.size(), 3);
         assertEquals(third_transaction_sequence.get(0), getSequence(records.get(10)).get(0));
 
         // Assert the lsn of the second transaction is less than the third.

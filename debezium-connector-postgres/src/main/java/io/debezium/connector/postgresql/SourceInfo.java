@@ -91,6 +91,8 @@ public final class SourceInfo extends BaseSourceInfo {
 
     private Lsn lsn;
     private Lsn lastCommitLsn;
+    private Lsn transactionCommitLsn;
+    private long lsnEvent;
     private Long txId;
     private Long xmin;
     private Operation messageType;
@@ -165,6 +167,27 @@ public final class SourceInfo extends BaseSourceInfo {
         return this;
     }
 
+    /**
+     * Updates the source with the LSN of the commit of the transaction that the following events belong to.
+     *
+     * @param commitLsn the LSN of the commit, or {@code null} when the logical decoding plug-in does not tell it, or
+     * outside of a transaction
+     */
+    protected SourceInfo updateTransactionCommit(Lsn commitLsn) {
+        this.transactionCommitLsn = commitLsn;
+        return this;
+    }
+
+    /**
+     * Updates the source with the number of the event among the events that the connector reads at the same LSN.
+     *
+     * @param lsnEvent 1 for the first event at an LSN, 2 for the second, and so on; 0 for an event that is not counted
+     */
+    protected SourceInfo updateLsnEvent(long lsnEvent) {
+        this.lsnEvent = lsnEvent;
+        return this;
+    }
+
     public Lsn lsn() {
         return this.lsn;
     }
@@ -177,17 +200,18 @@ public final class SourceInfo extends BaseSourceInfo {
         return this.messageType;
     }
 
+    /**
+     * Returns the position of the event: the LSN of the commit of its transaction, its LSN, and its number among the events
+     * at that LSN, such as the rows of a COPY. With a logical decoding plug-in that does not tell the commit LSN with BEGIN,
+     * the first element is the LSN of the last commit before the transaction.
+     */
     @Override
     public String sequence() {
-        List<String> sequence = new ArrayList<String>(2);
-        String lastCommitLsn = (this.lastCommitLsn != null)
-                ? Long.toString(this.lastCommitLsn.asLong())
-                : null;
-        String lsn = (this.lsn != null)
-                ? Long.toString(this.lsn.asLong())
-                : null;
-        sequence.add(lastCommitLsn);
-        sequence.add(lsn);
+        final Lsn commitLsn = transactionCommitLsn != null ? transactionCommitLsn : lastCommitLsn;
+        List<String> sequence = new ArrayList<String>(3);
+        sequence.add(commitLsn != null ? Long.toString(commitLsn.asLong()) : null);
+        sequence.add(lsn != null ? Long.toString(lsn.asLong()) : null);
+        sequence.add(Long.toString(lsnEvent));
         try {
             return MAPPER.writeValueAsString(sequence);
         }
