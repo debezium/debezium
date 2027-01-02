@@ -41,7 +41,7 @@ public abstract class SingleValueLongMeasurement<T extends SingleValueEvent<Long
     @Override
     public synchronized void reset() {
         minValue = Long.MAX_VALUE;
-        maxValue = 0L;
+        maxValue = Long.MIN_VALUE;
         lastValue = 0L;
         count = 0L;
         sum = 0L;
