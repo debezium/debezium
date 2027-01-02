@@ -22,7 +22,9 @@ import io.debezium.config.Configuration;
 import io.debezium.config.EnumeratedValue;
 import io.debezium.connector.SourceInfoStructMaker;
 import io.debezium.connector.base.ChangeEventQueue;
+import io.debezium.connector.base.ChangeEventQueueShutdownException;
 import io.debezium.connector.base.DefaultQueueProvider;
+import io.debezium.doc.FixFor;
 import io.debezium.util.LoggingContext;
 
 public class ErrorHandlerTest {
@@ -165,6 +167,15 @@ public class ErrorHandlerTest {
         final Exception error = new IllegalArgumentException("This is my error to retry");
         initErrorHandler(config, queue, new Exception("Main", error));
         pollAndAssertRetriable(queue);
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2758")
+    public void queueShutdownIsNotAProducerFailure() {
+        var errorHandler = initErrorHandler(Configuration.empty(), queue(), new Exception("Main", new ChangeEventQueueShutdownException()));
+
+        // a real producer failure would be stored here
+        assertThat(errorHandler.getProducerThrowable()).isNull();
     }
 
     private void pollAndAssertRetriable(ChangeEventQueue<DataChangeEvent> queue) throws Exception {

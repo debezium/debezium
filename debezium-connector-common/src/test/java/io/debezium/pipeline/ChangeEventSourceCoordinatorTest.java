@@ -7,7 +7,10 @@ package io.debezium.pipeline;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -16,14 +19,17 @@ import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Future;
 
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigValue;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.source.SourceConnector;
+import org.apache.kafka.connect.source.SourceRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -31,16 +37,29 @@ import org.mockito.ArgumentCaptor;
 import io.debezium.annotation.ConnectorSpecific;
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.config.Configuration;
+import io.debezium.connector.base.ChangeEventQueue;
+import io.debezium.connector.base.ChangeEventQueueShutdownException;
 import io.debezium.connector.common.BaseSourceConnector;
+import io.debezium.data.Envelope;
+import io.debezium.doc.FixFor;
+import io.debezium.heartbeat.Heartbeat.ScheduledHeartbeat;
+import io.debezium.pipeline.metrics.SnapshotChangeEventSourceMetrics;
+import io.debezium.pipeline.metrics.StreamingChangeEventSourceMetrics;
 import io.debezium.pipeline.signal.SignalPayload;
 import io.debezium.pipeline.signal.SignalProcessor;
 import io.debezium.pipeline.signal.actions.SignalAction;
 import io.debezium.pipeline.signal.actions.SignalActionProvider;
 import io.debezium.pipeline.source.spi.ChangeEventSource;
+import io.debezium.pipeline.source.spi.EventMetadataProvider;
 import io.debezium.pipeline.spi.Partition;
+import io.debezium.schema.DatabaseSchema;
+import io.debezium.schema.SchemaNameAdjuster;
+import io.debezium.service.spi.ServiceRegistry;
 import io.debezium.snapshot.SnapshotterService;
 import io.debezium.spi.schema.DataCollectionId;
 import io.debezium.spi.snapshot.Snapshotter;
+import io.debezium.spi.topic.TopicNamingStrategy;
+import io.debezium.util.LoggingContext;
 
 public class ChangeEventSourceCoordinatorTest {
 
@@ -81,6 +100,47 @@ public class ChangeEventSourceCoordinatorTest {
         coordinator.delayStreamingIfNeeded(context);
 
         verify(connectorConfig, times(1)).getStreamingDelay();
+    }
+
+    @Test
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    @FixFor("debezium/dbz#2758")
+    public void testStopReleasesProducerBlockedOnFullQueue() throws Exception {
+        ChangeEventQueue<DataChangeEvent> queue = new ChangeEventQueue.Builder<DataChangeEvent>()
+                .maxBatchSize(1)
+                .maxQueueSize(1)
+                .pollInterval(Duration.ofSeconds(30))
+                .loggingContextSupplier(() -> LoggingContext.forConnector("a", "b", "c"))
+                .build();
+
+        DataChangeEvent event = new DataChangeEvent(mock(SourceRecord.class));
+        queue.enqueue(event);
+
+        connectorConfig = mock(CommonConnectorConfig.class, RETURNS_DEEP_STUBS);
+        when(connectorConfig.getLogicalName()).thenReturn("DummyConnector");
+        when(connectorConfig.getServiceRegistry()).thenReturn(mock(ServiceRegistry.class));
+        when(connectorConfig.getExecutorShutdownTimeout()).thenReturn(Duration.ofSeconds(5));
+        doReturn(EnumSet.noneOf(Envelope.Operation.class)).when(connectorConfig).getSkippedOperations();
+
+        EventDispatcher eventDispatcher = new EventDispatcher(connectorConfig, mock(TopicNamingStrategy.class), mock(DatabaseSchema.class), queue,
+                null, null, mock(EventMetadataProvider.class), mock(ScheduledHeartbeat.class), SchemaNameAdjuster.NO_OP, null);
+        coordinator = new ChangeEventSourceCoordinator(null, null, SourceConnector.class, connectorConfig, null,
+                null, eventDispatcher, null, null, null, snapshotterService);
+        coordinator.snapshotMetrics = mock(SnapshotChangeEventSourceMetrics.class);
+        coordinator.streamingMetrics = mock(StreamingChangeEventSourceMetrics.class);
+
+        Thread producerThread = coordinator.executor.submit(Thread::currentThread).get();
+        Future<Void> producer = coordinator.executor.submit(() -> {
+            queue.enqueue(event);
+            return null;
+        });
+
+        // stuck
+        await().until(() -> producerThread.getState() == Thread.State.TIMED_WAITING);
+
+        coordinator.stop();
+
+        assertThatThrownBy(producer::get).hasCauseInstanceOf(ChangeEventQueueShutdownException.class);
     }
 
     @Test

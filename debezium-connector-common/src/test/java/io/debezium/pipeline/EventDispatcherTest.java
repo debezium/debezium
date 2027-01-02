@@ -6,11 +6,17 @@
 package io.debezium.pipeline;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.EnumSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.StreamSupport;
@@ -31,6 +37,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import io.debezium.connector.AbstractSourceInfo;
 import io.debezium.connector.SourceInfoStructMaker;
 import io.debezium.connector.base.ChangeEventQueue;
+import io.debezium.connector.base.ChangeEventQueueShutdownException;
 import io.debezium.connector.common.CdcSourceTaskContext;
 import io.debezium.connector.common.DebeziumHeaderProducer;
 import io.debezium.data.Envelope;
@@ -40,6 +47,7 @@ import io.debezium.pipeline.signal.channels.SourceSignalChannel;
 import io.debezium.pipeline.source.spi.DataChangeEventListener;
 import io.debezium.pipeline.source.spi.EventMetadataProvider;
 import io.debezium.pipeline.spi.ChangeEventCreator;
+import io.debezium.pipeline.spi.ChangeRecordEmitter;
 import io.debezium.pipeline.spi.OffsetContext;
 import io.debezium.pipeline.spi.Partition;
 import io.debezium.pipeline.txmetadata.TransactionStructMaker;
@@ -144,6 +152,29 @@ public class EventDispatcherTest {
         if (connectHeaders != null) {
             connectHeaders.clear();
         }
+    }
+
+    @Test
+    @FixFor("debezium/dbz#2758")
+    public void queueShutdownIsNotAnEventProcessingFailure() throws InterruptedException {
+
+        config = mock(RelationalDatabaseConnectorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.getServiceRegistry()).thenReturn(serviceRegistry);
+        doReturn(EnumSet.noneOf(Envelope.Operation.class)).when(config).getSkippedOperations();
+        when(databaseSchema.schemaFor(any())).thenReturn(dataCollectionSchema);
+        when(dataCollectionFilters.isIncluded(any())).thenReturn(true);
+
+        dispatcher = new EventDispatcher<>(config, topicNamingStrategy, databaseSchema, changeEventQueue, dataCollectionFilters,
+                changeEventCreator, eventMetadataProvider, null, schemaNameAdjuster, null);
+
+        ChangeRecordEmitter<Partition> emitter = mock();
+        doThrow(new ChangeEventQueueShutdownException()).when(emitter).emitChangeRecords(any(), any());
+
+        // handleEventProcessingFailure would wrap or swallow the exception
+        assertThatThrownBy(() -> dispatcher.dispatchDataChangeEvent(partition, dataCollectionId, emitter))
+                .isInstanceOf(ChangeEventQueueShutdownException.class);
+        assertThatThrownBy(() -> dispatcher.dispatchSnapshotEvent(partition, dataCollectionId, emitter, new PartitionSnapshotReceiver()))
+                .isInstanceOf(ChangeEventQueueShutdownException.class);
     }
 
     @Test

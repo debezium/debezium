@@ -99,6 +99,8 @@ public class ChangeEventQueue<T extends Sizeable> implements ChangeEventQueueMet
 
     private volatile RuntimeException producerException;
 
+    private volatile boolean shuttingDown;
+
     private ChangeEventQueue(Duration pollInterval, Duration pollDispatchInterval, int maxQueueSize, int maxBatchSize,
                              Supplier<LoggingContext.PreviousContext> loggingContextSupplier,
                              long maxQueueSizeInBytes, boolean buffering, QueueProvider<T> queueProvider) {
@@ -202,7 +204,7 @@ public class ChangeEventQueue<T extends Sizeable> implements ChangeEventQueueMet
      * @param record
      *            the record to be enqueued
      * @throws InterruptedException
-     *             if this thread has been interrupted
+     *             if this thread has been interrupted, or if the queue is full and has been {@link #shutdown() shut down}
      */
     public void enqueue(T record) throws InterruptedException {
         if (record == null) {
@@ -276,6 +278,9 @@ public class ChangeEventQueue<T extends Sizeable> implements ChangeEventQueueMet
             this.lock.lock();
 
             while (isQueueFull()) {
+                if (shuttingDown) {
+                    throw new ChangeEventQueueShutdownException();
+                }
                 // signal poll() to drain queue
                 this.isFull.signalAll();
                 // queue size or queue sizeInBytes threshold reached, so wait a bit
@@ -378,6 +383,22 @@ public class ChangeEventQueue<T extends Sizeable> implements ChangeEventQueueMet
         }
         records.addAll(Arrays.asList(drainedRecords));
         return records.size();
+    }
+
+    /**
+     * Releases producers blocked on a full queue. From then on, an enqueue into a full queue fails
+     * with {@link ChangeEventQueueShutdownException} instead of waiting. Enqueues that find capacity still succeed,
+     * and queued records are kept.
+     */
+    public void shutdown() {
+        this.lock.lock();
+        try {
+            this.shuttingDown = true;
+            this.isNotFull.signalAll();
+        }
+        finally {
+            this.lock.unlock();
+        }
     }
 
     public void producerException(final RuntimeException producerException) {

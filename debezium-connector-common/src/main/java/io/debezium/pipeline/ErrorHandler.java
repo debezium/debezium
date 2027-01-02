@@ -18,6 +18,8 @@ import org.slf4j.LoggerFactory;
 
 import io.debezium.config.CommonConnectorConfig;
 import io.debezium.connector.base.ChangeEventQueue;
+import io.debezium.connector.base.ChangeEventQueueShutdownException;
+import io.debezium.util.Throwables;
 
 public class ErrorHandler {
 
@@ -49,6 +51,11 @@ public class ErrorHandler {
     }
 
     public void setProducerThrowable(Throwable producerThrowable) {
+        if (Throwables.getRootCause(producerThrowable) instanceof ChangeEventQueueShutdownException) {
+            LOGGER.info("Producer stopped because the connector is shutting down");
+            return;
+        }
+
         LOGGER.error("Producer failure", producerThrowable);
 
         boolean first = this.producerThrowable.compareAndSet(null, producerThrowable);

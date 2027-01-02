@@ -408,6 +408,8 @@ public class ChangeEventSourceCoordinator<P extends Partition, O extends OffsetC
      */
     public synchronized void stop() throws InterruptedException {
         running = false;
+        // Unblock producers waiting on a full queue, otherwise they hold up the stop until the executor shutdown timeout
+        eventDispatcher.shutdownQueue();
 
         try {
             // Clear interrupt flag so the graceful termination is always attempted
