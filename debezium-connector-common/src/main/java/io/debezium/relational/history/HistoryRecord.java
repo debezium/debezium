@@ -23,6 +23,8 @@ public class HistoryRecord {
         public static final String DDL_STATEMENTS = "ddl";
         public static final String TABLE_CHANGES = "tableChanges";
         public static final String TIMESTAMP = "ts_ms";
+        public static final String STATEMENT_TIMESTAMP_US = "statement_ts_us";
+        public static final String STATEMENT_TIME_ZONE = "statement_time_zone";
     }
 
     private final Document doc;

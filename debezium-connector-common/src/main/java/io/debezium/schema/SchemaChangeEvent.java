@@ -38,16 +38,20 @@ public class SchemaChangeEvent {
     private final Struct source;
     private final boolean isFromSnapshot;
     private final Instant timestamp;
+    private final TableId previousTableId;
+    private final Instant statementTimestamp;
+    private final String statementTimeZone;
     private final TableChanges tableChanges = new TableChanges();
 
     private SchemaChangeEvent(Map<String, ?> partition, Map<String, ?> offset, Struct source, String database, String schema, String ddl, Table table,
                               SchemaChangeEventType type, boolean isFromSnapshot, TableId previousTableId) {
         this(partition, offset, source, database, schema, ddl, table != null ? Collections.singleton(table) : Collections.emptySet(),
-                type, isFromSnapshot, Clock.SYSTEM.currentTimeAsInstant(), previousTableId);
+                type, isFromSnapshot, Clock.SYSTEM.currentTimeAsInstant(), previousTableId, null, null);
     }
 
     private SchemaChangeEvent(Map<String, ?> partition, Map<String, ?> offset, Struct source, String database, String schema, String ddl, Set<Table> tables,
-                              SchemaChangeEventType type, boolean isFromSnapshot, Instant timestamp, TableId previousTableId) {
+                              SchemaChangeEventType type, boolean isFromSnapshot, Instant timestamp, TableId previousTableId,
+                              Instant statementTimestamp, String statementTimeZone) {
         this.partition = Objects.requireNonNull(partition, "partition must not be null");
         this.offset = Objects.requireNonNull(offset, "offset must not be null");
         this.source = Objects.requireNonNull(source, "source must not be null");
@@ -61,6 +65,9 @@ public class SchemaChangeEvent {
         this.type = Objects.requireNonNull(type, "type must not be null");
         this.isFromSnapshot = isFromSnapshot;
         this.timestamp = timestamp;
+        this.previousTableId = previousTableId;
+        this.statementTimestamp = statementTimestamp;
+        this.statementTimeZone = statementTimeZone;
         switch (type) {
             case CREATE:
                 tables.forEach(tableChanges::create);
@@ -124,6 +131,34 @@ public class SchemaChangeEvent {
 
     public TableChanges getTableChanges() {
         return tableChanges;
+    }
+
+    /**
+     * @return the time at which the DDL statement started, which functions such as {@code CURRENT_TIMESTAMP} return in the
+     *         statement; null if it is not known
+     */
+    public Instant getStatementTimestamp() {
+        return statementTimestamp;
+    }
+
+    /**
+     * @return the time zone of the session that ran the DDL statement, as the source database names it; null if it is not known
+     */
+    public String getStatementTimeZone() {
+        return statementTimeZone;
+    }
+
+    /**
+     * Create a copy of this event with the time and the time zone in which the DDL statement ran. Together they allow to
+     * reproduce the values that the statement stored in existing rows.
+     *
+     * @param statementTimestamp the time at which the statement started; may be null if it is not known
+     * @param statementTimeZone the time zone of the session; may be null if it is not known
+     * @return the schema change event
+     */
+    public SchemaChangeEvent withStatementContext(Instant statementTimestamp, String statementTimeZone) {
+        return new SchemaChangeEvent(partition, offset, source, database, schema, ddl, tables, type, isFromSnapshot, timestamp,
+                previousTableId, statementTimestamp, statementTimeZone);
     }
 
     @Override
